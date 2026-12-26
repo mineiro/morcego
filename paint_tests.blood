@@ -78,8 +78,24 @@ test "the band map marks stations, knots and how far a scan got" {
     let book = morcego.book.Book { found: [morcego.find.Found { hz: 92_000_000, db: 40.0 }], knots: [100_000_000] }
     let v = morcego.band.View.around(80_000_000)
     // Alpha of a dot: 92 MHz is half way, 100 MHz three quarters.
-    map(mut p, book, v, 80_000_000, .None, true, look(false, .None))
-    assert light(p, 318, 20) == 255 && light(p, 477, 49) == 255 && light(p, 200, 20) == 0
-    map(mut p, book, v, 80_000_000, .Some(84_000_000), true, look(false, .None))
+    map(mut p, book, v, 80_000_000, 80_000_000.0, .None, true, look(false, .None))
+    assert light(p, 318, 20) == 255 && light(p, 479, 49) == 255 && light(p, 200, 20) == 0
+    map(mut p, book, v, 80_000_000, 80_000_000.0, .Some(84_000_000), true, look(false, .None))
     assert light(p, 80, 41) > light(p, 400, 41)
+}
+
+test "the mark on the band map moves with the bat, and a thread joins them" {
+    let p = Pix.new(640, 96)
+    let book = morcego.book.Book {}
+    let v = morcego.band.View.around(92_000_000)
+    // On its way from 92 MHz, where the radio is, to somewhere at the right edge of the view.
+    for bat in [92_000_000.0f64, 92_512_000.0] {
+        map(mut p, book, v, 92_000_000, bat, .None, false, look(false, .None))
+        let top = (on_map(bat, .Fm) * 640.0).to_u64()
+        let foot = (v.across(bat) * 640.0).to_u64()
+        assert light(p, top, WIRE_Y.to_u64() + 1) == 255
+        let lit = false
+        for x in foot - 12..foot + 4 { for y in 82..96u64 { if light(p, x, y) > 0 { lit = true } } }
+        assert lit
+    }
 }

@@ -180,8 +180,8 @@ priv fn Term.map(t: Term, mut g: terminal.Grid) {
     let p = t.plan
     let band = morcego.dial.of(a.station_hz)
     let mark = if a.playing_hz().is_some() { k.accent } else { k.ink }
-    let from = p.on_map(a.view.goal, band)
-    let to = p.on_map(a.view.goal + a.view.span, band)
+    let from = p.on_map(a.view.lo, band)
+    let to = p.on_map(a.view.lo + a.view.span, band)
     let head = p.on_map((a.reached_hz ?? band.span().1).to_f64(), band)
     for x in 0..p.w {
         let light: f32 = if a.reached_hz.is_some() { if x <= head { 0.8 } else { 0.2 } } else if x >= from && x <= to { 0.9 } else { 0.35 }
@@ -191,7 +191,18 @@ priv fn Term.map(t: Term, mut g: terminal.Grid) {
         let ink = if f.hz == a.station_hz { mark } else { k.ink }
         terminal.put_eighth_v(mut g, p.on_map(f.hz.to_f64(), band), p.map_y, std.f32.clamp(f.db / 5.0, 1.0, 8.0).to_u8(), grounded(k, ink))
     }
-    if a.reached_hz.is_none() { terminal.put_braille(mut g, p.on_map(a.station_hz.to_f64(), band), p.map_y + 1, 0x0F, grounded(k, mark)) }
+    if a.reached_hz.is_none() {
+        let top = p.on_map(a.bat_hz, band)
+        terminal.put_braille(mut g, top, p.map_y + 1, 0x0F, grounded(k, mark))
+        // The bat hangs from here by a thread, which passes behind the names.
+        let foot = (std.f64.clamp(a.view.across(a.bat_hz), 0.0, 1.0) * (p.w - 1).to_f64()).round().to_u64()
+        let long = std.num.max(top, foot) - std.num.min(top, foot)
+        for i in 0..long + 1 {
+            let dots = [0x01u8, 0x02, 0x04, 0x40]
+            let x = if foot > top { top + i } else { top - i }
+            terminal.put_braille(mut g, x, p.map_y + 2, dots[i * 4 / (long + 1)], grounded(k, shade(k, mark, 0.6)))
+        }
+    }
     for knot in a.book.knots_in(band) { terminal.put_braille(mut g, p.on_map(knot.to_f64(), band), p.map_y + 1, 0xFF, grounded(k, if knot == a.station_hz { mark } else { k.ink })) }
     let taken: Vec<u64> = []
     for hz in a.named() {

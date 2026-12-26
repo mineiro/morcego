@@ -60,7 +60,8 @@ It is light or dark as the system is, until you pick a theme with T, which the
 window and the terminal remember. It follows macOS's Reduce Motion setting. It starts on the last station you
 heard. The first time, it stays silent, finds stations and waits by the strongest.
 
-The wire at the top is the whole band, 76 to 108 MHz. Each station that answered
+The wire at the top is the whole band, 76 to 108 MHz. Everything below it is only
+the part in view, so the bat hangs elsewhere, and a thread joins the two. Each station that answered
 the last scan stands on it, as tall as it is strong. A scan takes about 4 seconds,
 and the sound pauses meanwhile. It keeps what rises 6 dB above the noise and
 holds steady, as FM does and interference doesn't. A better antenna finds more.

@@ -242,14 +242,15 @@ pub fn on_map(hz: f64, band: morcego.dial.Band) -> f64 {
 
 /// The whole band as a wire: every station that answered stands on it as tall as it is strong, knots
 /// hang below, and the part in view is brighter. `station_hz` is in the accent if it
-/// is `playing`. `reached_hz` is how far a scan has got.
-pub fn map(mut p: Pix, book: morcego.book.Book, v: morcego.band.View, station_hz: u32, reached_hz: Option<u32>, playing: bool, k: Look) {
+/// is `playing`. `reached_hz` is how far a scan has got. The bat at `bat_hz` hangs from here by a thread:
+/// the wire shows the whole band, and what is below only the part in view.
+pub fn map(mut p: Pix, book: morcego.book.Book, v: morcego.band.View, station_hz: u32, bat_hz: f64, reached_hz: Option<u32>, playing: bool, k: Look) {
     let mark = if playing { k.accent } else { k.ink }
     p.clear()
-    let w = p.w.to_f64() - 6.0
+    let w = p.w.to_f64()
     let band = morcego.dial.of(station_hz)
-    let from = (on_map(v.goal, band) * w).to_i64()
-    let to = (on_map(v.goal + v.span, band) * w).to_i64()
+    let from = (on_map(v.lo, band) * w).to_i64()
+    let to = (on_map(v.lo + v.span, band) * w).to_i64()
     let head = (on_map((reached_hz ?? band.span().1).to_f64(), band) * w).to_i64()
     let x: i64 = 0
     while x < p.w.to_i64() {
@@ -259,14 +260,23 @@ pub fn map(mut p: Pix, book: morcego.book.Book, v: morcego.band.View, station_hz
     }
     for f in book.heard(band) {
         let at = (on_map(f.hz.to_f64(), band) * w).to_i64()
-        for r in 0..std.f32.clamp(f.db / 8.0, 1.0, 5.0).to_i64() { p.dot(at - 1, WIRE_Y - 7 - r * 7, 6, if f.hz == station_hz { mark } else { k.ink }, 1.0) }
+        for r in 0..std.f32.clamp(f.db / 8.0, 1.0, 5.0).to_i64() { p.dot(at - 3, WIRE_Y - 7 - r * 7, 6, if f.hz == station_hz { mark } else { k.ink }, 1.0) }
     }
     for knot in book.knots_in(band) {
         let at = (on_map(knot.to_f64(), band) * w).to_i64()
-        for (dx, dy) in [(0i64, -4i64), (-4, 0), (4, 0), (0, 4), (0, 8)] { p.dot(at + dx - 1, WIRE_Y + dy, 4, if knot == station_hz { mark } else { k.ink }, 1.0) }
+        for (dx, dy) in [(0i64, -4i64), (-4, 0), (4, 0), (0, 4), (0, 8)] { p.dot(at + dx - 2, WIRE_Y + dy, 4, if knot == station_hz { mark } else { k.ink }, 1.0) }
     }
+    if reached_hz.is_some() { return }
     // Where you are, even if nothing answered there.
-    if reached_hz.is_none() { p.dot((on_map(station_hz.to_f64(), band) * w).to_i64() - 1, WIRE_Y - 1, 6, mark, 1.0) }
+    let top = on_map(bat_hz, band) * w
+    let foot = std.f64.clamp(v.across(bat_hz), 0.0, 1.0) * w
+    let fall = p.h.to_f64() - WIRE_Y.to_f64()
+    let steps = (std.f64.max((foot - top).abs(), fall) / 8.0).to_u64()
+    for i in 1..steps {
+        let t = i.to_f64() / steps.to_f64()
+        p.dot((top + (foot - top) * t).to_i64() - 1, WIRE_Y + (fall * t).to_i64(), 3, mark, 0.6)
+    }
+    p.dot(top.to_i64() - 3, WIRE_Y - 1, 6, mark, 1.0)
 }
 
 /// Rings of sound leaving the bat while it calls. `age` is seconds since the first call, and `x` is in

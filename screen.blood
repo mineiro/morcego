@@ -63,7 +63,7 @@ pub fn draw(p: Pane, mut v: ui.View<morcego.app.Msg>) {
             }
         }
         v.stack("band", ui.Box { h: .Fixed(BAND_H) }) { mut v =>
-            v.image("map", ui.Size { w: vp.w, h: morcego.paint.MAP_H.to_f32() }, art.map)
+            v.image("map", ui.Size { w: vp.w, h: BAND_H }, art.map)
             v.describe(0, "the whole band, ${a.book.heard(morcego.dial.of(a.station_hz)).len()} stations found")
             map_labels(a, mut v, quiet, plain)
         }
@@ -156,12 +156,16 @@ priv fn map_labels(a: morcego.app.App, mut v: ui.View<morcego.app.Msg>, quiet: u
     let taken: Vec<f32> = []
     let band = morcego.dial.of(a.station_hz)
     // Aircraft channels have longer names.
-    let (half, apart): (f32, f32) = if band is .Air { (24.0, 54.0) } else { (15.0, 34.0) }
+    let apart: f32 = if band is .Air { 58.0 } else { 42.0 }
+    // The thread of the bat passes behind the names.
+    let cover = v.style(ui.Style { bg: .Some(ui.Color.from_rgb(a.look.ground, 1.0)) })
     for hz in a.named() {
-        let x = std.f32.clamp((morcego.paint.on_map(hz.to_f64(), band) * w.to_f64()).to_f32(), half + 7.0, w - half - 11.0)
+        let name = morcego.app.mhz(hz)
+        let half = name.len().to_f32() * 3.7 + 4.0
+        let x = std.f32.clamp((morcego.paint.on_map(hz.to_f64(), band) * w.to_f64()).to_f32(), half + 3.0, w - half - 3.0)
         if taken.any({ t => (t - x).abs() < apart }) { continue }
         v.col_ix(taken.len(), ui.Box { pad: ui.Insets { left: x - half, top: morcego.paint.MAP_H.to_f32() + 2.0, right: 0.0, bottom: 0.0 } }) { mut v =>
-            v.text("at", morcego.app.mhz(hz), if hz == a.station_hz || a.surveyed_hz == .Some(hz) { plain } else { quiet })
+            v.row("name", ui.Box { w: .Hug, pad: ui.Insets.xy(4.0, 0.0), style: cover }) { mut v => v.text("at", name, if hz == a.station_hz || a.surveyed_hz == .Some(hz) { plain } else { quiet }) }
         }
         taken.push(x)
     }
