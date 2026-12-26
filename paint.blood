@@ -183,6 +183,59 @@ pub const PERCH_H: u64 = 104
 priv const PITCH: u64 = 8
 priv const TALLEST_DB: f32 = 50.0
 
+/// Height of the band map in points, without its labels.
+pub const MAP_H: u64 = 26
+priv const WIRE_Y: i64 = 40
+
+/// Where a frequency is on the band map, from 0 to 1.
+pub fn on_map(hz: f64) -> f64 {
+    let low = morcego.find.LOW_HZ.to_f64()
+    std.f64.clamp((hz - low) / (morcego.find.HIGH_HZ.to_f64() - low), 0.0, 1.0)
+}
+
+/// The whole band as a wire: every station that answered stands on it as tall as it is strong, knots
+/// hang below, and the part in view is brighter. `mark` is the colour of `station_hz`. `reached_hz` is how far a scan has got.
+pub fn map(mut p: Pix, book: morcego.book.Book, v: morcego.band.View, station_hz: u32, reached_hz: Option<u32>, mark: u32) {
+    p.clear()
+    let w = p.w.to_f64() - 6.0
+    let from = (on_map(v.goal) * w).to_i64()
+    let to = (on_map(v.goal + v.span) * w).to_i64()
+    let head = (on_map((reached_hz ?? morcego.find.HIGH_HZ).to_f64()) * w).to_i64()
+    let x: i64 = 0
+    while x < p.w.to_i64() {
+        let seen = x >= from && x <= to
+        p.dot(x, WIRE_Y, if seen && reached_hz.is_none() { 4 } else { 3 }, MOON, if reached_hz.is_some() { if x <= head { 0.8 } else { 0.15 } } else if seen { 0.9 } else { 0.3 })
+        x += 8
+    }
+    for f in book.found {
+        let at = (on_map(f.hz.to_f64()) * w).to_i64()
+        for r in 0..std.f32.clamp(f.db / 8.0, 1.0, 5.0).to_i64() { p.dot(at - 1, WIRE_Y - 7 - r * 7, 6, if f.hz == station_hz { mark } else { MOON }, 1.0) }
+    }
+    for k in book.knots {
+        let at = (on_map(k.to_f64()) * w).to_i64()
+        for (dx, dy) in [(0i64, -4i64), (-4, 0), (4, 0), (0, 4), (0, 8)] { p.dot(at + dx - 1, WIRE_Y + dy, 4, if k == station_hz { mark } else { MOON }, 1.0) }
+    }
+    // Where you are, even if nothing answered there.
+    if reached_hz.is_none() { p.dot((on_map(station_hz.to_f64()) * w).to_i64() - 1, WIRE_Y - 1, 6, mark, 1.0) }
+}
+
+/// Rings of sound leaving the bat while it calls. `age` is seconds since the first call, and `x` is in
+/// pixels.
+pub fn calls(mut p: Pix, x: f64, age: f64) {
+    let reach = p.w.to_f64() * 0.6
+    for i in 0..4u64 {
+        let t = age / 2.0 - i.to_f64() * 0.25
+        if t < 0.0 { continue }
+        let near = t - t.floor()
+        let r = 40.0 + reach * near
+        let steps = (r * std.f64.PI / 16.0).to_u64()
+        for k in 0..steps + 1 {
+            let turn = std.f64.PI * k.to_f64() / std.num.max(steps, 1).to_f64()
+            p.dot((x + r * turn.cos()).to_i64(), (110.0 + r * turn.sin()).to_i64(), 4, MOON, (0.8 * (1.0 - near) * (1.0 - near)).to_f32())
+        }
+    }
+}
+
 /// What the spectrum marks besides the signals.
 @derive(Copy)
 pub struct Marks {

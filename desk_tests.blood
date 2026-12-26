@@ -159,3 +159,36 @@ test "rows go to watchers only, and wait for no one" {
     for _ in 0..1000u64 { d.show(db) }
     assert !d.clients[0].dismissed && d.clients[0].output.len() < 100_000
 }
+
+test "a scan reports to whoever asked and whoever listens, until someone picks a station" {
+    let d = Desk.new()
+    let window = visitor(mut d, "window")
+    let agent = visitor(mut d, "agent")
+    let stranger = visitor(mut d, "stranger")
+    tell(mut d, agent, .Scan)
+    assert heard(mut d, agent).contains("nothing is playing") && !d.scan
+    tell(mut d, window, listen(98_000_000))
+    obey(mut d)
+    tell(mut d, agent, .Scan)
+    obey(mut d)
+    let _ = heard(mut d, window)
+    assert heard(mut d, agent).contains(r#""scanning":true"#)
+    d.report(80_000_000, [morcego.find.Found { hz: 77_000_000, db: 9.0 }], false)
+    assert heard(mut d, window).contains("77000000") && heard(mut d, agent).contains("77000000") && heard(mut d, stranger).is_empty()
+    // Muting doesn't disturb it, choosing does.
+    tell(mut d, window, .Mute { on: true })
+    assert d.scan
+    tell(mut d, window, .Tune { station_hz: 98_000_000 })
+    obey(mut d)
+    assert !d.scan && heard(mut d, agent).contains(r#""scanning":false"#)
+}
+
+test "a radio that stops forgets the scan" {
+    let d = Desk.new()
+    let a = visitor(mut d, "a")
+    tell(mut d, a, listen(98_000_000))
+    obey(mut d)
+    tell(mut d, a, .Scan)
+    d.stopped(.Some("unplugged"))
+    assert !d.scan && !d.state().scanning
+}

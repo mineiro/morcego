@@ -55,3 +55,16 @@ test "the accent follows the system, but never disappears into the picture" {
     let purple = accent(.Some(0x500060))
     assert (purple >> 8) & 255 < (purple >> 16) & 255 && (purple >> 16) & 255 > 0x50
 }
+
+priv fn light(p: Pix, x: u64, y: u64) -> u8 { p.px[(y * p.w + x) * 4 + 3] }
+
+test "the band map marks stations, knots and how far a scan got" {
+    let p = Pix.new(640, MAP_H * 2)
+    let book = morcego.book.Book { found: [morcego.find.Found { hz: 92_000_000, db: 40.0 }], knots: [100_000_000] }
+    let v = morcego.band.View.around(80_000_000)
+    // Alpha of a dot: 92 MHz is half way, 100 MHz three quarters.
+    map(mut p, book, v, 80_000_000, .None, FRUIT)
+    assert light(p, 318, 20) == 255 && light(p, 477, 49) == 255 && light(p, 200, 20) == 0
+    map(mut p, book, v, 80_000_000, .Some(84_000_000), FRUIT)
+    assert light(p, 80, 41) > light(p, 400, 41)
+}

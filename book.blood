@@ -1,0 +1,51 @@
+/// The stations worth remembering between runs: those that answered the last scan, and those the
+/// user tied a knot at.
+namespace morcego.book
+
+@derive(Eq, Show, std.Json)
+pub struct Book {
+    pub found: Vec<morcego.find.Found> = []
+    pub knots: Vec<u32> = []
+}
+
+pub fn Book.knotted(b: Book, hz: u32) -> bool { b.knots.any({ k => k == hz }) }
+
+/// Ties a knot, or unties it. Returns whether there is one now.
+pub fn Book.knot(mut b: Book, hz: u32) -> bool {
+    let had = b.knotted(hz)
+    if had { b.knots.retain { k => k != hz } } else { b.knots.push(hz) }
+    !had
+}
+
+/// Every station in the book, lowest first.
+pub fn Book.all(b: Book) -> Vec<u32> {
+    let out: Vec<u32> = b.knots.clone()
+    for f in b.found { if !b.knotted(f.hz) { out.push(f.hz) } }
+    out.sort()
+    out
+}
+
+/// The next station above `hz`, or below it, going round at the ends.
+pub fn Book.next(b: Book, hz: u32, up: bool) -> Option<u32> {
+    let all = b.all()
+    if all.is_empty() { return .None }
+    let best = if up { all[0] } else { all[all.len() - 1] }
+    for s in all {
+        if up && s > hz { return .Some(s) }
+        if !up && s < hz { best = s }
+    }
+    if !up && all[0] >= hz { best = all[all.len() - 1] }
+    .Some(best)
+}
+
+priv fn path(place: morcego.helper.Place) -> str { std.path.join(place.dir, "stations.json") }
+
+/// An empty book if there is none, or it can't be read.
+pub fn load(place: morcego.helper.Place) -> Book needs { std.sys.Fs } {
+    let text: Option<str> = try std.sys.Fs.read_text(path(place))
+    try { std.json.decode<Book>(text ?? "{}")? } catch { std.json.Bad { .. } => Book {} }
+}
+
+pub fn save(place: morcego.helper.Place, b: Book) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.write(path(place), std.bytes.of_str("${std.json.encode(b)}\n"))?
+}

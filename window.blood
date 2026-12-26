@@ -11,11 +11,10 @@ pub enum Error { NoWindow }
 
 pub struct Options {
     pub station_hz: Option<u32>
-    /// Save a picture here after a few seconds, then close.
+    /// Save a picture here after `after_s` seconds, then close.
     pub screenshot: Option<str>
+    pub after_s: u32
 }
-
-priv const SHOT_AFTER_S: f64 = 5.0
 
 bundle Local = { std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Unix }
 
@@ -72,6 +71,7 @@ priv fn keep_in_touch(move line: Option<morcego.client.Line>, place: morcego.hel
 priv struct Easel {
     fall: morcego.paint.Fall
     spectrum: morcego.paint.Pix
+    map: morcego.paint.Pix
     bat: morcego.paint.Pix
     pose: Option<morcego.paint.Pose>
     number: str
@@ -79,19 +79,24 @@ priv struct Easel {
 }
 
 priv fn Easel.new(accent: u32) -> Easel {
-    Easel { fall: morcego.paint.Fall.new(accent), spectrum: morcego.paint.Pix.new(1, 1), bat: morcego.paint.Pix.new(morcego.paint.BAT_W * 2, morcego.paint.BAT_H * 2), pose: .None, number: "", accent }
+    Easel { fall: morcego.paint.Fall.new(accent), spectrum: morcego.paint.Pix.new(1, 1), map: morcego.paint.Pix.new(1, 1), bat: morcego.paint.Pix.new(morcego.paint.BAT_W * 2, morcego.paint.BAT_H * 2), pose: .None, number: "", accent }
 }
 
 priv fn Easel.paint(mut e: Easel, mut app: morcego.screen.App, mut sh: ui.Window, size: ui.Size) needs { ui.WindowHost } {
     let w = std.f32.max(size.w, 64.0).to_u64()
-    app.art.fall_h = std.f32.max(size.h - morcego.screen.HEAD_H - morcego.screen.FOOT_H - morcego.screen.RULER_H - morcego.paint.SPECTRUM_H.to_f32(), 60.0)
+    app.art.fall_h = std.f32.max(size.h - morcego.screen.HEAD_H - morcego.screen.FOOT_H - morcego.screen.RULER_H - morcego.screen.BAND_H - morcego.paint.SPECTRUM_H.to_f32(), 60.0)
     e.fall.draw(app.heard, app.view, w, std.num.min(app.art.fall_h.to_u64(), morcego.band.LINES))
     app.art.fall = sh.replace_image(app.art.fall, e.fall.pix.px, e.fall.pix.w, e.fall.pix.h)
 
     if e.spectrum.w != w * 2 { e.spectrum = morcego.paint.Pix.new(w * 2, morcego.paint.SPECTRUM_H * 2) }
     let marks = morcego.paint.Marks { playing_hz: app.playing_hz(), wanted_hz: app.wanted_hz, pointed_hz: app.pointed_hz }
     morcego.paint.spectrum(mut e.spectrum, app.heard, app.view, marks, e.accent)
+    if app.state.scanning && !app.calm { morcego.paint.calls(mut e.spectrum, app.view.across(app.bat_hz) * e.spectrum.w.to_f64(), app.calling) }
     app.art.spectrum = sh.replace_image(app.art.spectrum, e.spectrum.px, e.spectrum.w, e.spectrum.h)
+
+    if e.map.w != w * 2 { e.map = morcego.paint.Pix.new(w * 2, morcego.paint.MAP_H * 2) }
+    morcego.paint.map(mut e.map, app.book, app.view, app.station_hz, app.reached_hz, if app.playing_hz().is_some() { e.accent } else { morcego.paint.MOON })
+    app.art.map = sh.replace_image(app.art.map, e.map.px, e.map.w, e.map.h)
 
     let pose = app.pose()
     if e.pose != .Some(pose) {
@@ -116,6 +121,7 @@ pub fn run(place: morcego.helper.Place, o: Options) needs { Local, ComfortSys, u
     let w = ui.Scene.open<morcego.screen.Msg>(256, 1180.0, 760.0)
     let last = if o.station_hz.is_some() { o.station_hz } else { remembered(place) }
     let app = morcego.screen.App.new(last)
+    app.book = morcego.book.load(place)
     let easel = Easel.new(accent())
     let events: buf<ui.engine.HostEvent> = std.buf.filled<ui.engine.HostEvent>(16, ui.engine.HostEvent { kind: 0u32, mods: 0u32, a: 0, b: 0, t_ns: 0u64 })
     let line: Option<morcego.client.Line> = .None
@@ -164,7 +170,18 @@ pub fn run(place: morcego.helper.Place, o: Options) needs { Local, ComfortSys, u
             let _ = sh.a11y_announce("${morcego.screen.mhz(hz)} megahertz", true)
             said = hz
         }
-        if o.screenshot is .Some(path) && (now - start).to_f64() / 1.0e9 > SHOT_AFTER_S {
+        if !app.speak.is_empty() { let _ = sh.a11y_announce(std.mem.take(mut app.speak), true) }
+        if app.unsaved {
+            app.unsaved = false
+            // No reason to stop playing.
+            try { morcego.book.save(place, app.book)? } catch {
+                std.sys.IoError { kind, .. } => {
+                    app.trouble = "could not save the stations: ${kind.message()}"
+                    app.dirty = true
+                },
+            }
+        }
+        if o.screenshot is .Some(path) && (now - start).to_f64() / 1.0e9 > o.after_s.to_f64() {
             let _ = sh.screenshot(path)
             break
         }

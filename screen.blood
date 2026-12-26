@@ -8,7 +8,13 @@ pub const NAME: str = "morcego window"
 /// Broadcast stations sit on this grid.
 priv const GRID_HZ: f64 = 100_000.0
 
+/// How close to a station on the band map a click has to be, in points.
+priv const NEAR_PT: f64 = 12.0
+priv const NOTICE_S: f64 = 6.0
+
 pub const HEAD_H: f32 = 114.0
+/// The band map and its labels.
+pub const BAND_H: f32 = 48.0
 pub const RULER_H: f32 = 20.0
 pub const FOOT_H: f32 = 44.0
 
@@ -17,6 +23,7 @@ pub const FOOT_H: f32 = 44.0
 pub struct Art {
     pub fall: ui.ImageId = ui.ImageId.none()
     pub spectrum: ui.ImageId = ui.ImageId.none()
+    pub map: ui.ImageId = ui.ImageId.none()
     pub bat: ui.ImageId = ui.ImageId.none()
     pub digits: ui.ImageId = ui.ImageId.none()
     pub digits_w: f32 = 0.0
@@ -37,6 +44,11 @@ pub enum Msg {
     Point { x: f32, w: f32 }
     Release
     Away
+    Pick { x: f32, w: f32 }
+    Survey { x: f32, w: f32 }
+    Leap { up: bool }
+    Find
+    Knot
     Zoom { x: f32, w: f32, by: f32 }
     Slide { by: f32 }
     Step { by: i64 }
@@ -62,6 +74,20 @@ pub struct App {
     pub wanted_hz: Option<u32> = .None
     pub pointed_hz: Option<u32> = .None
     pub typed: str = ""
+    pub book: morcego.book.Book = morcego.book.Book {}
+    /// The book has changed since it was last saved.
+    pub unsaved: bool = false
+    /// The station on the band map under the pointer.
+    pub surveyed_hz: Option<u32> = .None
+    /// How far the scan has got, while there is one.
+    pub reached_hz: Option<u32> = .None
+    /// Seconds since the scan began.
+    pub calling: f64 = 0.0
+    /// Good news, shown for a while.
+    pub notice: str = ""
+    priv notice_left: f64 = 0.0
+    /// Something to say aloud to those who can't see the window.
+    pub speak: str = ""
     /// Muted because nobody has chosen a station yet.
     pub shy: bool
     /// Where the bat is, chasing the station.
@@ -124,6 +150,14 @@ pub fn App.hear(mut a: App, r: morcego.wire.Reply) {
             a.trouble = why.clone()
             a.wanted_hz = .None
         } else { a.lose(why) },
+        .Finds { reached_hz, stations, done } => {
+            // Until the scan is over, stations not reached yet stay where the last one put them.
+            let found = stations.clone()
+            if !done { for f in a.book.found { if f.hz >= reached_hz { found.push(f) } } }
+            a.book.found = move found
+            if a.reached_hz.is_some() { a.reached_hz = .Some(reached_hz) }
+            if done { a.answered() }
+        },
         .State { state } => {
             let moved = state.station_hz != a.state.station_hz || state.centre_hz != a.state.centre_hz
             let was = a.state.playing
@@ -134,7 +168,14 @@ pub fn App.hear(mut a: App, r: morcego.wire.Reply) {
                 return
             }
             a.radio = .On
+            if state.scanning != a.reached_hz.is_some() {
+                a.reached_hz = if state.scanning { .Some(morcego.find.LOW_HZ) } else { .None }
+                a.calling = 0.0
+            }
+            // Someone new to this has no idea where the stations are.
+            if a.shy && !was && a.book.all().is_empty() { a.outbox.push(.Scan) }
             a.trouble = ""
+            if state.station_hz != a.station_hz && !a.shy { a.notice = "" }
             a.station_hz = state.station_hz
             if a.wanted_hz == .Some(state.station_hz) { a.wanted_hz = .None }
             // Don't pull the ground from under someone dragging.
@@ -143,10 +184,26 @@ pub fn App.hear(mut a: App, r: morcego.wire.Reply) {
     }
 }
 
-pub fn App.playing_hz(a: App) -> Option<u32> { if a.state.playing && !a.state.muted { .Some(a.state.station_hz) } else { .None } }
+/// The scan is over.
+priv fn App.answered(mut a: App) {
+    let n = a.book.found.len()
+    a.unsaved = true
+    a.notice = if n == 0 { "nothing answered. try moving the antenna." } else if n == 1 { "1 station answered." } else { "$n stations answered." }
+    a.notice_left = NOTICE_S
+    a.speak = a.notice.clone()
+    if !a.shy || n == 0 { return }
+    // Still silent, but in front of something worth a click.
+    let best = a.book.found[0]
+    for f in a.book.found { if f.db > best.db { best = f } }
+    a.outbox.push(.Tune { station_hz: best.hz })
+}
+
+/// The station that is really heard.
+pub fn App.playing_hz(a: App) -> Option<u32> { if a.state.playing && !a.state.muted && !a.state.scanning { .Some(a.state.station_hz) } else { .None } }
 
 pub fn App.pose(a: App) -> morcego.paint.Pose {
     if a.flying { return if a.flap.sin() > 0.0 { .WingsUp } else { .WingsDown } }
+    if a.state.scanning { return .Awake }
     if a.playing_hz().is_none() || a.strength < FAINT_DB { .Asleep } else { .Awake }
 }
 
@@ -171,6 +228,17 @@ pub fn App.advance(mut a: App, seconds: f64) {
     }
     if was != a.flying { a.dirty = true }
 
+    if a.state.scanning {
+        a.calling += seconds
+        if !a.calm { a.dirty = true }
+    }
+    if a.notice_left > 0.0 {
+        a.notice_left -= seconds
+        if a.notice_left <= 0.0 {
+            a.notice = ""
+            a.dirty = true
+        }
+    }
     a.strength_age += seconds
     if a.strength_age > 0.5 || (a.strength - a.heard.strength).abs() > 6.0 {
         a.strength = a.heard.strength
@@ -189,9 +257,26 @@ priv fn App.ask(mut a: App, hz: f64) {
         a.wake()
         return
     }
-    if a.wanted_hz == .Some(station) || (a.wanted_hz.is_none() && a.state.station_hz == station) { return }
+    a.notice = ""
+    if a.wanted_hz == .Some(station) || (a.wanted_hz.is_none() && !a.state.scanning && a.state.station_hz == station) { return }
     a.wanted_hz = .Some(station)
     a.outbox.push(.Tune { station_hz: station })
+}
+
+/// The station on the band map at `across`, from 0 to 1, or whatever is there if none is near.
+priv fn App.on_map(a: App, across: f64, w: f64) -> u32 {
+    let low = morcego.find.LOW_HZ.to_f64()
+    let hz = low + std.f64.clamp(across, 0.0, 1.0) * (morcego.find.HIGH_HZ.to_f64() - low)
+    let best = ((hz / GRID_HZ).round() * GRID_HZ).to_u32()
+    let gap = NEAR_PT / w
+    for s in a.book.all() {
+        let off = (morcego.paint.on_map(s.to_f64()) - across).abs()
+        if off < gap {
+            gap = off
+            best = s
+        }
+    }
+    best
 }
 
 /// Accepts `88.9`, and also `889` and `1008` for people in a hurry.
@@ -224,6 +309,24 @@ pub fn on(mut a: App, move m: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
         .Away => {
             a.held = false
             a.pointed_hz = .None
+            a.surveyed_hz = .None
+        },
+        .Pick { x, w } => a.ask(a.on_map((x / w).to_f64(), w.to_f64()).to_f64()),
+        .Survey { x, w } => a.surveyed_hz = .Some(a.on_map((x / w).to_f64(), w.to_f64())),
+        .Leap { up } => if a.book.next(a.wanted_hz ?? a.station_hz, up) is .Some(hz) { a.ask(hz.to_f64()) } else {
+            a.notice = "no stations yet. f to find them."
+            a.notice_left = NOTICE_S
+        },
+        .Find => if a.state.playing && !a.state.scanning {
+            a.trouble = ""
+            a.outbox.push(.Scan)
+        },
+        .Knot => {
+            let tied = a.book.knot(a.station_hz)
+            a.unsaved = true
+            a.notice = "${mhz(a.station_hz)} ${if tied { "tied to the wire" } else { "untied" }}."
+            a.notice_left = NOTICE_S
+            a.speak = a.notice.clone()
         },
         .Zoom { x, w, by } => if a.state.playing { a.view.zoom((x / w).to_f64(), (by.to_f64() * 0.004).exp(), centre) },
         .Slide { by } => if a.state.playing { a.view.slide(by.to_f64(), centre) },
@@ -243,7 +346,7 @@ pub fn on(mut a: App, move m: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
             } else if typed_hz(a.typed) is .Some(hz) { a.ask(hz) } else { a.trouble = "FM is from 64 to 108 MHz." }
             a.typed = ""
         },
-        .Forget => a.typed = "",
+        .Forget => if a.typed.is_empty() && a.state.scanning { a.ask(a.station_hz.to_f64()) } else { a.typed = "" },
         .Mute => if a.radio is .Off { a.wake() } else if a.state.playing {
             a.shy = false
             a.outbox.push(.Mute { on: !a.state.muted })
@@ -268,6 +371,13 @@ pub fn App.caption(a: App) -> str {
     if a.radio is .Waking { return "waking up." }
     if a.radio is .Off { return if a.trouble.is_empty() { "asleep. space to wake." } else { "${a.trouble}. space to try again." } }
     if !a.trouble.is_empty() { return a.trouble.clone() }
+    if a.state.scanning {
+        let n: u64 = 0
+        for f in a.book.found { if f.hz < (a.reached_hz ?? 0) { n += 1 } }
+        return if n == 0 { "calling across the band." } else { "calling across the band. $n answered." }
+    }
+    if a.shy && !a.notice.is_empty() && !a.book.found.is_empty() { return "${a.notice} click one to listen." }
+    if !a.notice.is_empty() { return a.notice.clone() }
     if a.shy { return "click a peak to listen." }
     if a.state.muted { return "muted. space to listen." }
     if a.flying { return "on the wing." }
@@ -279,7 +389,7 @@ pub fn App.caption(a: App) -> str {
 pub fn App.aside(a: App) -> str {
     if !a.state.playing { return "" }
     if !a.state.tuned_by.is_empty() && a.state.tuned_by != NAME { return "tuned by ${a.state.tuned_by}" }
-    if a.state.listeners > 1 { "${a.state.listeners} listening" } else { "live" }
+    if a.state.listeners > 1 { "${a.state.listeners} listening" } else if a.playing_hz().is_some() { "live" } else { "" }
 }
 
 priv fn mono() -> ui.Font { ui.Font { face: ui.FACE_TABULAR_MONO, size_pt: 13.0, explicit_face: true } }
@@ -314,6 +424,17 @@ pub fn draw(a: App, mut v: ui.View<Msg>) {
                 v.text("aside", a.aside(), quiet)
             }
         }
+        v.stack("band", ui.Box { h: .Fixed(BAND_H) }) { mut v =>
+            v.image("map", ui.Size { w: vp.w, h: morcego.paint.MAP_H.to_f32() }, a.art.map)
+            v.describe(0, "the whole band, ${a.book.found.len()} stations found")
+            map_labels(a, mut v, quiet, plain)
+        }
+        v.on_input({ (move e: ui.InputEvent) -> ui.Reply<Msg> => match e.kind {
+            .Down { button: .Left, .. } => .Send(.Pick { x: e.x, w: e.rect.w }),
+            .Move => .Send(.Survey { x: e.x, w: e.rect.w }),
+            .Leave | .Cancel => .Send(.Away),
+            _ => .Pass,
+        } })
         let ruler_y = morcego.paint.SPECTRUM_H.to_f32()
         let fall_y = ruler_y + RULER_H
         v.stack("stage", ui.Box { h: .Fixed(fall_y + a.art.fall_h), style: clip }) { mut v =>
@@ -356,7 +477,7 @@ pub fn draw(a: App, mut v: ui.View<Msg>) {
         } })
         v.row("foot", ui.Box { h: .Fill, pad: ui.Insets.xy(28.0, 0.0), gap: 22.0, align: .Center }) { mut v =>
             let hush = if a.state.playing && !a.state.muted { "mute" } else { "listen" }
-            for (k, what) in [("click", "tune"), ("← →", "step"), ("scroll", "zoom"), ("0-9", "go to"), ("space", hush)] {
+            for (k, what) in [("← →", "step"), ("⇧← →", "next station"), ("0-9", "go to"), ("f", "find"), ("k", "knot"), ("space", hush)] {
                 v.row(k, ui.Box { w: .Hug, gap: 8.0 }) { mut v =>
                     v.text("k", k, plain)
                     v.text("w", what, quiet)
@@ -371,10 +492,36 @@ pub fn draw(a: App, mut v: ui.View<Msg>) {
     v.key(.Escape, none, .Forget)
     v.key(.Left, none, .Step { by: -1 })
     v.key(.Right, none, .Step { by: 1 })
+    v.key(.Left, ui.Mods { shift: true }, .Leap { up: false })
+    v.key(.Right, ui.Mods { shift: true }, .Leap { up: true })
+    v.key(.Char { ch: 'f' }, none, .Find)
+    v.key(.Char { ch: 'k' }, none, .Knot)
     v.key(.Up, none, .Zoom { x: 0.5, w: 1.0, by: -60.0 })
     v.key(.Down, none, .Zoom { x: 0.5, w: 1.0, by: 60.0 })
     v.key(.Space, none, .Mute)
     v.key(.Char { ch: 'w' }, ui.Mods { cmd: true }, .Quit)
+}
+
+/// Names on the band map: first what is under the pointer, then where you are, then whatever fits,
+/// strongest first.
+priv fn map_labels(a: App, mut v: ui.View<Msg>, quiet: ui.StyleId, plain: ui.StyleId) {
+    let w = v.vp().w
+    let order: Vec<u32> = []
+    if a.surveyed_hz is .Some(hz) { order.push(hz) }
+    order.push(a.station_hz)
+    for k in a.book.knots { order.push(k) }
+    let found = a.book.found.clone()
+    found.sort_by { x, y => if x.db > y.db { .Less } else if x.db < y.db { .Greater } else { .Equal } }
+    for f in found { order.push(f.hz) }
+    let taken: Vec<f32> = []
+    for hz in order {
+        let x = std.f32.clamp((morcego.paint.on_map(hz.to_f64()) * w.to_f64()).to_f32(), 22.0, w - 26.0)
+        if taken.any({ t => (t - x).abs() < 34.0 }) { continue }
+        v.col_ix(taken.len(), ui.Box { pad: ui.Insets { left: x - 15.0, top: morcego.paint.MAP_H.to_f32() + 2.0, right: 0.0, bottom: 0.0 } }) { mut v =>
+            v.text("at", mhz(hz), if hz == a.station_hz || a.surveyed_hz == .Some(hz) { plain } else { quiet })
+        }
+        taken.push(x)
+    }
 }
 
 priv fn ruler_mark(mut v: ui.View<Msg>, i: u64, across: f64, text: str, style: ui.StyleId) {

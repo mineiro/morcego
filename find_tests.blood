@@ -1,0 +1,61 @@
+namespace morcego.find
+
+priv fn channels(at: [(u32, f32)]) -> Vec<f32> {
+    let out: Vec<f32> = Vec.filled(((HIGH_HZ - LOW_HZ) / GRID_HZ).to_u64(), 1.0)
+    for (hz, db) in at { out[((hz - LOW_HZ) / GRID_HZ).to_u64()] = db }
+    out
+}
+
+test "only the middle of a station counts, and interference doesn't" {
+    // Heights measured with a real antenna: a strong station, a weak one, and a bump of noise.
+    let heights = channels([(87_800_000, 8.9f32), (87_900_000, 13.4), (88_000_000, 8.6), (88_800_000, 32.1), (88_900_000, 41.8), (89_000_000, 28.9), (100_700_000, 4.3), (100_800_000, 5.1)])
+    let got = stations(heights, true)
+    assert got.len() == 2 && got[0].hz == 87_900_000 && got[1] == Found { hz: 88_900_000, db: 41.8 }
+}
+
+test "close neighbours are both stations, unless one is only spill" {
+    assert stations(channels([(98_000_000, 30.0f32), (98_200_000, 20.0)]), true).len() == 2
+    assert stations(channels([(98_000_000, 50.0f32), (98_200_000, 12.0)]), true).len() == 1
+}
+
+test "a station waits for its neighbours to be measured" {
+    let heights = channels([(76_500_000, 30.0f32)])
+    assert stations(heights.view_of()[..7], false).is_empty()
+    assert stations(heights.view_of()[..8], false).len() == 1
+}
+
+/// Sweeps a made-up band with an FM-wide hum at each frequency.
+test "a sweep covers the band once and finds what is there, even where two stops meet" {
+    let sweep = Sweep.new()?
+    // 77.5 and 77.6 MHz are the last channel of one stop and the first of the next.
+    let real = [76_000_000u32, 77_500_000, 77_600_000 + 1_600_000, 98_300_000, 107_900_000]
+    let n: u64 = 4096 * 32
+    let stops: u64 = 0
+    let seed: u64 = 1
+    while !sweep.done() {
+        let centre = sweep.centre_hz()
+        let re: Vec<f32> = Vec.with_capacity(n)
+        let im: Vec<f32> = Vec.with_capacity(n)
+        for _ in 0..n {
+            seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407)
+            re.push(((seed >> 40) & 0xFFFF).to_f32() / 6.0e6)
+            im.push(((seed >> 20) & 0xFFFF).to_f32() / 6.0e6)
+        }
+        for hz in real {
+            let off = hz.to_f64() - centre.to_f64()
+            if off.abs() > 1_000_000.0 { continue }
+            let phase: f64 = 0.0
+            for i in 0..n {
+                let wobble = 60_000.0 * (i.to_f64() * 2.0 * std.f64.PI * 1_000.0 / 2_048_000.0).sin()
+                phase += 2.0 * std.f64.PI * (off + wobble) / 2_048_000.0
+                re[i] += (0.05 * phase.cos()).to_f32()
+                im[i] += (0.05 * phase.sin()).to_f32()
+            }
+        }
+        assert sweep.push(re, im)?
+        stops += 1
+    }
+    assert stops == 20 && sweep.reached_hz() == HIGH_HZ
+    let got: Vec<u32> = sweep.found().map({ f => f.hz })
+    assert got == real.to_vec()
+}

@@ -19,6 +19,8 @@ pub struct Client {
     greeted: bool = false
     listening: bool = false
     watching: bool = false
+    /// Asked for the scan under way.
+    seeking: bool = false
     /// Its last request is answered once the radio has acted on it.
     waiting: bool = false
     /// Broke the rules; hang up once `output` is sent.
@@ -34,6 +36,8 @@ pub struct Desk {
     pub want: Option<Want> = .None
     /// `want` has changed since the radio last acted on it.
     pub changed: bool = false
+    /// The radio should be looking for stations.
+    pub scan: bool = false
     pub now: morcego.wire.State = morcego.wire.State {}
     pub quit: bool = false
     priv tuned_by: str = ""
@@ -138,6 +142,12 @@ priv fn Desk.handle(mut d: Desk, i: u64, r: morcego.wire.Request) {
                 d.clients[i].waiting = true
             },
         },
+        .Scan => if d.want.is_none() { d.say(i, .Refused { why: "nothing is playing" }) } else {
+            d.scan = true
+            d.changed = true
+            d.clients[i].seeking = true
+            d.clients[i].waiting = true
+        },
         .Stop => if d.now.playing {
             d.want = .None
             d.clients[i].waiting = true
@@ -171,6 +181,7 @@ priv fn Desk.choose(mut d: Desk, i: u64, w: Want) -> bool {
         return false
     }
     d.want = .Some(w)
+    d.scan = false
     d.changed = true
     d.tuned_by = d.clients[i].name.clone()
     d.clients[i].waiting = true
@@ -185,6 +196,16 @@ pub fn Desk.show(mut d: Desk, db: [f32]) {
     for c in mut d.clients { if c.watching && c.output.len() < MAX_ROWS_UNREAD { c.output.push_str(line) } }
 }
 
+/// Passes on what a scan has found so far.
+pub fn Desk.report(mut d: Desk, reached_hz: u32, stations: Vec<morcego.find.Found>, done: bool) {
+    for i in 0..d.clients.len() {
+        if d.clients[i].concerned() { d.say(i, .Finds { reached_hz, stations: stations.clone(), done }) }
+    }
+}
+
+/// Whether to tell a client what the radio does.
+priv fn Client.concerned(c: Client) -> bool { c.listening || c.watching || c.seeking || c.waiting }
+
 /// The radio now does what was wanted. Tells everyone who cares.
 pub fn Desk.applied(mut d: Desk, station_hz: u32, centre_hz: u32, gain: morcego.radio.Gain, muted: bool) {
     d.changed = false
@@ -193,6 +214,7 @@ pub fn Desk.applied(mut d: Desk, station_hz: u32, centre_hz: u32, gain: morcego.
     d.now.station_hz = station_hz
     d.now.centre_hz = centre_hz
     d.now.muted = muted
+    d.now.scanning = d.scan
     d.now.gain_tenths = match gain { .Tenths(t) => .Some(t), .Auto => .None }
     d.now.tuned_by = d.tuned_by.clone()
     d.announce()
@@ -201,8 +223,9 @@ pub fn Desk.applied(mut d: Desk, station_hz: u32, centre_hz: u32, gain: morcego.
 priv fn Desk.announce(mut d: Desk) {
     let s = d.state()
     for i in 0..d.clients.len() {
-        if d.clients[i].listening || d.clients[i].waiting { d.say(i, .State { state: s.clone() }) }
+        if d.clients[i].concerned() { d.say(i, .State { state: s.clone() }) }
         d.clients[i].waiting = false
+        if !d.scan { d.clients[i].seeking = false }
     }
 }
 
@@ -210,7 +233,9 @@ priv fn Desk.announce(mut d: Desk) {
 pub fn Desk.stopped(mut d: Desk, trouble: Option<str>) {
     d.want = .None
     d.changed = false
+    d.scan = false
     d.now.playing = false
+    d.now.scanning = false
     d.now.trouble = trouble.clone()
     for i in 0..d.clients.len() {
         // Whoever is waiting asked for something that didn't happen.
@@ -223,8 +248,9 @@ pub fn Desk.stopped(mut d: Desk, trouble: Option<str>) {
     let told = d.state()
     told.listeners = 0
     for i in 0..d.clients.len() {
-        if d.clients[i].listening || d.clients[i].waiting { d.say(i, .State { state: told.clone() }) }
+        if d.clients[i].concerned() { d.say(i, .State { state: told.clone() }) }
         d.clients[i].waiting = false
+        d.clients[i].seeking = false
         d.clients[i].listening = false
     }
 }

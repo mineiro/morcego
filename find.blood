@@ -1,0 +1,102 @@
+/// Finding stations: step across the band, measure every channel, keep what stands out. Pure code:
+/// `play` moves the dongle to `Sweep.centre_hz` and hands over the samples.
+namespace morcego.find
+
+/// Covers broadcast FM nearly everywhere, including the lower bands of Brazil and Japan.
+pub const LOW_HZ: u32 = 76_000_000
+pub const HIGH_HZ: u32 = 108_000_000
+
+/// Stations sit on this grid.
+pub const GRID_HZ: u32 = 100_000
+/// Channels measured at each stop. The dongle hears a little more, but its edges are weak.
+priv const STOP_CHANNELS: u32 = 16
+priv const STOP_HZ: u32 = 1_600_000
+/// FFTs averaged at each stop: 64 ms.
+priv const STOP_FFTS: u64 = 32
+
+/// Household interference makes bumps of up to about 5 dB.
+priv const LEAST_DB: f32 = 6.0
+/// Two channels away from a station this much stronger, it is only spill.
+priv const SPILL_DB: f32 = 25.0
+
+/// Half the width of the part of a channel that always carries power.
+priv const CORE_HZ: f64 = 60_000.0
+/// A lone spike is interference, not a station, so its bins don't count.
+priv const SPIKE_BINS: u64 = 8
+
+@derive(Copy, Eq, Show, std.Json)
+pub struct Found {
+    pub hz: u32
+    /// Height above the noise.
+    pub db: f32
+}
+
+/// How far the channel at `station_hz` rises above `floor`, or `None` if it isn't in the spectrum.
+pub fn height(db: [f32], floor: f32, station_hz: f64, centre_hz: f64, rate_hz: f64) -> Option<f32> {
+    let bin = rate_hz / db.len().to_f64()
+    let low = (station_hz - CORE_HZ - centre_hz + rate_hz / 2.0) / bin
+    let high = low + 2.0 * CORE_HZ / bin
+    if low < 0.0 || high > db.len().to_f64() || high - low <= SPIKE_BINS.to_f64() + 1.0 { return .None }
+    let core = db[low.to_u64()..high.to_u64()].to_vec()
+    core.sort_by { a, b => if a < b { .Less } else if a > b { .Greater } else { .Equal } }
+    let kept = core.len() - SPIKE_BINS
+    let power: f64 = 0.0
+    for i in 0..kept { power += std.f64.pow(10.0, (core[i] - floor).to_f64() / 10.0) }
+    .Some((10.0 * std.f64.log10(power / kept.to_f64())).to_f32())
+}
+
+pub struct Sweep {
+    priv flow: morcego.spectrum.Flow
+    /// One per channel measured so far, from `LOW_HZ` up.
+    priv heights: Vec<f32> = []
+}
+
+pub fn Sweep.new() -> Sweep fails { morcego.spectrum.Error } {
+    Sweep { flow: morcego.spectrum.Flow.new(morcego.play.BINS, STOP_FFTS)? }
+}
+
+/// Everything below this has been measured.
+pub fn Sweep.reached_hz(s: Sweep) -> u32 { LOW_HZ + s.heights.len().to_u32() * GRID_HZ }
+
+pub fn Sweep.done(s: Sweep) -> bool { s.reached_hz() >= HIGH_HZ }
+
+/// Where the dongle should be now.
+pub fn Sweep.centre_hz(s: Sweep) -> u32 { s.reached_hz() + STOP_HZ / 2 }
+
+/// Takes samples heard at `centre_hz`. Returns whether it has heard enough there.
+pub fn Sweep.push(mut s: Sweep, re: [f32], im: [f32]) -> bool fails { morcego.spectrum.Error } {
+    let first = s.reached_hz()
+    let centre = s.centre_hz().to_f64()
+    let heights: Vec<f32> = []
+    s.flow.push(re, im) { db =>
+        if heights.is_empty() {
+            let floor = morcego.spectrum.noise_floor(db)
+            for i in 0..STOP_CHANNELS {
+                heights.push(height(db, floor, (first + i * GRID_HZ).to_f64(), centre, morcego.play.RATE.to_f64()) ?? 0.0)
+            }
+        }
+    }?
+    if heights.is_empty() { return false }
+    for h in heights { s.heights.push(h) }
+    // What is left over belongs to this stop.
+    s.flow = morcego.spectrum.Flow.new(morcego.play.BINS, STOP_FFTS)?
+    true
+}
+
+pub fn Sweep.found(s: Sweep) -> Vec<Found> { stations(s.heights, s.done()) }
+
+/// Picks the stations from the heights of neighbouring channels. Unless `whole`, the last two wait
+/// until their neighbours are known.
+pub fn stations(heights: [f32], whole: bool) -> Vec<Found> {
+    let out: Vec<Found> = []
+    let n = heights.len()
+    for i in 0..n {
+        let h = heights[i]
+        if h < LEAST_DB || (!whole && i + 2 >= n) { continue }
+        // A station spills into the channels beside it.
+        let tops = (i < 1 || h > heights[i - 1]) && (i + 1 >= n || h >= heights[i + 1])
+        let clear = (i < 2 || h > heights[i - 2] - SPILL_DB) && (i + 2 >= n || h > heights[i + 2] - SPILL_DB)
+        if tops && clear { out.push(Found { hz: LOW_HZ + i.to_u32() * GRID_HZ, db: h }) }
+    }
+    out
+}

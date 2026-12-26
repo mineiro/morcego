@@ -33,6 +33,16 @@ pub fn Rig.confirm(mut r: Rig, station_hz: u32, centre_hz: u32, muted: bool) {
     r.settle()
 }
 
+priv fn spot(hz: u32, db: f32) -> morcego.find.Found { morcego.find.Found { hz, db } }
+
+/// The radio starts or ends a scan.
+pub fn Rig.scanning(mut r: Rig, on: bool) {
+    let s = r.app.state.clone()
+    s.scanning = on
+    r.app.hear(.State { state: s })
+    r.settle()
+}
+
 /// Where a frequency is on screen when 98 MHz is in the middle of a full view.
 priv fn at(mhz: f64) -> f32 { ((mhz - 98.0) / 2.048 + 0.5).to_f32() * W }
 
@@ -111,7 +121,15 @@ test "the first run is silent until a station is chosen" {
     assert r.app.outbox[1] is .Play { muted: .Some(true), .. }
     r.app.outbox.clear()
     r.confirm(98_000_000, 97_700_000, true)
-    assert r.app.caption() == "click a peak to listen."
+    // It looks for stations by itself, and waits by the strongest.
+    assert r.app.outbox == [morcego.wire.Request.Scan]
+    r.app.outbox.clear()
+    r.scanning(true)
+    r.app.hear(.Finds { reached_hz: 108_000_000, stations: [spot(88_900_000, 40.0), spot(101_300_000, 9.0)], done: true })
+    assert r.app.outbox == [morcego.wire.Request.Tune { station_hz: 88_900_000 }] && r.app.shy
+    r.app.outbox.clear()
+    r.scanning(false)
+    assert r.app.caption() == "2 stations answered. click one to listen."
     r.input(.Key { key: .Right })
     assert r.app.outbox == [morcego.wire.Request.Mute { on: false }, morcego.wire.Request.Tune { station_hz: 98_100_000 }]
 }
@@ -149,4 +167,47 @@ test "nothing redraws once everything is still" {
     r.app.dirty = false
     r.app.advance(0.016)
     assert !r.app.dirty
+}
+
+test "a scan fills the map as it goes, and escape ends it" {
+    let r = playing()
+    r.app.book.found = [spot(80_000_000, 9.0), spot(101_300_000, 9.0)]
+    r.input(.Key { key: .Char { ch: 'f' } })
+    assert r.app.outbox == [morcego.wire.Request.Scan]
+    r.scanning(true)
+    assert r.app.playing_hz().is_none() && r.app.caption() == "calling across the band."
+    r.app.hear(.Finds { reached_hz: 90_000_000, stations: [spot(88_900_000, 40.0)], done: false })
+    // 80.0 didn't answer this time; 101.3 hasn't been asked yet.
+    assert r.app.book.all() == [88_900_000u32, 101_300_000] && r.app.caption().contains("1 answered") && !r.app.unsaved
+    r.app.outbox.clear()
+    r.input(.Key { key: .Escape })
+    assert r.app.outbox == [morcego.wire.Request.Tune { station_hz: 98_300_000 }]
+    r.scanning(false)
+    assert r.app.reached_hz.is_none() && r.app.playing_hz() == .Some(98_300_000)
+}
+
+test "the band map catches clicks near a station, and shift with an arrow goes to the next" {
+    let r = playing()
+    r.app.book.found = [spot(88_900_000, 40.0), spot(101_300_000, 9.0)]
+    let y = HEAD_H + 10.0
+    // 5 points to the right of 88.9.
+    let x = (morcego.paint.on_map(88_900_000.0) * W.to_f64()).to_f32() + 5.0
+    r.input(.Move { x, y })
+    assert r.app.surveyed_hz == .Some(88_900_000) && r.app.pointed_hz.is_none()
+    r.input(.Down { x, y })
+    r.input(.Up { x, y })
+    assert r.app.outbox == [morcego.wire.Request.Tune { station_hz: 88_900_000 }]
+    r.confirm(88_900_000, 88_600_000, false)
+    r.input(.Key { key: .Right, mods: ui.Mods { shift: true } })
+    assert r.app.wanted_hz == .Some(101_300_000)
+}
+
+test "a knot stays tied until untied" {
+    let r = playing()
+    r.input(.Key { key: .Char { ch: 'k' } })
+    assert r.app.book.knots == [98_300_000u32] && r.app.unsaved && r.app.caption() == "98.3 tied to the wire."
+    r.input(.Key { key: .Char { ch: 'k' } })
+    assert r.app.book.knots.is_empty() && r.app.caption().contains("untied")
+    r.confirm(104_000_000, 103_700_000, false)
+    assert !r.app.caption().contains("untied")
 }

@@ -6,11 +6,6 @@ pub const LINES: u64 = 1024
 priv const BIN_HZ: f64 = 500.0
 priv const HALF_BAND_HZ: f64 = 1_024_000.0
 
-/// Half the width of the part of a channel that always carries power.
-priv const CORE_HZ: f64 = 60_000.0
-/// A lone spike is interference, not a station, so its bins don't count towards strength.
-priv const SPIKE_BINS: u64 = 8
-
 /// Shades start this far above the noise, and gain this much per dB.
 priv const QUIET_DB: f32 = 2.5
 priv const SHADE_PER_DB: f32 = 6.0
@@ -59,14 +54,7 @@ pub fn Heard.push(mut h: Heard, centre_hz: u32, station_hz: u32, muted: bool, db
     h.stations[row] = if muted { 0 } else { station_hz }
     h.count += 1
 
-    let from = std.f64.max(bin_at(station_hz.to_f64() - CORE_HZ, centre_hz), 0.0).to_u64()
-    let to = std.num.min(std.f64.max(bin_at(station_hz.to_f64() + CORE_HZ, centre_hz), 0.0).to_u64(), db.len())
-    if from + SPIKE_BINS >= to { return }
-    let core = db[from..to].to_vec()
-    core.sort_by { a, b => if a < b { .Less } else if a > b { .Greater } else { .Equal } }
-    let power: f64 = 0.0
-    for x in core.view_of()[..core.len() - SPIKE_BINS] { power += std.f64.pow(10.0, (x - floor).to_f64() / 10.0) }
-    let now = (10.0 * std.f64.log10(power / (core.len() - SPIKE_BINS).to_f64())).to_f32()
+    let .Some(now) = morcego.find.height(db, floor, station_hz.to_f64(), centre_hz.to_f64(), 2.0 * HALF_BAND_HZ) else { return }
     let fresh = station_hz != h.measured_hz
     h.measured_hz = station_hz
     h.strength = if fresh { now } else { h.strength + 0.05 * (now - h.strength) }

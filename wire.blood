@@ -4,7 +4,7 @@ namespace morcego.wire
 
 /// Raise this when a message changes meaning. `Hello`, `Quit` and `Welcome` must never change,
 /// because versions use them to replace each other.
-pub const PROTOCOL: u32 = 1
+pub const PROTOCOL: u32 = 2
 
 /// Longer lines are a mistake or an attack.
 pub const MAX_LINE: u64 = 65_536
@@ -23,6 +23,9 @@ pub enum Request {
     Mute { on: bool }
     /// Also get a `Reply.Row` for each moment received.
     Watch { on: bool }
+    /// Look for stations across the whole band. The sound pauses for about 4 seconds, and `Finds`
+    /// arrive as it goes. Choosing a station ends it early.
+    Scan
     /// Stop the sound for everyone.
     Stop
     /// Stop the sound and end the helper.
@@ -38,6 +41,8 @@ pub struct State {
     /// `None` is automatic.
     pub gain_tenths: Option<i32> = .None
     pub muted: bool = false
+    /// Looking for stations, so nothing is heard for now.
+    pub scanning: bool = false
     pub listeners: u64 = 0
     /// Who chose the station.
     pub tuned_by: str = ""
@@ -58,6 +63,8 @@ pub enum Reply {
     State { state: State }
     Refused { why: str }
     Row { row: Row }
+    /// Every station a scan has found below `reached_hz`, lowest first.
+    Finds { reached_hz: u32, stations: Vec<morcego.find.Found>, done: bool }
 }
 
 /// One line of the waterfall. It says where the radio was at that moment, so that a view drawn

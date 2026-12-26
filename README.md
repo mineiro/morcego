@@ -16,6 +16,7 @@ in recordings and turns them into WAV files.
 ```sh
 blood build
 ./morcego                                          # the window
+./morcego scan                                     # find stations
 ./morcego devices
 ./morcego play 88900000                            # Ctrl-C stops
 ./morcego tune 100800000                           # from another terminal
@@ -33,7 +34,8 @@ itself, not from the air.
 ## The window
 
 The bat hangs above the station you hear, and orange always means what you are
-hearing, now or at that moment in the waterfall. A dotted orange line marks a
+hearing, now or at that moment in the waterfall. If you picked an accent colour
+in System Settings, Morcego uses that instead of orange. A dotted line marks a
 station you asked for until the radio confirms it.
 
 | Do | To |
@@ -43,10 +45,19 @@ station you asked for until the radio confirms it.
 | Scroll, or up and down | Zoom |
 | Scroll sideways | Move the view |
 | Type `88.9` or `889`, then Return | Go there |
+| F | Find stations; Escape ends it early |
+| Click the band map | Go to the nearest station found there |
+| Shift with left or right | Go to the next station found or knotted |
+| K | Tie a knot at this station to keep it, or untie it |
 | Space | Mute, or wake the radio |
 
 It follows macOS's Reduce Motion setting. It starts on the last station you
-heard, or muted the first time.
+heard. The first time, it stays silent, finds stations and waits by the strongest.
+
+The wire at the top is the whole band, 76 to 108 MHz. Each station that answered
+the last scan stands on it, as tall as it is strong. A scan takes about 4 seconds,
+and the sound pauses meanwhile. It keeps what rises 6 dB above the noise, so a
+better antenna finds more.
 
 ## The helper
 
@@ -71,6 +82,7 @@ dongle itself, so it can't run while something is playing.
 - `desk.blood`: who is connected and what the radio should be doing, with no sockets or devices.
 - `helper.blood`, `client.blood`: the two ends of the socket.
 - `band.blood`: what was heard lately and which part is in view, for any front end.
+- `find.blood`, `book.blood`: finding stations, and remembering them.
 - `paint.blood`, `screen.blood`: the window's pictures, contents and input, testable without a window.
 - `window.blood`, `native/comfort_macos.c`: the window itself.
 - `main.blood`: the command line.
@@ -81,7 +93,7 @@ dongle itself, so it can't run while something is playing.
 2. Play an FM station from the command line.
 3. A helper that owns the dongle, so every front end can share it.
 4. The window: spectrum and waterfall, click to tune, scroll to zoom, type a
-   frequency to jump. Next: finding stations, then playing back the waterfall.
+   frequency to jump. Finding stations. Next: playing back the waterfall.
 5. The terminal interface, and an MCP server for agents.
 6. Later: AM and airband, bookmarks, ADS-B.
 

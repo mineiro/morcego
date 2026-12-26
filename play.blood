@@ -53,7 +53,9 @@ fails { morcego.fm.Error, morcego.spectrum.Error, morcego.radio.Error, morcego.s
     let dev = morcego.radio.Radio.open(on.device)?
     defer morcego.radio.Radio.close(move dev)
     let tuned = morcego.radio.Radio.configure(dev, morcego.radio.Settings { freq_hz: on.station_hz - OFFSET_HZ, rate_hz: RATE, gain: on.gain })?
-    let centre = tuned.freq_hz
+    // Where the dongle is, and where it belongs for this station. They differ during a scan.
+    let at = tuned.freq_hz
+    let centre = at
     let gain = tuned.gain
     let rx = receiver(on, centre)?
     let lines = morcego.spectrum.Flow.new(BINS, LINE_FFTS)?
@@ -73,17 +75,23 @@ fails { morcego.fm.Error, morcego.spectrum.Error, morcego.radio.Error, morcego.s
     let seen: u64 = 0
     let stale: u64 = 0
     let clipped: f64 = 0.0
+    let sweep = morcego.find.Sweep.new()?
+    let sweeping = false
     loop {
         pump(mut desk)?
         let .Some(want) = desk.want else { break }
         if desk.changed {
-            let centre_wanted = centre_for(want.station_hz, centre)
-            if centre_wanted != centre {
-                centre = morcego.radio.Radio.tune(dev, centre_wanted)?
+            if desk.scan && !sweeping { sweep = morcego.find.Sweep.new()? }
+            sweeping = desk.scan
+            let home = centre
+            centre = centre_for(want.station_hz, centre)
+            let goal = if sweeping { sweep.centre_hz() } else { centre }
+            if goal != at {
+                at = morcego.radio.Radio.tune(dev, goal)?
                 stale = STALE_BYTES
             }
             if want.gain != on.gain { gain = morcego.radio.Radio.set_gain(dev, want.gain)? }
-            if want.station_hz != on.station_hz || want.deemphasis_us != on.deemphasis_us { rx = receiver(want, centre)? }
+            if want.station_hz != on.station_hz || centre != home || want.deemphasis_us != on.deemphasis_us { rx = receiver(want, centre)? }
             on = want
             desk.applied(on.station_hz, centre, gain, on.muted)
         }
@@ -100,12 +108,19 @@ fails { morcego.fm.Error, morcego.spectrum.Error, morcego.radio.Error, morcego.s
             for x in mut re { x = 0.0 }
             for x in mut im { x = 0.0 }
             stale -= std.num.min(n, stale)
+        } else if sweeping {
+            if sweep.push(re.view_of()[..count], im.view_of()[..count])? {
+                desk.report(sweep.reached_hz(), sweep.found(), sweep.done())
+                if sweep.done() { desk.scan = false }
+                // Moves on, or back to the station.
+                desk.changed = true
+            }
         } else if desk.watched() { lines.push(re.view_of()[..count], im.view_of()[..count]) { db => desk.show(db) }? }
         rx.set_speed(pace.speed(morcego.speaker.Speaker.queued(out)))
         sound.clear()
         rx.push(re.view_of()[..count], im.view_of()[..count], mut sound)
         // Keep feeding the speakers, so the sound comes back at once.
-        if on.muted { for x in mut sound { x = 0.0 } }
+        if on.muted || sweeping { for x in mut sound { x = 0.0 } }
         desk.now.frames += morcego.speaker.Speaker.write(out, sound)
         desk.now.gaps = morcego.speaker.Speaker.gaps(out)
         desk.now.lost_samples = morcego.radio.Radio.dropped(stream) / morcego.iq.CU8_BYTES

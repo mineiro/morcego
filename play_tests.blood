@@ -116,3 +116,22 @@ test "no line claims to be from a frequency the dongle has only just moved to" {
     // The fake radio gives 30,000 bytes a turn, so 80 ms is 11 turns.
     assert got.ok && quiet.get() >= 11 && quiet.get() < 20
 }
+
+test "a scan crosses the band and comes back to the station, without starving the speakers" {
+    let desk = morcego.desk.Desk.new()
+    let turns = std.cell.Cell.new<u64>(0)
+    let over = std.cell.Cell.new<u64>(0)
+    let got = rehearse(morcego.radio.Fault.None, false, mut desk) { mut d =>
+        turns.set(turns.get() + 1)
+        if turns.get() == 5 {
+            d.scan = true
+            d.changed = true
+        }
+        if turns.get() == 8 { assert d.now.scanning && d.now.centre_hz == 97_700_000 }
+        if turns.get() > 8 && !d.now.scanning && over.get() == 0 { over.set(turns.get()) }
+        if (over.get() > 0 && turns.get() == over.get() + 5) || turns.get() == 2000 { d.want = .None }
+    }
+    assert got.ok && over.get() > 100 && desk.now.station_hz == 98_000_000 && desk.now.centre_hz == 97_700_000
+    // 15,000 samples a turn are about 351 frames of sound.
+    assert got.heard > (turns.get() - 2) * 340
+}
