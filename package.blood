@@ -4,8 +4,11 @@ Package {
     entry: "morcego.main"
     deps: [Dep { name: "audio", source: .Blood, caps: [.Fs] }]
     ffi: Ffi {
-        symbols: ["rtlsdr_*"]
-        common: Link { libs: ["rtlsdr"] }
-        macos: Link { ld_flags: ["-L/opt/homebrew/lib"] }
+        symbols: ["rtlsdr_*", "morcego_*"]
+        common: Link { libs: ["rtlsdr"], c_sources: ["native/stream.c"] }
+        macos: Link {
+            c_flags: ["-I/opt/homebrew/include"]
+            ld_flags: ["-L/opt/homebrew/lib"]
+        }
     }
 }

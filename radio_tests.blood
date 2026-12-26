@@ -1,10 +1,11 @@
 namespace morcego.radio
 
 @derive(Copy)
-priv enum Fault { None, Open, Configure, Reset, Read }
+pub enum Fault { None, Open, Configure, Start, Take, Silent }
 
-/// A radio with no hardware: byte `i` of a recording is `i % 251`. It counts opens and closes.
-priv layer Radio.Fake(fault: view Fault, opens: view std.cell.Cell<u64>, closes: view std.cell.Cell<u64>, sent: view std.cell.Cell<u64>): Radio {
+/// A radio with no hardware: byte `i` of a recording is `i % 251`. It counts opens and closes, and
+/// refuses to close while a stream runs.
+pub layer Radio.Fake(fault: view Fault, opens: view std.cell.Cell<u64>, closes: view std.cell.Cell<u64>, sent: view std.cell.Cell<u64>, running: view std.cell.Cell<bool>): Radio {
     fn list() -> Vec<Info> { [] }
     fn open(index: u32) -> Device fails { Error } {
         if fault is .Open { fail .Busy { index } }
@@ -15,30 +16,42 @@ priv layer Radio.Fake(fault: view Fault, opens: view std.cell.Cell<u64>, closes:
         if fault is .Configure { fail .Refused { setting: "sample rate", value: "1 Hz" } }
         Tuned { freq_hz: want.freq_hz, rate_hz: want.rate_hz, gain: want.gain }
     }
-    fn reset(_dev: Device) fails { Error } {
-        if fault is .Reset { fail .Driver { step: "reset", code: -1 } }
+    fn start(_dev: Device) -> Stream fails { Error } {
+        if fault is .Start { fail .Driver { step: "start", code: -1 } }
+        running.set(true)
+        Stream { handle: 1 }
     }
-    fn read(_dev: Device, mut into: [u8]) fails { Error } {
-        assert into.len() % BLOCK == 0 && into.len() <= READ_BYTES
-        let from = sent.replace(sent.get() + into.len())
-        // Fails on the second read, once some samples have arrived.
-        if fault is .Read && from > 0 { fail .Lost { got: 0, wanted: into.len() } }
-        for i in 0..into.len() { into[i] = ((from + i) % 251).to_u8() }
+    fn take(_stream: Stream, mut into: [u8]) -> u64 fails { Error } {
+        let from = sent.get()
+        // Fails once some samples have arrived.
+        if fault is .Take && from > 0 { fail .Lost }
+        if fault is .Silent && from > 0 { return 0 }
+        let n = std.num.min(into.len(), 30_000)
+        for i in 0..n { into[i] = ((from + i) % 251).to_u8() }
+        sent.set(from + n)
+        n
+    }
+    fn dropped(_stream: Stream) -> u64 { 0 }
+    fn stop(move stream: Stream) {
+        let Stream { .. } = stream
+        running.set(false)
     }
     fn close(move dev: Device) {
         let Device { .. } = dev
+        assert !running.get()
         closes.set(closes.get() + 1)
     }
 }
 
 priv const WANT: Settings = Settings { freq_hz: 98_000_000, rate_hz: 2_048_000, gain: .Auto }
 
-test "a recording is exact in length and joins its reads in order" {
+test "a recording is exact in length and joins its parts in order" {
     let opens = std.cell.Cell.new<u64>(0)
     let closes = std.cell.Cell.new<u64>(0)
     let sent = std.cell.Cell.new<u64>(0)
-    let samples = READ_BYTES / 2 + 1000
-    provide { Radio.Fake(Fault.None, opens, closes, sent) } {
+    let running = std.cell.Cell.new<bool>(false)
+    let samples = 100_001
+    provide { Radio.Fake(Fault.None, opens, closes, sent, running) } {
         let got = record(0, WANT, samples)?
         assert got.bytes.len() == samples * 2
         assert got.tuned.freq_hz == 98_000_000
@@ -50,12 +63,13 @@ test "a recording is exact in length and joins its reads in order" {
 }
 
 test "the device is closed after every kind of failure" {
-    for fault in [Fault.Open, Fault.Configure, Fault.Reset, Fault.Read] {
+    for fault in [Fault.Open, Fault.Configure, Fault.Start, Fault.Take, Fault.Silent] {
         let opens = std.cell.Cell.new<u64>(0)
         let closes = std.cell.Cell.new<u64>(0)
         let sent = std.cell.Cell.new<u64>(0)
-        provide { Radio.Fake(fault, opens, closes, sent) } {
-            let got = try record(0, WANT, READ_BYTES)
+        let running = std.cell.Cell.new<bool>(false)
+        provide { Radio.Fake(fault, opens, closes, sent, running) } {
+            let got = try record(0, WANT, 100_000)
             assert got.is_err()
         }
         assert opens.get() == (if fault is .Open { 0 } else { 1 })

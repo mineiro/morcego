@@ -1,4 +1,4 @@
-/// RTL-SDR dongles through librtlsdr (`rtl-sdr.h`). The only file that touches C.
+/// RTL-SDR dongles through librtlsdr (`rtl-sdr.h`) and `native/stream.c`.
 namespace morcego.radio
 
 pub extern service RtlSys {
@@ -15,13 +15,19 @@ pub extern service RtlSys {
     priv fn get_gains(handle: u64, @ptr mut gains: [i32]) -> i32 = "rtlsdr_get_tuner_gains";
     priv fn set_gain(handle: u64, tenths: i32) -> i32 = "rtlsdr_set_tuner_gain";
     priv fn reset(handle: u64) -> i32 = "rtlsdr_reset_buffer";
-    priv fn read(handle: u64, @ptr mut into: [u8], len: i32, mut got: i32) -> i32 = "rtlsdr_read_sync";
+    priv fn stream_start(mut stream: u64, handle: u64, size: u64) -> i32 = "morcego_stream_start";
+    priv fn stream_take(stream: u64, mut into: [u8], wait_ms: u32) -> i64 = "morcego_stream_take";
+    priv fn stream_dropped(stream: u64) -> u64 = "morcego_stream_dropped";
+    priv fn stream_stop(stream: u64) = "morcego_stream_stop";
 }
 
 /// librtlsdr writes at most 256 bytes per USB string.
 priv const USB_STRING: u64 = 256
 /// `rtlsdr_get_tuner_gains` takes no length. The longest table in librtlsdr has 29 entries.
 priv const MAX_GAINS: u64 = 256
+
+/// Room for about a second of samples at 2 MS/s.
+priv const STREAM_BYTES: u64 = 4 * 1024 * 1024
 
 priv const LIBUSB_ACCESS: i32 = -3
 priv const LIBUSB_BUSY: i32 = -6
@@ -86,17 +92,26 @@ pub layer Radio.RtlSdr: Radio needs { RtlSys } {
         Tuned { freq_hz: RtlSys.get_freq(h), rate_hz: RtlSys.get_rate(h), gain }
     }
 
-    fn reset(dev: Device) fails { Error } {
-        let code = RtlSys.reset(dev.handle)
-        if code < 0 { fail .Driver { step: "reset the sample buffer", code } }
+    fn start(dev: Device) -> Stream fails { Error } {
+        let reset = RtlSys.reset(dev.handle)
+        if reset < 0 { fail .Driver { step: "reset the sample buffer", code: reset } }
+        let handle: u64 = 0
+        let code = RtlSys.stream_start(mut handle, dev.handle, STREAM_BYTES)
+        if code != 0 { fail .Driver { step: "start receiving", code } }
+        Stream { handle }
     }
 
-    fn read(dev: Device, mut into: [u8]) fails { Error } {
-        let wanted = into.len()
-        let got: i32 = 0
-        let code = RtlSys.read(dev.handle, mut into, wanted.to_i32(), mut got)
-        if code < 0 { fail .Driver { step: "read samples; was the dongle unplugged?", code } }
-        if got.to_i64() != wanted.to_i64() { fail .Lost { got: got.to_u64(), wanted } }
+    fn take(stream: Stream, mut into: [u8]) -> u64 fails { Error } {
+        let n = RtlSys.stream_take(stream.handle, mut into, WAIT_MS)
+        if n < 0 { fail .Lost }
+        n.to_u64()
+    }
+
+    fn dropped(stream: Stream) -> u64 { RtlSys.stream_dropped(stream.handle) }
+
+    fn stop(move stream: Stream) {
+        let Stream { handle } = stream
+        RtlSys.stream_stop(handle)
     }
 
     fn close(move dev: Device) {
