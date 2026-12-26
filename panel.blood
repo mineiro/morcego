@@ -17,7 +17,7 @@ priv const FALL_Y: f32 = AIR_H + GAP
 pub const FALL_H: f32 = 100.0
 /// Lines of the waterfall in each of its points: 8 seconds in all.
 pub const LINES_EACH: u64 = 5
-pub const MAP_W: f32 = 244.0
+pub const MAP_W: f32 = 212.0
 /// How much of the air is in view. The dongle hears more, so the station can be in the middle.
 priv const SPAN: f64 = 1_400_000.0
 
@@ -211,6 +211,7 @@ pub fn Panel.caption(p: Panel) -> (str, str) {
     if s.echo is .Some(e) { return (morcego.app.ago(e), if name.is_empty() { "from the waterfall" } else { move name }) }
     if a.shy { return ("silent", "click a station to listen") }
     if !a.notice.is_empty() { return (if name.is_empty() { "morcego" } else { move name }, a.notice.clone()) }
+    if a.state.taping.is_some() { return (if name.is_empty() { morcego.app.mhz(a.station_hz) } else { move name }, a.aside()) }
     if s.muted { return (if name.is_empty() { "muted" } else { move name }, "muted for everyone") }
     if p.guest_left > 0.0 { return (if air { "aircraft" } else if a.strength < morcego.find.FAINT_DB { "static" } else if name.is_empty() { "somebody" } else { move name }, "tuned by ${s.tuned_by}") }
     if air { return ("aircraft", if s.quiet { "nobody is speaking" } else { "someone is speaking" }) }
@@ -289,6 +290,13 @@ pub fn draw(p: Panel, mut v: ui.View<Msg>) {
                     .Up { .. } | .Cancel => .Send(.Cancel),
                     _ => .Pass,
                 } })
+                let taping = a.state.taping.is_some()
+                v.stack("taping", ui.Box { w: .Fixed(24.0), h: .Fixed(24.0) }) { mut v =>
+                    v.button_box("tape", "", .Fixed(24.0), .Fixed(24.0), round, .Do(.Tape))
+                    v.describe(0, if taping { "save the recording" } else { "record, from 8 seconds ago" })
+                    // A dot to record, and a square to end it.
+                    v.col("mark", at(8.0, 8.0)) { mut v => v.rect("ink", ui.Box { w: .Fixed(8.0), h: .Fixed(8.0), style: v.style(ui.Style { bg: .Some(ink), radius: if taping { 1.5 } else { 4.0 }, overlay: true, blocks_input: false }) }) }
+                }
                 let fm = morcego.dial.of(a.station_hz) is .Fm
                 v.button_box("cross", if fm { "FM" } else { "Aircraft" }, .Fixed(if fm { 36.0 } else { 62.0 }), .Fixed(24.0), round, .Do(.Cross))
             }
@@ -306,6 +314,7 @@ pub fn draw(p: Panel, mut v: ui.View<Msg>) {
     v.key(.Char { ch: 'f' }, none, .Do(.Find))
     v.key(.Char { ch: 'b' }, none, .Do(.Cross))
     v.key(.Char { ch: 'k' }, none, .Do(.Knot))
+    v.key(.Char { ch: 's' }, none, .Do(.Tape))
     v.key(.Char { ch: 't' }, none, .Do(.Dress))
     v.key(.Space, none, .Do(.Doze))
     v.key(.Char { ch: 'w' }, ui.Mods { cmd: true }, .Hide)

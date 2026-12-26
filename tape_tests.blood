@@ -1,0 +1,93 @@
+namespace morcego.tape
+
+/// `n` frames that count up from `from`, in steps the file can tell apart.
+priv fn frames(from: u64, n: u64) -> Vec<f32> {
+    let out: Vec<f32> = []
+    for i in from..from + n {
+        out.push((i % 30_000).to_f32() / 32_767.0)
+        out.push(0.0)
+    }
+    out
+}
+
+/// Whether the file holds frames `from` up to `to`.
+priv fn holds(path: str, from: u64, to: u64) -> bool needs { std.sys.Fs } fails { std.sys.IoError } {
+    let bytes = std.sys.Fs.read(path)?
+    let body = (to - from) * 4
+    if bytes.len() != 44 + body { return false }
+    for (at, want) in [(4u64, 36 + body), (40, body)] {
+        let got: u64 = 0
+        for i in 0..4u64 { got += bytes[at + i].to_u64() << (8 * i) }
+        if got != want { return false }
+    }
+    for i in 0..to - from {
+        let got = bytes[44 + i * 4].to_i64() + bytes[45 + i * 4].to_i64() * 256
+        if (got - ((from + i) % 30_000).to_i64()).abs() > 1 { return false }
+    }
+    true
+}
+
+test "a recording starts before it was asked for, and misses nothing after" {
+    provide { std.sys.MemFs, std.sys.Clock.Live } {
+        // Room for 1000 frames.
+        let t = Tape.new(4_000)
+        let r = Reel {}
+        t.push(frames(0, 1_700))
+        t.start("88.9 MHz AC/DC")
+        assert t.taped == 4_000
+        let at: u64 = 1_700
+        for _ in 0..200u64 {
+            assert r.wind(mut t, "/m/rec").is_none()
+            t.push(frames(at, 768))
+            at += 768
+        }
+        t.stop()
+        // What comes after the end isn't in it.
+        t.push(frames(0, 50))
+        let .Some(s) = r.wind(mut t, "/m/rec") else { assert false; return }
+        assert s.trouble.is_empty() && s.path.starts_with("/m/rec/88.9 MHz AC-DC 2") && s.path.ends_with(".wav")
+        assert holds(s.path, 700, at)?
+        assert r.wind(mut t, "/m/rec").is_none()
+
+        // Another in the same second gets another name.
+        t.start("88.9 MHz AC/DC")
+        t.stop()
+        let .Some(again) = r.wind(mut t, "/m/rec") else { assert false; return }
+        assert again.path != s.path && again.trouble.is_empty() && holds(s.path, 700, at)?
+    }
+}
+
+test "a recording is of one station, and an empty one leaves no file" {
+    provide { std.sys.MemFs, std.sys.Clock.Live } {
+        let t = Tape.new(4_000)
+        let r = Reel {}
+        t.push(frames(0, 500))
+        t.cut()
+        t.start("quiet")
+        t.stop()
+        assert r.wind(mut t, "/m/rec") is .Some(s) && !s.trouble.is_empty() && s.path.is_empty()
+        assert !std.sys.Fs.exists("/m/rec")?
+        t.push(frames(0, 500))
+        t.start("one")
+        t.cut()
+        t.push(frames(500, 500))
+        assert r.wind(mut t, "/m/rec") is .Some(s) && holds(s.path, 0, 500)?
+    }
+}
+
+test "a folder that can't be written ends the recording and says why" {
+    provide { std.sys.MemFs, std.sys.Clock.Live } {
+        std.sys.write_text("/m", "a file")?
+        let t = Tape.new(4_000)
+        let r = Reel {}
+        t.push(frames(0, 500))
+        t.start("one")
+        t.push(frames(500, 60_000))
+        assert r.wind(mut t, "/m/rec") is .Some(s) && !s.trouble.is_empty()
+        assert !t.rolling && !t.ending
+    }
+}
+
+test "minutes and seconds read like a clock" {
+    assert clock(0.4) == "0:00" && clock(72.9) == "1:12" && clock(3_600.0) == "60:00"
+}

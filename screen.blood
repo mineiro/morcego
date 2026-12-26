@@ -59,7 +59,7 @@ pub fn draw(p: Pane, mut v: ui.View<morcego.app.Msg>) {
             }
             v.col("side", ui.Box { w: .Hug, gap: 6.0, align: .End }) { mut v =>
                 v.row("tag", ui.Box { w: .Hug, pad: ui.Insets.xy(8.0, 3.0), style: tag }) { mut v => v.text("name", "MORCEGO", inked) }
-                v.text("aside", a.aside(), quiet)
+                v.text("aside", a.aside(), if a.state.taping.is_some() { plain } else { quiet })
             }
         }
         let ruler_y = morcego.paint.SPECTRUM_H.to_f32()
@@ -121,9 +121,9 @@ pub fn draw(p: Pane, mut v: ui.View<morcego.app.Msg>) {
         } })
         v.row("foot", ui.Box { h: .Fill, pad: ui.Insets.xy(28.0, 0.0), gap: 22.0, align: .Center }) { mut v =>
             let hush = if a.state.playing && !a.state.muted { "mute" } else { "listen" }
-            for (k, what) in [("← →", "step"), ("⇧← →", "next station"), ("0-9", "go to"), ("f", a.find_word()), ("b", a.cross_word()), ("k", "knot"), ("hold r", "again"), ("space", hush), ("t", "theme")] {
+            for (k, what) in [("← →", "step"), ("⇧← →", "next station"), ("0-9", "go to"), ("f", a.find_word()), ("b", a.cross_word()), ("k", "knot"), ("hold r", "again"), ("s", a.tape_word()), ("space", hush), ("t", "theme")] {
                 // The smallest window has no room for the last one.
-                if k == "t" && vp.w < 880.0 { continue }
+                if (k == "t" && vp.w < 960.0) || (k == "k" && vp.w < 880.0) { continue }
                 v.row(k, ui.Box { w: .Hug, gap: 8.0 }) { mut v =>
                     v.text("k", k, plain)
                     v.text("w", what, quiet)
@@ -144,6 +144,7 @@ pub fn draw(p: Pane, mut v: ui.View<morcego.app.Msg>) {
     v.key(.Char { ch: 'b' }, none, .Cross)
     v.key(.Char { ch: 'k' }, none, .Knot)
     v.key(.Char { ch: 'r' }, none, .Again)
+    v.key(.Char { ch: 's' }, none, .Tape)
     v.key(.Char { ch: 't' }, none, .Dress)
     v.key(.Up, none, .Zoom { x: 0.5, w: 1.0, by: -60.0 })
     v.key(.Down, none, .Zoom { x: 0.5, w: 1.0, by: 60.0 })

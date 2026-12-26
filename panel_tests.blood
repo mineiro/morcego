@@ -176,3 +176,9 @@ test "nothing redraws once everything is still" {
     r.panel.advance(0.016)
     assert !r.panel.app.dirty
 }
+
+test "the dot records" {
+    let r = rig()
+    r.click(261.0, 294.0)
+    assert r.panel.app.outbox == [morcego.wire.Request.Record { on: true }]
+}

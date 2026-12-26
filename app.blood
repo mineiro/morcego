@@ -56,6 +56,8 @@ pub enum Msg {
     Go
     Forget
     Mute
+    /// Start a recording, or save it.
+    Tape
     /// Go to the next theme.
     Dress
     Quit
@@ -110,6 +112,8 @@ pub struct App {
     /// `heard.strength`, held for a moment so that it can be read.
     pub strength: f32 = 0.0
     priv strength_age: f64 = 0.0
+    /// Seconds recorded so far.
+    pub taped: f64 = 0.0
     pub calm: bool = false
     /// Something visible has changed.
     pub dirty: bool = true
@@ -201,7 +205,13 @@ pub fn App.hear(mut a: App, r: morcego.wire.Reply) {
             let moved = state.station_hz != a.state.station_hz || state.centre_hz != a.state.centre_hz
             let was = a.state.playing
             let called = a.state.scanning
+            let taping = a.state.taping.is_some()
             a.state = state.clone()
+            if state.taping is .Some(t) {
+                a.taped = t.seconds
+                if !taping { a.tell(if t.seconds < 1.0 { "recording. s to save it." } else { "recording, from ${std.text.fmt_f64_fixed(t.seconds, 0)} s ago. s to save it." }) }
+            }
+            if taping && state.taping.is_none() && state.saved is .Some(s) { a.tell(if s.trouble.is_empty() { "saved ${morcego.tape.clock(s.seconds)} in ${folder(s.path)}." } else { "the recording failed. ${s.trouble}." }) }
             if !state.playing {
                 // The answer to `Watch` comes before the radio has started.
                 if was { a.lose(state.trouble ?? "") }
@@ -225,6 +235,20 @@ pub fn App.hear(mut a: App, r: morcego.wire.Reply) {
             if moved && !a.held { a.view.follow(state.station_hz, state.centre_hz) }
         },
     }
+}
+
+/// Shows good news for a while, and says it aloud.
+priv fn App.tell(mut a: App, news: str) {
+    a.notice = news.clone()
+    a.notice_left = NOTICE_S
+    a.speak = news.clone()
+}
+
+/// The last two folders of a file's path.
+priv fn folder(path: str) -> str {
+    let parts = path.split("/")
+    let n = parts.len()
+    if n < 3 { path.clone() } else { "${parts[n - 3]}/${parts[n - 2]}" }
 }
 
 /// The scan is over.
@@ -307,6 +331,10 @@ pub fn App.advance(mut a: App, seconds: f64) {
     if a.state.scanning {
         a.calling += seconds
         if !a.calm { a.dirty = true }
+    }
+    if a.state.taping.is_some() && !a.state.scanning && !a.state.quiet {
+        if (a.taped + seconds).to_u64() != a.taped.to_u64() { a.dirty = true }
+        a.taped += seconds
     }
     if a.notice_left > 0.0 {
         a.notice_left -= seconds
@@ -452,6 +480,7 @@ pub fn App.act(mut a: App, m: Msg) -> bool {
             a.shy = false
             a.outbox.push(.Mute { on: !a.state.muted })
         },
+        .Tape => if a.state.playing { a.outbox.push(.Record { on: a.state.taping.is_none() }) },
         .Dress => {
             // The first press always shows a difference.
             a.theme = match a.theme {
@@ -523,6 +552,7 @@ pub fn ago(e: morcego.wire.Echo) -> str { "${std.text.fmt_f64_fixed(e.behind.to_
 
 pub fn App.aside(a: App) -> str {
     if !a.state.playing { return "" }
+    if a.state.taping.is_some() { return "recording ${morcego.tape.clock(a.taped)}" }
     if a.state.echo.is_some() { return "replay" }
     if !a.state.tuned_by.is_empty() && a.state.tuned_by != a.name { return "tuned by ${a.state.tuned_by}" }
     if a.state.listeners > 1 { "${a.state.listeners} listening" } else if a.playing_hz().is_some() { if a.state.card.stereo { "live, stereo" } else { "live" } } else { "" }
@@ -548,6 +578,9 @@ pub fn App.label(a: App, hz: u32, free: (str) -> bool) -> Option<str> {
     if !name.is_empty() && free("${mhz(hz)} $name") { return .Some("${mhz(hz)} $name") }
     if free(mhz(hz)) { .Some(mhz(hz)) } else { .None }
 }
+
+/// What S does.
+pub fn App.tape_word(a: App) -> str { if a.state.taping.is_some() { "save it" } else { "record" } }
 
 /// What F does here, and where B goes.
 pub fn App.find_word(a: App) -> str { if morcego.dial.of(a.station_hz) is .Fm { "find" } else if a.state.hunting { "stop" } else { "hunt" } }

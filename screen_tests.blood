@@ -315,3 +315,28 @@ test "a station's name is remembered, and what it says is shown" {
     r.pane.app.hear(.State { state: s.clone() })
     assert r.pane.app.caption() == "MANIA FM. strong. 30 dB above the noise."
 }
+
+test "s records, and s again saves" {
+    let a = morcego.app.App.new("t", .Some(98_000_000))
+    a.outbox.clear()
+    let on = morcego.wire.State { playing: true, station_hz: 98_000_000, centre_hz: 97_700_000 }
+    a.hear(.State { state: on.clone() })
+    let _ = a.act(.Tape)
+    assert a.outbox.len() == 1 && a.outbox[0] == morcego.wire.Request.Record { on: true }
+    let taping = on.clone()
+    taping.taping = .Some(morcego.wire.Taping { seconds: 8.0, by: "t" })
+    a.hear(.State { state: taping })
+    assert a.caption().contains("from 8 s ago") && a.aside() == "recording 0:08" && a.tape_word() == "save it"
+    for _ in 0..30u64 { a.advance(0.05) }
+    assert a.aside() == "recording 0:09"
+    let _ = a.act(.Tape)
+    assert a.outbox[1] == morcego.wire.Request.Record { on: false }
+    let done = on.clone()
+    done.saved = .Some(morcego.wire.Saved { path: "/Users/a/Music/Morcego/x.wav", seconds: 9.6, trouble: "" })
+    a.hear(.State { state: done.clone() })
+    assert a.caption() == "saved 0:09 in Music/Morcego."
+    // Someone who arrives later doesn't hear about it.
+    let b = morcego.app.App.new("t", .Some(98_000_000))
+    b.hear(.State { state: done })
+    assert !b.caption().contains("saved")
+}

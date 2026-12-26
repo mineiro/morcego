@@ -1,0 +1,149 @@
+/// Recordings of what the radio plays. The tape always holds the last 8 seconds, so each recording
+/// starts before it was asked for. `Tape` is pure bookkeeping, and `Reel` writes the files.
+namespace morcego.tape
+
+/// Left and right, 16 bits each.
+priv const FRAME_BYTES: u64 = 4
+pub const SECOND_BYTES: u64 = 48_000 * FRAME_BYTES
+priv const BACK_BYTES: u64 = 8 * SECOND_BYTES
+/// A WAV file can't count past 4 GiB: about 6 hours.
+priv const LONGEST_BYTES: u64 = 4_290_000_000
+priv const HEAD_BYTES: u64 = 44
+
+pub struct Tape {
+    /// The last 8 seconds, going round. `held` of its bytes mean something.
+    priv ring: Vec<u8>
+    priv at: u64 = 0
+    priv held: u64 = 0
+    pub rolling: bool = false
+    /// The recording is over, but not all of it is written.
+    pub ending: bool = false
+    /// Recorded, and not written yet.
+    pub fresh: Vec<u8> = []
+    /// Bytes in this recording.
+    pub taped: u64 = 0
+    /// What the file is named after.
+    pub title: str = ""
+}
+
+pub fn Tape.new(back: u64 = BACK_BYTES) -> Tape { Tape { ring: Vec.filled(back, 0) } }
+
+/// Takes in sound, left and right by turns.
+pub fn Tape.push(mut t: Tape, sound: [f32]) {
+    let size = t.ring.len()
+    for x in sound {
+        let v = (std.f32.clamp(x, -1.0, 1.0) * 32_767.0).to_i32()
+        for b in [(v & 255).to_u8(), ((v >> 8) & 255).to_u8()] {
+            t.ring[t.at] = b
+            t.at += 1
+            if t.at == size { t.at = 0 }
+            if t.rolling { t.fresh.push(b) }
+        }
+    }
+    t.held = std.num.min(t.held + sound.len() * 2, size)
+    if t.rolling { t.taped += sound.len() * 2 }
+    if t.taped > LONGEST_BYTES { t.stop() }
+}
+
+/// Starts a recording with what is already on the tape.
+pub fn Tape.start(mut t: Tape, title: str) {
+    let size = t.ring.len()
+    t.fresh = []
+    let from = (t.at + size - t.held) % size
+    for i in 0..t.held { t.fresh.push(t.ring[(from + i) % size]) }
+    t.taped = t.held
+    t.title = title.clone()
+    t.rolling = true
+}
+
+pub fn Tape.stop(mut t: Tape) {
+    if t.rolling { t.ending = true }
+    t.rolling = false
+}
+
+/// Another station: a recording is of one, and so is what came before it.
+pub fn Tape.cut(mut t: Tape) {
+    t.stop()
+    t.held = 0
+}
+
+pub fn Tape.seconds(t: Tape) -> f64 { t.taped.to_f64() / SECOND_BYTES.to_f64() }
+
+/// The file being written.
+pub struct Reel { path: str = "", written: u64 = 0 }
+
+/// Writes what is due, about once a second, so that a crash loses little. Returns the recording once
+/// it is over.
+pub fn Reel.wind(mut r: Reel, mut t: Tape, folder: str) -> Option<morcego.wire.Saved> needs { std.sys.Clock, std.sys.Fs } {
+    if !t.rolling && !t.ending { return .None }
+    if !t.ending && t.fresh.len() < SECOND_BYTES { return .None }
+    let trouble = if t.taped == 0 { "there was nothing to hear" } else {
+        try { r.write(t, folder)?; "" } catch { std.sys.IoError { path, kind } => "$path: ${kind.message()}" }
+    }
+    t.fresh = []
+    if !t.ending && trouble.is_empty() { return .None }
+    let saved = morcego.wire.Saved { path: r.path.clone(), seconds: t.seconds(), trouble }
+    t.rolling = false
+    t.ending = false
+    t.taped = 0
+    r = Reel {}
+    .Some(saved)
+}
+
+priv fn Reel.write(mut r: Reel, t: Tape, folder: str) needs { std.sys.Clock, std.sys.Fs } fails { std.sys.IoError } {
+    let how = std.sys.OpenHow.WriteOnly
+    if r.path.is_empty() {
+        std.sys.Fs.make_dir_all(folder)?
+        let name = "${tidy(t.title)} ${stamp()}"
+        r.path = std.path.join(folder, "$name.wav")
+        let n: u64 = 2
+        while std.sys.Fs.exists(r.path)? {
+            r.path = std.path.join(folder, "$name $n.wav")
+            n += 1
+        }
+        how = .CreateNew
+    }
+    let file = std.sys.Fs.open(r.path, how)?
+    defer std.sys.Fs.close_quiet(move file)
+    let _ = std.sys.Fs.write_at(file, HEAD_BYTES + r.written, t.fresh)?
+    r.written += t.fresh.len()
+    // The file is whole after every write.
+    let _ = std.sys.Fs.write_at(file, 0, head(r.written))?
+}
+
+/// Appends a number, lowest byte first.
+priv fn word(mut to: Vec<u8>, x: u64, size: u64) { for i in 0..size { to.push(((x >> (8 * i)) & 255).to_u8()) } }
+
+/// The start of a WAV file with this many bytes of sound.
+priv fn head(bytes: u64) -> Vec<u8> {
+    let out: Vec<u8> = []
+    for b in std.bytes.of_str("RIFF") { out.push(b) }
+    word(mut out, bytes + HEAD_BYTES - 8, 4)
+    for b in std.bytes.of_str("WAVEfmt ") { out.push(b) }
+    for (x, size) in [(16u64, 4u64), (1, 2), (2, 2), (48_000, 4), (SECOND_BYTES, 4), (FRAME_BYTES, 2), (16, 2)] { word(mut out, x, size) }
+    for b in std.bytes.of_str("data") { out.push(b) }
+    word(mut out, bytes, 4)
+    out
+}
+
+priv fn two(n: u64) -> str { if n < 10 { "0$n" } else { "$n" } }
+
+/// Now, the way it sorts in a folder.
+priv fn stamp() -> str needs { std.sys.Clock } {
+    let wall = std.sys.Clock.wall()
+    let now = try { std.time.local(wall)? } catch { std.sys.IoError { .. } => std.time.utc(wall) }
+    "${now.date.year}-${two(now.date.month.to_u64())}-${two(now.date.day.to_u64())} ${two(now.time.hour.to_u64())}.${two(now.time.minute.to_u64())}.${two(now.time.second.to_u64())}"
+}
+
+/// A station can call itself anything, and some of it doesn't belong in a file name.
+priv fn tidy(title: str) -> str {
+    let out = title.clone()
+    for bad in ["/", ":", "\\"] { out = out.replace(bad, "-") }
+    out
+}
+
+/// Minutes and seconds.
+pub fn clock(seconds: f64) -> str {
+    let s = seconds.to_u64()
+    "${s / 60}:${two(s % 60)}"
+}

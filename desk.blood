@@ -22,6 +22,8 @@ pub struct Client {
     seeking: bool = false
     /// Its last request is answered once the radio has acted on it.
     waiting: bool = false
+    /// Its recording is answered once it is written.
+    filing: bool = false
     /// Broke the rules; hang up once `output` is sent.
     pub dismissed: bool = false
 }
@@ -46,12 +48,13 @@ pub struct Desk {
     pub echo: Option<morcego.wire.Echo> = .None
     priv echo_for: u64 = 0
     pub now: morcego.wire.State = morcego.wire.State {}
+    pub tape: morcego.tape.Tape
     pub quit: bool = false
     priv tuned_by: str = ""
     priv last_id: u64 = 0
 }
 
-pub fn Desk.new() -> Desk { Desk {} }
+pub fn Desk.new() -> Desk { Desk { tape: morcego.tape.Tape.new() } }
 
 priv fn Desk.find(d: Desk, id: u64) -> Option<u64> {
     for i in 0..d.clients.len() { if d.clients[i].id == id { return .Some(i) } }
@@ -73,6 +76,7 @@ priv fn Desk.listeners(d: Desk) -> u64 {
 pub fn Desk.state(d: Desk) -> morcego.wire.State {
     let s = d.now.clone()
     s.listeners = d.listeners()
+    if d.now.taping is .Some(t) { s.taping = .Some(morcego.wire.Taping { seconds: d.tape.seconds(), by: t.by.clone() }) }
     s
 }
 
@@ -193,6 +197,23 @@ priv fn Desk.handle(mut d: Desk, i: u64, r: morcego.wire.Request) {
             d.changed = true
             d.clients[i].waiting = true
         } else { let s = d.state(); d.say(i, .State { state: s }) },
+        .Record { on } => {
+            let no = if on && !d.now.playing { "nothing is playing" } else if on && d.now.taping is .Some(t) { "${t.by} is already recording" } else if !on && d.now.taping.is_none() { "nothing is being recorded" } else { "" }
+            if !no.is_empty() {
+                d.say(i, .Refused { why: no.clone() })
+                return
+            }
+            if !on {
+                d.clients[i].filing = true
+                d.tape.stop()
+                return
+            }
+            let name = d.now.card.name.clone()
+            d.tape.start("${morcego.dial.mhz(d.now.station_hz)} MHz${if name.is_empty() { "" } else { " $name" }}")
+            d.now.taping = .Some(morcego.wire.Taping { seconds: 0.0, by: d.clients[i].name.clone() })
+            let s = d.state()
+            for c in 0..d.clients.len() { if c == i || d.clients[c].listening || d.clients[c].watching { d.say(c, .State { state: s.clone() }) } }
+        },
         .Stop => if d.now.playing {
             d.want = .None
             d.clients[i].waiting = true
@@ -294,6 +315,17 @@ pub fn Desk.hear(mut d: Desk, quiet: bool, card: morcego.wire.Card) {
     for i in 0..d.clients.len() { if d.clients[i].listening || d.clients[i].watching { d.say(i, .State { state: s.clone() }) } }
 }
 
+/// A recording is over and written.
+pub fn Desk.filed(mut d: Desk, saved: morcego.wire.Saved) {
+    d.now.taping = .None
+    d.now.saved = .Some(saved.clone())
+    let s = d.state()
+    for i in 0..d.clients.len() {
+        if d.clients[i].filing || d.clients[i].listening || d.clients[i].watching { d.say(i, .State { state: s.clone() }) }
+        d.clients[i].filing = false
+    }
+}
+
 /// Whether to tell a client what the radio does.
 priv fn Client.concerned(c: Client) -> bool { c.listening || c.watching || c.seeking || c.waiting }
 
@@ -329,6 +361,7 @@ priv fn Desk.announce(mut d: Desk) {
 
 /// The radio is off, because nobody wants it or because of `trouble`.
 pub fn Desk.stopped(mut d: Desk, trouble: Option<str>) {
+    d.tape.cut()
     d.want = .None
     d.changed = false
     d.scan = false

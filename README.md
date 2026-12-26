@@ -20,6 +20,8 @@ blood build
 ./morcego tui                                      # the same, in this terminal
 ./morcego scan                                     # find FM stations
 ./morcego hunt                                     # listen for aircraft
+./morcego save                                     # keep the last 8 seconds
+./morcego save --seconds 60                        # and the next minute
 ./morcego devices
 ./morcego play 88900000                            # Ctrl-C stops
 ./morcego tune 100800000                           # from another terminal
@@ -63,6 +65,7 @@ station you asked for until the radio confirms it.
 | B | Go to the aircraft, and back to FM |
 | Click the band map | Go to the nearest station found there |
 | Shift with left or right | Go to the next station found or knotted |
+| S | Record, from 8 seconds ago; again to save |
 | K | Tie a knot at this station to keep it, or untie it |
 | Hold R | Hear again what is under the pointer, up to 8 seconds back |
 | Space | Mute, or wake the radio |
@@ -89,6 +92,19 @@ station you were on. While you hold R, move the pointer to go to another moment
 or another station. Away from the waterfall, R repeats the last 4 seconds. The
 sound is shared, so everyone hears the replay.
 
+## Recording
+
+S starts a recording that already has the last 8 seconds in it, and S again saves it.
+So to keep something you just heard, press it twice. Recordings are WAV files in
+`Music/Morcego`, about 11 MB a minute.
+
+They always have the station as it is now, even while it is muted or you are hearing
+the past. Going to another station ends the recording and saves it, and so does
+closing the last window that listens. A hunt for aircraft is one long recording,
+without the silence between the voices.
+
+Agents can see that you are recording, but they can't start or end one yet.
+
 ## The menu bar
 
 Turned on in the app's menu, or with `./morcego bar`, the bat's head sits in the menu bar: ears up while it plays, asleep
@@ -103,6 +119,7 @@ its arrows; hold Command and drag it to a better place.
 | Click a signal, or the band map | Go there |
 | Click the waterfall, or drag down it | Hear that moment again, until you press *now* |
 | The round button, or Space | Sleep, which stops the sound everywhere and frees the dongle; or wake |
+| The dot | Record, from 8 seconds ago; again to save |
 | *FM* or *Aircraft* | Go to the other band |
 | Escape, or click elsewhere | Close the panel |
 
@@ -176,6 +193,7 @@ dongle itself, so it can't run while something is playing.
 - `helper.blood`, `client.blood`: the two ends of the socket.
 - `band.blood`: what was heard lately and which part is in view, for any front end.
 - `past.blood`: the last seconds of raw samples, for replays.
+- `tape.blood`: recordings.
 - `agent.blood`: the MCP server.
 - `find.blood`, `book.blood`: finding stations, and remembering them.
 - `app.blood`: what a front end shows and what each action does, for the window and the terminal.
@@ -200,7 +218,8 @@ dongle itself, so it can't run while something is playing.
 6. Aircraft voices.
 7. Stereo, station names and messages.
 8. The menu bar, and a Mac app.
-9. Later: media keys, opening at login, recording, 8.33 kHz channels, ADS-B.
+9. Recording.
+10. Later: narrow FM, media keys, opening at login, 8.33 kHz channels, ADS-B.
 
 macOS comes first, then Linux.
 

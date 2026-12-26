@@ -43,6 +43,8 @@ pub struct Report {
     /// There is nothing to hear on this aircraft channel now.
     pub quiet: bool = false
     pub replaying: bool = false
+    /// The user is recording. Another station would end that.
+    pub recording: bool = false
     /// Who chose the station.
     @std.Json(omit_empty: true)
     pub chosen_by: Option<str> = .None
@@ -137,6 +139,7 @@ priv fn report(place: morcego.helper.Place, name: str) -> Report needs { Local }
     out.message = some(s.card.message)
     out.stereo = s.card.stereo
     out.replaying = s.echo.is_some()
+    out.recording = s.taping.is_some()
     out.chosen_by = .Some(s.tuned_by.clone())
     out.listeners = s.listeners
     if !s.scanning && line.measure()? is .Some(db) {

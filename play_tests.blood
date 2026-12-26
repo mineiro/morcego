@@ -349,3 +349,38 @@ test "running across aircraft channels never starves the speakers" {
     // New filters take about 1 ms each time. The speakers have 200 ms in hand.
     assert (desk.now.frames.to_f64() - due).abs() < 6_000.0
 }
+
+test "a recording has the present, even while it is muted or the past is heard" {
+    let desk = morcego.desk.Desk.new()
+    let turn = std.cell.Cell.new<u64>(0)
+    let sent = std.cell.Cell.new<u64>(0)
+    let pitch = std.cell.Cell.new<u64>(0)
+    let least = std.cell.Cell.new<u64>(100_000)
+    let first = morcego.desk.Want { device: 0, station_hz: 98_000_000, gain: .Auto, deemphasis_us: 75, muted: true }
+    desk.want = .Some(first)
+    provide { morcego.radio.Radio.Whistles(sent), morcego.speaker.Speaker.Ear(pitch, least) } {
+        play(mut desk, first) { mut d =>
+            turn.set(turn.get() + 1)
+            // By now the station whistles 3 kHz, and 1.2 s ago it whistled 1 kHz.
+            if turn.get() == 90 { d.tape.cut(); d.tape.start("t") }
+            if turn.get() == 100 || turn.get() == 120 {
+                d.echo = if turn.get() == 100 { .Some(morcego.wire.Echo { station_hz: 98_000_000, behind: 2_457_600 }) } else { .None }
+                d.changed = true
+            }
+            if turn.get() == 115 { assert about(pitch.get(), 1_000) }
+            if turn.get() == 140 { d.want = .None }
+        }?
+    }
+    let bytes = desk.tape.fresh.clone()
+    let n = bytes.len() / 4
+    let rises: u64 = 0
+    let was = false
+    for i in 0..n {
+        let up = bytes[i * 4 + 1] < 128
+        if up && !was { rises += 1 }
+        was = up
+    }
+    // 50 turns of 16 ms.
+    assert n > 36_000 && n < 40_000
+    assert (rises * 48_000 / n).to_i64() > 2_970 && (rises * 48_000 / n).to_i64() < 3_030
+}

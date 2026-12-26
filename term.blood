@@ -167,7 +167,7 @@ priv fn Term.head(t: Term, mut g: terminal.Grid) {
     let aside = a.aside()
     let room = t.plan.w - x - 6
     let wide = std.num.min(std.text.str_width(aside), room)
-    let _ = terminal.put_str_fit(mut g, t.plan.w - 2 - wide, top + 1, wide, aside, grounded(k, k.dim), .Right)
+    let _ = terminal.put_str_fit(mut g, t.plan.w - 2 - wide, top + 1, wide, aside, grounded(k, if a.state.taping.is_some() { k.ink } else { k.dim }), .Right)
 }
 
 /// The column of a frequency on the band map.
@@ -354,7 +354,7 @@ priv fn Term.foot(t: Term, mut g: terminal.Grid) {
     let hush = if t.app.state.playing && !t.app.state.muted { "mute" } else { "listen" }
     let x: u64 = 2
     // The most useful first, for as long as there is room.
-    for (key, what, wide) in [("←→", "step", 2u64), ("⇧←→", "station", 3), ("0-9", "go to", 3), ("f", t.app.find_word(), 1), ("b", t.app.cross_word(), 1), ("space", hush, 5), ("hold r", "again", 6), ("k", "knot", 1), ("t", "theme", 1), ("q", "quit", 1), ("↑↓", "zoom", 2)] {
+    for (key, what, wide) in [("←→", "step", 2u64), ("⇧←→", "station", 3), ("0-9", "go to", 3), ("f", t.app.find_word(), 1), ("b", t.app.cross_word(), 1), ("space", hush, 5), ("hold r", "again", 6), ("s", t.app.tape_word(), 1), ("k", "knot", 1), ("t", "theme", 1), ("q", "quit", 1), ("↑↓", "zoom", 2)] {
         if x + wide + 1 + what.len() > t.plan.w - 1 { break }
         let _ = terminal.put_str(mut g, x, t.plan.h - 1, key, grounded(k, k.ink))
         let _ = terminal.put_str(mut g, x + wide + 1, t.plan.h - 1, what, grounded(k, k.dim))
@@ -392,6 +392,7 @@ pub fn Term.hear(mut t: Term, ev: terminal.Event, now: u64, releases: bool) -> b
             else if code == 'f' || code == 'F' { .Find }
             else if code == 'b' || code == 'B' { .Cross }
             else if code == 'k' || code == 'K' { .Knot }
+            else if code == 's' || code == 'S' { .Tape }
             else if code == 't' || code == 'T' { .Dress }
             else if code == 'q' || code == 'Q' { .Quit }
             else { return true }

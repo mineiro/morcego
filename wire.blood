@@ -4,7 +4,7 @@ namespace morcego.wire
 
 /// Raise this when a message changes meaning. `Hello`, `Quit` and `Welcome` must never change,
 /// because versions use them to replace each other.
-pub const PROTOCOL: u32 = 5
+pub const PROTOCOL: u32 = 6
 
 /// Longer lines are a mistake or an attack.
 pub const MAX_LINE: u64 = 65_536
@@ -36,6 +36,9 @@ pub enum Request {
     /// Sweep the airband until someone speaks, listen until they are done, and go on. Choosing a
     /// station ends it, and so does `on: false`.
     Hunt { on: bool }
+    /// Start a recording, with the last 8 seconds in it, or finish it. The answer to `on: false` comes
+    /// once the file is written, and says where it is.
+    Record { on: bool }
     /// Stop the sound for everyone.
     Stop
     /// Stop the sound and end the helper.
@@ -45,6 +48,19 @@ pub enum Request {
 /// What a replay plays.
 @derive(Copy, Eq, Show, std.Json)
 pub struct Echo { pub station_hz: u32, pub behind: u64 }
+
+/// A recording under way.
+@derive(Eq, Show, std.Json)
+pub struct Taping { pub seconds: f64, pub by: str }
+
+/// A finished recording.
+@derive(Eq, Show, std.Json)
+pub struct Saved {
+    pub path: str
+    pub seconds: f64
+    /// Why it is missing or cut short, if something went wrong.
+    pub trouble: str
+}
 
 /// What an FM station says about itself.
 @derive(Eq, Show, std.Json)
@@ -74,6 +90,9 @@ pub struct State {
     pub card: Card = Card {}
     /// The past is heard instead of the present.
     pub echo: Option<Echo> = .None
+    pub taping: Option<Taping> = .None
+    /// The last recording finished.
+    pub saved: Option<Saved> = .None
     pub listeners: u64 = 0
     /// Who chose the station.
     pub tuned_by: str = ""

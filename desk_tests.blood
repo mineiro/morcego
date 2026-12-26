@@ -273,3 +273,23 @@ test "joining changes nothing for the others" {
     assert heard(mut d, b).contains("121500000")
     assert d.now.hunting && !d.now.muted && d.now.station_hz == 121_500_000 && d.now.tuned_by == "a" && d.state().listeners == 2
 }
+
+test "everyone listening sees a recording, and whoever ends it learns where it is" {
+    let d = Desk.new()
+    let window = visitor(mut d, "window")
+    let other = visitor(mut d, "other")
+    tell(mut d, other, .Record { on: true })
+    assert heard(mut d, other).contains("nothing is playing")
+    tell(mut d, window, listen(98_000_000))
+    obey(mut d)
+    let _ = heard(mut d, window)
+    tell(mut d, other, .Record { on: true })
+    assert heard(mut d, window).contains(r#""by":"other""#) && heard(mut d, other).contains(r#""by":"other""#)
+    tell(mut d, window, .Record { on: true })
+    assert heard(mut d, window).contains("other is already recording")
+    tell(mut d, other, .Record { on: false })
+    // Not before it is written.
+    assert heard(mut d, other).is_empty() && d.tape.ending
+    d.filed(morcego.wire.Saved { path: "/m/a.wav", seconds: 9.0, trouble: "" })
+    assert heard(mut d, window).contains("/m/a.wav") && heard(mut d, other).contains("/m/a.wav")
+}

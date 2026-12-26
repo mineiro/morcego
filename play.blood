@@ -92,6 +92,8 @@ fails { morcego.fm.Error, morcego.spectrum.Error, morcego.radio.Error, morcego.s
     let re: Vec<f32> = Vec.filled(BLOCK_BYTES / 2, 0.0)
     let im: Vec<f32> = Vec.filled(BLOCK_BYTES / 2, 0.0)
     let sound: Vec<f32> = []
+    // The station as it is now, also while the past is heard or it is muted.
+    let live: Vec<f32> = []
     let pace = Pace {}
     let idle: u64 = 0
     let seen: u64 = 0
@@ -129,6 +131,8 @@ fails { morcego.fm.Error, morcego.spectrum.Error, morcego.radio.Error, morcego.s
                 silent = 0
                 spoke = false
             }
+            // A hunt is one long recording, from voice to voice.
+            if want.station_hz != on.station_hz && (!desk.hunt || morcego.dial.of(want.station_hz) != morcego.dial.of(on.station_hz)) { desk.tape.cut() }
             hunting = desk.hunt
             prowling = desk.prowling
             let goal = if sweeping { sweep.centre_hz() } else if prowling { hunt.centre_hz() } else { centre }
@@ -175,6 +179,8 @@ fails { morcego.fm.Error, morcego.spectrum.Error, morcego.radio.Error, morcego.s
         } else if desk.watched() { lines.push(re.view_of()[..count], im.view_of()[..count]) { db => desk.show(past.written / morcego.iq.CU8_BYTES, db) }? }
         let speed = pace.speed(morcego.speaker.Speaker.queued(out))
         sound.clear()
+        live.clear()
+        rx.set_speed(speed)
         if desk.now.echo is .Some(e) {
             // As far behind for every block, so it reads on without a break.
             let back = n + e.behind * morcego.iq.CU8_BYTES
@@ -190,6 +196,7 @@ fails { morcego.fm.Error, morcego.spectrum.Error, morcego.radio.Error, morcego.s
                     echo_centre = was
                 }
             }
+            rx.push(re.view_of()[..count], im.view_of()[..count], mut live)
             let _ = morcego.iq.decode_cu8(old.view_of()[..n], mut re, mut im)
             if was == 0 || was != echo_centre {
                 for x in mut re { x = 0.0 }
@@ -198,17 +205,12 @@ fails { morcego.fm.Error, morcego.spectrum.Error, morcego.radio.Error, morcego.s
             echo_rx.set_speed(speed)
             echo_rx.push(re.view_of()[..count], im.view_of()[..count], mut sound)
         } else {
-            if echo.is_some() {
-                echo = .None
-                if tuned_to(on, centre, past, past.written - n) is .Some(fit) {
-                    let next = fit.clone()
-                    next.follow(echo_rx)
-                    rx = next
-                }
-            }
-            rx.set_speed(speed)
-            rx.push(re.view_of()[..count], im.view_of()[..count], mut sound)
+            echo = .None
+            rx.push(re.view_of()[..count], im.view_of()[..count], mut live)
+            for x in live { sound.push(x) }
         }
+        // The silence between voices is left out.
+        if !sweeping && !prowling && stale == 0 && rx.open() { desk.tape.push(live) }
         if !sweeping && !prowling && stale == 0 && echo.is_none() {
             desk.hear(!rx.open(), rx.card())
             if hunting {
