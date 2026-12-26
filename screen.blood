@@ -29,7 +29,9 @@ pub struct Art {
 pub struct Pane { pub app: morcego.app.App, pub art: Art = Art {} }
 
 pub fn on(mut p: Pane, move m: morcego.app.Msg, move cmds: ui.Cmds<morcego.app.Msg>) -> ui.Cmds<morcego.app.Msg> {
+    let asks = m is .Name
     if !p.app.act(m) { cmds.quit() }
+    if asks { cmds.focus(ui.key("root").child("head").child("say").child("name")) }
     cmds
 }
 
@@ -54,8 +56,13 @@ pub fn draw(p: Pane, mut v: ui.View<morcego.app.Msg>) {
             v.image("station", ui.Size { w: art.digits_w, h: morcego.paint.DIGITS_H }, art.digits)
             v.describe(0, "${a.number()} megahertz")
             v.col("say", ui.Box { gap: 6.0 }) { mut v =>
-                v.text("mhz", "MHz", plain)
-                v.text("caption", a.caption(), quiet)
+                if a.naming is .Some(n) {
+                    v.text("caption", a.caption(), quiet)
+                    v.field("name", "a name", n.name, ui.FieldSpec { w: .Fill, h: .Fixed(18.0), style: v.style(ui.Style { bg: .Some(ui.Color.from_rgb(morcego.paint.mix(a.look.ground, a.look.ink, 0.09), 1.0)), color: .Some(moon), font: mono() }) }, { move name => .Call { name: move name } })
+                } else {
+                    v.text("mhz", "MHz", plain)
+                    v.text("caption", a.caption(), quiet)
+                }
             }
             v.col("side", ui.Box { w: .Hug, gap: 6.0, align: .End }) { mut v =>
                 v.row("tag", ui.Box { w: .Hug, pad: ui.Insets.xy(8.0, 3.0), style: tag }) { mut v => v.text("name", "MORCEGO", inked) }
@@ -125,9 +132,9 @@ pub fn draw(p: Pane, mut v: ui.View<morcego.app.Msg>) {
                 return
             }
             let hush = if a.state.playing && !a.state.muted { "mute" } else { "listen" }
-            for (k, what) in [("← →", "step"), ("⇧← →", "next station"), ("0-9", "go to"), ("f", a.find_word()), ("b", a.cross_word()), ("k", "knot"), ("hold r", "again"), ("s", a.tape_word()), ("g", "knobs"), ("space", hush), ("t", "theme")] {
+            for (k, what) in [("← →", "step"), ("⇧← →", "next station"), ("0-9", "go to"), ("f", a.find_word()), ("b", a.cross_word()), ("k", "knot"), ("n", "name"), ("hold r", "again"), ("s", a.tape_word()), ("g", "knobs"), ("space", hush), ("t", "theme")] {
                 // The smallest window has no room for these.
-                if (k == "t" && vp.w < 1060.0) || (k == "k" && vp.w < 970.0) || (k == "g" && vp.w < 880.0) { continue }
+                if (k == "t" && vp.w < 1140.0) || (k == "k" && vp.w < 1060.0) || (k == "n" && vp.w < 970.0) || (k == "g" && vp.w < 880.0) { continue }
                 v.row(k, ui.Box { w: .Hug, gap: 8.0 }) { mut v =>
                     v.text("k", k, plain)
                     v.text("w", what, quiet)
@@ -136,6 +143,11 @@ pub fn draw(p: Pane, mut v: ui.View<morcego.app.Msg>) {
         }
     }
     let none = ui.Mods {}
+    if a.naming.is_some() {
+        v.key(.Enter, none, .Go)
+        v.key(.Escape, none, .Forget)
+        return
+    }
     for c in "0123456789.".chars() { v.key(.Char { ch: c }, none, .Type { c: c.to_u8() }) }
     v.key(.Backspace, none, .Rub)
     v.key(.Enter, none, .Go)
@@ -149,6 +161,7 @@ pub fn draw(p: Pane, mut v: ui.View<morcego.app.Msg>) {
     v.key(.Char { ch: 'b' }, none, .Cross { up: true })
     v.key(.Char { ch: 'b' }, ui.Mods { shift: true }, .Cross { up: false })
     v.key(.Char { ch: 'k' }, none, .Knot)
+    v.key(.Char { ch: 'n' }, none, .Name)
     v.key(.Char { ch: 'r' }, none, .Again)
     v.key(.Char { ch: 's' }, none, .Tape)
     v.key(.Char { ch: 't' }, none, .Dress)

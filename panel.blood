@@ -35,7 +35,6 @@ priv enum Grip { Pressed, Air, Past, Map }
 @derive(Copy)
 priv struct Hold { grip: Grip, x: f32, y: f32, lo: f64 }
 
-@derive(Copy)
 pub enum Msg {
     /// What every front end can do.
     Do(morcego.app.Msg)
@@ -144,8 +143,12 @@ pub fn on(mut p: Panel, move m: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
     p.app.dirty = true
     match m {
         .Do(what) => {
-            if what is .Forget && p.app.typed.is_empty() && !p.app.state.scanning && !p.app.state.hunting { p.hide = true }
-            else if !p.app.act(what) { cmds.quit() }
+            if what is .Forget && p.app.naming.is_none() && p.app.typed.is_empty() && !p.app.state.scanning && !p.app.state.hunting { p.hide = true }
+            else {
+                let asks = what is .Name
+                if !p.app.act(what) { cmds.quit() }
+                if asks { cmds.focus(ui.key("root").child("head").child("say").child("name")) }
+            }
         },
         .Down { x, y } => p.hold = .Some(Hold { grip: .Pressed, x, y, lo: p.view.lo }),
         .Move { x, y } => if p.hold is .Some(h) {
@@ -201,6 +204,7 @@ pub fn Panel.caption(p: Panel) -> (str, str) {
     let band = morcego.dial.of(a.station_hz)
     let air = band.speaks()
     if !a.typed.is_empty() { return ("go to", "return to fly there") }
+    if a.naming.is_some() { return ("", "return to keep it") }
     if a.radio is .Waking { return ("waking up", "") }
     if a.radio is .Off { return if a.trouble.is_empty() { ("asleep", "not listening") } else { ("no radio", a.trouble.clone()) } }
     if !a.trouble.is_empty() { return ("hm", a.trouble.clone()) }
@@ -215,8 +219,8 @@ pub fn Panel.caption(p: Panel) -> (str, str) {
     if !a.notice.is_empty() { return (if name.is_empty() { "morcego" } else { move name }, a.notice.clone()) }
     if a.state.taping.is_some() { return (if name.is_empty() { morcego.app.mhz(a.station_hz) } else { move name }, a.aside()) }
     if s.muted { return (if name.is_empty() { "muted" } else { move name }, "muted for everyone") }
-    if p.guest_left > 0.0 { return (if air { band.name() } else if a.strength < morcego.find.FAINT_DB { "static" } else if name.is_empty() { "somebody" } else { move name }, "tuned by ${s.tuned_by}") }
-    if air { return (band.name(), if s.quiet { "nobody is speaking" } else if s.squelch_db == 0 { "the squelch is open" } else { "someone is speaking" }) }
+    if p.guest_left > 0.0 { return (if air { if name.is_empty() { band.name() } else { move name } } else if a.strength < morcego.find.FAINT_DB { "static" } else if name.is_empty() { "somebody" } else { move name }, "tuned by ${s.tuned_by}") }
+    if air { return (if name.is_empty() { band.name() } else { move name }, if s.quiet { "nobody speaks" } else if s.squelch_db == 0 { "the squelch is open" } else { "someone speaks" }) }
     if a.strength < morcego.find.FAINT_DB { return ("static", "nothing here but the dark") }
     (if name.is_empty() { "somebody" } else { move name }, if s.card.message.is_empty() { morcego.find.word(a.strength) } else { s.card.message.clone() })
 }
@@ -247,7 +251,7 @@ pub fn draw(p: Panel, mut v: ui.View<Msg>) {
             }
             let (what, more) = p.caption()
             v.col("say", ui.Box { gap: 1.0, style: clip }) { mut v =>
-                v.text_box("what", what, .Fill, .Fixed(19.0), title)
+                if a.naming is .Some(n) { v.field("name", "a name", n.name, ui.FieldSpec { w: .Fill, h: .Fixed(19.0), style: v.style(ui.Style { bg: .Some(raised(a.look, 0.09)), color: .Some(ink), radius: 4.0, font: font(15.0, ui.FACE_SEMIBOLD) }) }, { move name => .Do(.Call { name: move name }) }) } else { v.text_box("what", what, .Fill, .Fixed(19.0), title) }
                 v.text_box("more", more, .Fill, .Fixed(16.0), small)
             }
             if a.state.echo.is_some() { v.button_box("now", "now", .Fixed(42.0), .Fixed(28.0), hot, .Do(.Live)) } else {
@@ -306,6 +310,11 @@ pub fn draw(p: Panel, mut v: ui.View<Msg>) {
         }
     }
     let none = ui.Mods {}
+    if a.naming.is_some() {
+        v.key(.Enter, none, .Do(.Go))
+        v.key(.Escape, none, .Do(.Forget))
+        return
+    }
     for c in "0123456789.".chars() { v.key(.Char { ch: c }, none, .Do(.Type { c: c.to_u8() })) }
     v.key(.Backspace, none, .Do(.Rub))
     v.key(.Enter, none, .Do(.Go))
@@ -318,6 +327,7 @@ pub fn draw(p: Panel, mut v: ui.View<Msg>) {
     v.key(.Char { ch: 'b' }, none, .Do(.Cross { up: true }))
     v.key(.Char { ch: 'b' }, ui.Mods { shift: true }, .Do(.Cross { up: false }))
     v.key(.Char { ch: 'k' }, none, .Do(.Knot))
+    v.key(.Char { ch: 'n' }, none, .Do(.Name))
     v.key(.Char { ch: 's' }, none, .Do(.Tape))
     v.key(.Char { ch: 't' }, none, .Do(.Dress))
     v.key(.Space, none, .Do(.Doze))

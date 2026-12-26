@@ -10,6 +10,8 @@ pub struct Book {
     pub voices: Vec<morcego.find.Found> = []
     /// What the stations call themselves.
     pub names: Vec<Named> = []
+    /// What the user calls them, which goes first.
+    pub called: Vec<Named> = []
 }
 
 @derive(Eq, Show, std.Json)
@@ -28,8 +30,35 @@ pub fn Book.learn(mut b: Book, hz: u32, name: str) -> bool {
     true
 }
 
-/// The name of a station, or nothing if it never said.
+priv const LONGEST_NAME: u64 = 40
+
+/// Gives a station a name of the user's own, or with an empty one takes it back. Whoever has a name is
+/// worth keeping, so it gets a knot too.
+pub fn Book.call(mut b: Book, hz: u32, name: str) {
+    let out = ""
+    let n: u64 = 0
+    for c in name.trim().chars() {
+        if c < 32 || (c >= 127 && c < 160) || n == LONGEST_NAME { continue }
+        let one = std.bytes.Bytes.new()
+        let _ = one.push_scalar(c)
+        out.push(std.bytes.Bytes.into_str_lossy(move one))
+        n += 1
+    }
+    b.called.retain { c => c.hz != hz }
+    if out.is_empty() { return }
+    b.called.push(Named { hz, name: move out })
+    if !b.knotted(hz) { b.knots.push(hz) }
+}
+
+/// The name the user gave a station, or nothing.
+pub fn Book.nickname(b: Book, hz: u32) -> str {
+    for n in b.called { if n.hz == hz { return n.name.clone() } }
+    ""
+}
+
+/// The name of a station: the user's, or its own, or nothing if it never said.
 pub fn Book.name(b: Book, hz: u32) -> str {
+    for n in b.called { if n.hz == hz { return n.name.clone() } }
     for n in b.names { if n.hz == hz { return n.name.clone() } }
     ""
 }
@@ -93,6 +122,33 @@ pub fn Book.next(b: Book, hz: u32, up: bool) -> Option<u32> {
     .Some(best)
 }
 
+/// `theirs`, with what changed from `base` to `mine`.
+priv fn merge<T: Eq + std.Clone>(mine: Vec<T>, base: Vec<T>, theirs: Vec<T>, hz: (T) -> u32) -> Vec<T> {
+    let out: Vec<T> = []
+    for t in theirs {
+        let mark = hz(t)
+        // I removed it, or have a newer one.
+        let was = base.any({ x => hz(x) == mark })
+        let same = mine.any({ x => x == t })
+        let changed = mine.any({ x => hz(x) == mark && !base.any({ y => y == x }) })
+        if same || (!changed && (!was || mine.any({ x => hz(x) == mark }))) { out.push(t.clone()) }
+    }
+    for m in mine { if !base.any({ x => x == m }) && !out.any({ x => x == m }) { out.push(m.clone()) } }
+    out
+}
+
+/// Several front ends share one book. This is `theirs`, as someone else may have left it, with my changes
+/// since it was `base`.
+pub fn Book.merged(mine: Book, base: Book, theirs: Book) -> Book {
+    Book {
+        found: merge(mine.found, base.found, theirs.found, { f => f.hz })
+        knots: merge(mine.knots, base.knots, theirs.knots, { k => k })
+        voices: merge(mine.voices, base.voices, theirs.voices, { v => v.hz })
+        names: merge(mine.names, base.names, theirs.names, { n => n.hz })
+        called: merge(mine.called, base.called, theirs.called, { n => n.hz })
+    }
+}
+
 priv fn path(place: morcego.helper.Place) -> str { std.path.join(place.dir, "stations.json") }
 
 /// An empty book if there is none, or it can't be read.
@@ -102,5 +158,6 @@ pub fn load(place: morcego.helper.Place) -> Book needs { std.sys.Fs } {
 }
 
 pub fn save(place: morcego.helper.Place, b: Book) needs { std.sys.Fs } fails { std.sys.IoError } {
-    std.sys.Fs.write(path(place), std.bytes.of_str("${std.json.encode(b)}\n"))?
+    // Never half a book, even for someone reading at this moment.
+    std.sys.Fs.write_atomic(path(place), std.bytes.of_str("${std.json.encode(b)}\n"))?
 }

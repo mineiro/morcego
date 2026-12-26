@@ -21,6 +21,13 @@ pub struct Station {
 }
 
 @derive(Eq, Show, std.Json)
+pub struct Favourite {
+    pub mhz: f64
+    @std.Json(omit_empty: true)
+    pub name: Option<str> = .None
+}
+
+@derive(Eq, Show, std.Json)
 pub struct Report {
     pub playing: bool
     @std.Json(omit_empty: true)
@@ -30,7 +37,7 @@ pub struct Report {
     pub signal: Option<str> = .None
     @std.Json(omit_empty: true)
     pub signal_db: Option<f64> = .None
-    /// What the station calls itself, and what it says now, often the song.
+    /// What the user or the station itself calls it, and what it says now, often the song.
     @std.Json(omit_empty: true)
     pub name: Option<str> = .None
     @std.Json(omit_empty: true)
@@ -60,8 +67,8 @@ pub struct Report {
     pub stations: Vec<Station> = []
     /// Channels where someone was heard speaking.
     pub voices: Vec<Station> = []
-    /// Frequencies the user marked as favourites.
-    pub favourites: Vec<f64> = []
+    /// What the user marked as favourites, with the user's own names for them.
+    pub favourites: Vec<Favourite> = []
 }
 
 @derive(Eq, Show, std.Json)
@@ -139,8 +146,8 @@ priv fn list(book: morcego.book.Book, found: Vec<morcego.find.Found>) -> Vec<Sta
 /// Describes the radio, measuring the signal if there is one.
 priv fn report(place: morcego.helper.Place, name: str) -> Report needs { Local } fails { morcego.client.Error, std.sys.IoError } {
     let book = morcego.book.load(place)
-    let favourites: Vec<f64> = []
-    for k in book.knots { favourites.push(to_mhz(k)) }
+    let favourites: Vec<Favourite> = []
+    for k in book.knots { favourites.push(Favourite { mhz: to_mhz(k), name: some(book.name(k)) }) }
     let out = Report { playing: false, stations: list(book, book.found), voices: list(book, book.voices), favourites }
     let .Some(line) = morcego.client.connect(place, name, false)? else { return out }
     defer morcego.client.Line.close(move line)
@@ -152,7 +159,7 @@ priv fn report(place: morcego.helper.Place, name: str) -> Report needs { Local }
     out.scanning = s.scanning
     out.hunting = s.hunting
     out.quiet = s.quiet
-    out.name = some(if s.card.name.is_empty() { book.name(s.station_hz) } else { s.card.name })
+    out.name = some(if s.card.name.is_empty() || !book.nickname(s.station_hz).is_empty() { book.name(s.station_hz) } else { s.card.name })
     out.message = some(s.card.message)
     out.stereo = s.card.stereo
     out.replaying = s.echo.is_some()

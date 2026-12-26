@@ -20,7 +20,7 @@ pub enum Radio {
 @derive(Copy, Eq, Show)
 pub enum Theme { System, Dark, Light }
 
-@derive(Copy, Eq)
+@derive(Eq)
 pub enum Msg {
     Press { x: f32, w: f32 }
     /// `y` is where on the waterfall, from 0 at its top to 1, or outside that when it isn't there.
@@ -36,6 +36,10 @@ pub enum Msg {
     /// Go to the band above, or below, going round at the ends.
     Cross { up: bool }
     Knot
+    /// Ask what to call this station. `Go` keeps the answer.
+    Name
+    /// The answer so far.
+    Call { name: str }
     /// Hear again what is under the pointer, until `App.let_go`.
     Again
     Zoom { x: f32, w: f32, by: f32 }
@@ -68,6 +72,10 @@ pub enum Msg {
     Quit
 }
 
+/// A station that is getting a name.
+@derive(Eq)
+pub struct Naming { pub hz: u32, pub name: str }
+
 pub struct App {
     /// How this front end signs its requests.
     pub name: str
@@ -89,6 +97,10 @@ pub struct App {
     pub book: morcego.book.Book = morcego.book.Book {}
     /// The book has changed since it was last saved.
     pub unsaved: bool = false
+    /// The book as it was last read or saved, and how many seconds ago.
+    pub shelf: morcego.book.Book = morcego.book.Book {}
+    pub shelf_age: f64 = 0.0
+    pub naming: Option<Naming> = .None
     /// The station on the band map under the pointer.
     pub surveyed_hz: Option<u32> = .None
     /// How far the scan has got, while there is one.
@@ -321,6 +333,7 @@ pub fn App.pose(a: App) -> morcego.paint.Pose {
 
 /// Moves what is moving.
 pub fn App.advance(mut a: App, seconds: f64) {
+    a.shelf_age += seconds
     if a.calm { a.view.lo = a.view.goal }
     if a.view.ease(seconds) { a.dirty = true }
 
@@ -411,6 +424,14 @@ priv fn typed_hz(typed: str) -> Option<f64> {
 /// Does what the user asked. Returns false when that was to quit.
 pub fn App.act(mut a: App, m: Msg) -> bool {
     a.dirty = true
+    // Doing something else means never mind.
+    match m {
+        .Call { .. } | .Go | .Point { .. } | .Survey { .. } | .Release | .Away | .Zoom { .. } | .Slide { .. } => {},
+        _ => if a.naming.is_some() {
+            a.naming = .None
+            if m is .Forget { return true }
+        },
+    }
     let centre = a.state.centre_hz
     match m {
         .Press { x, w } => {
@@ -460,6 +481,12 @@ pub fn App.act(mut a: App, m: Msg) -> bool {
             a.notice_left = NOTICE_S
             a.speak = a.notice.clone()
         },
+        .Name => {
+            a.typed = ""
+            a.trouble = ""
+            a.naming = .Some(Naming { hz: a.here_hz(), name: a.book.nickname(a.here_hz()) })
+        },
+        .Call { name } => if a.naming is .Some(n) { a.naming = .Some(Naming { hz: n.hz, name: name.clone() }) },
         .Zoom { x, w, by } => if a.state.playing { a.view.zoom((x / w).to_f64(), (by.to_f64() * 0.004).exp(), centre) },
         .Slide { by } => if a.state.playing { a.view.slide(by.to_f64(), centre) },
         .Step { by } => a.ask((a.wanted_hz ?? a.station_hz).to_f64() + by.to_f64() * morcego.dial.of(a.station_hz).grid()),
@@ -482,6 +509,17 @@ pub fn App.act(mut a: App, m: Msg) -> bool {
             a.typed = move kept
         },
         .Go => {
+            if a.naming is .Some(n) {
+                let (hz, asked) = (n.hz, n.name.clone())
+                a.naming = .None
+                let had = a.book.nickname(hz)
+                a.book.call(hz, asked)
+                let now = a.book.nickname(hz)
+                if now == had { return true }
+                a.unsaved = true
+                a.tell(if now.is_empty() { "${mhz(hz)} has lost its name." } else { "${mhz(hz)} is $now." })
+                return true
+            }
             if a.typed.is_empty() {
                 if a.radio is .Off { a.wake() }
             } else if typed_hz(a.typed) is .Some(hz) { a.ask(hz) } else { a.trouble = "nothing there. try 88.9, 121.5, 146.52, 156.8 or 462.5625." }
@@ -598,9 +636,13 @@ pub fn mhz(hz: u32) -> str { morcego.dial.mhz(hz) }
 /// The big number: what is typed, or the station the radio says it is on.
 pub fn App.number(a: App) -> str { if a.typed.is_empty() { mhz(a.here_hz()) } else { "${a.typed}_" } }
 
+/// Asks for a name.
+pub fn App.question(_a: App, n: Naming) -> str { "what do you call ${mhz(n.hz)}? return to keep it." }
+
 /// One line that says what is going on, and what to do about it.
 pub fn App.caption(a: App) -> str {
     if !a.typed.is_empty() { return "return to fly there. esc to stay." }
+    if a.naming is .Some(n) { return a.question(n) }
     if a.radio is .Waking { return "waking up." }
     if a.radio is .Off { return if a.trouble.is_empty() { "asleep. space to wake." } else { "${a.trouble}. space to try again." } }
     if !a.trouble.is_empty() { return a.trouble.clone() }
@@ -617,15 +659,15 @@ pub fn App.caption(a: App) -> str {
     if a.chosen() is .Some(k) { return a.advice(k) }
     if a.state.muted { return "muted. space to listen." }
     if a.flying { return "on the wing." }
-    if morcego.dial.of(a.station_hz).speaks() {
-        if a.state.squelch_db == 0 && !a.state.hunting { return "the squelch is open. ${std.text.fmt_f32_fixed(a.strength, 0)} dB above the noise." }
-        if a.state.quiet { return if a.state.hunting { "waiting for an answer." } else { "quiet. waiting for a voice." } }
-        let what = if a.state.hunting { "someone is speaking." } else { "a signal." }
-        return "$what ${std.text.fmt_f32_fixed(a.strength, 0)} dB above the noise."
-    }
-    if a.strength < morcego.find.FAINT_DB { return "nothing here but the dark." }
     let name = a.book.name(a.station_hz)
     let who = if name.is_empty() { "" } else { "$name. " }
+    if morcego.dial.of(a.station_hz).speaks() {
+        if a.state.squelch_db == 0 && !a.state.hunting { return "${who}the squelch is open. ${std.text.fmt_f32_fixed(a.strength, 0)} dB above the noise." }
+        if a.state.quiet { return if a.state.hunting { "${who}waiting for an answer." } else { "${who}quiet. waiting for a voice." } }
+        let what = if a.state.hunting { "someone is speaking." } else { "a signal." }
+        return "$who$what ${std.text.fmt_f32_fixed(a.strength, 0)} dB above the noise."
+    }
+    if a.strength < morcego.find.FAINT_DB { return "nothing here but the dark." }
     if !a.state.card.message.is_empty() { return "$who${a.state.card.message}" }
     "$who${morcego.find.word(a.strength)}. ${std.text.fmt_f32_fixed(a.strength, 0)} dB above the noise."
 }

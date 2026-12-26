@@ -160,8 +160,10 @@ priv fn Term.head(t: Term, mut g: terminal.Grid) {
         }
     }
     let x = 2 + number.len() * 6 + 1
-    let _ = terminal.put_str(mut g, x, top + 2, "MHz", grounded(k, k.ink))
-    let _ = terminal.put_str_fit(mut g, x, top + 3, t.plan.w - x - 1, a.caption(), grounded(k, k.dim), .Right)
+    let (first, second) = if a.naming is .Some(n) { (a.question(n), "${n.name}_") } else { ("MHz", a.caption()) }
+    let (dim, plain) = (grounded(k, k.dim), grounded(k, k.ink))
+    let _ = terminal.put_str_fit(mut g, x, top + 2, t.plan.w - x - 1, first, if a.naming.is_some() { dim } else { plain }, .Right)
+    let _ = terminal.put_str_fit(mut g, x, top + 3, t.plan.w - x - 1, second, if a.naming.is_some() { plain } else { dim }, .Right)
     let tag = " MORCEGO "
     let _ = terminal.put_str(mut g, t.plan.w - 2 - tag.len(), top, tag, terminal.style_fg_bg(terminal.hex_color(k.ground), terminal.hex_color(k.ink)))
     let aside = a.aside()
@@ -376,7 +378,7 @@ priv fn Term.foot(t: Term, mut g: terminal.Grid) {
     let hush = if t.app.state.playing && !t.app.state.muted { "mute" } else { "listen" }
     let x: u64 = 2
     // The most useful first, for as long as there is room.
-    for (key, what, wide) in [("←→", "step", 2u64), ("⇧←→", "station", 3), ("0-9", "go to", 3), ("f", t.app.find_word(), 1), ("b", t.app.cross_word(), 1), ("space", hush, 5), ("hold r", "again", 6), ("s", t.app.tape_word(), 1), ("g", "knobs", 1), ("k", "knot", 1), ("t", "theme", 1), ("q", "quit", 1), ("↑↓", "zoom", 2)] {
+    for (key, what, wide) in [("←→", "step", 2u64), ("⇧←→", "station", 3), ("0-9", "go to", 3), ("f", t.app.find_word(), 1), ("b", t.app.cross_word(), 1), ("space", hush, 5), ("hold r", "again", 6), ("s", t.app.tape_word(), 1), ("g", "knobs", 1), ("n", "name", 1), ("k", "knot", 1), ("t", "theme", 1), ("q", "quit", 1), ("↑↓", "zoom", 2)] {
         if x + wide + 1 + what.len() > t.plan.w - 1 { break }
         let _ = terminal.put_str(mut g, x, t.plan.h - 1, key, grounded(k, k.ink))
         let _ = terminal.put_str(mut g, x + wide + 1, t.plan.h - 1, what, grounded(k, k.dim))
@@ -394,6 +396,7 @@ pub fn Term.hear(mut t: Term, ev: terminal.Event, now: u64, releases: bool) -> b
                 return true
             }
             if mods & terminal.MOD_CTRL != 0 { return code != 'c' }
+            if t.app.naming is .Some(n) { return t.spell(n.name.clone(), code) }
             if code == 'r' || code == 'R' {
                 t.until = if releases { 0 } else { now + (if t.app.echo.is_some() { NEXT_REPEAT_NS } else { FIRST_REPEAT_NS }) }
                 return t.app.act(.Again)
@@ -415,6 +418,7 @@ pub fn Term.hear(mut t: Term, ev: terminal.Event, now: u64, releases: bool) -> b
             else if code == 'f' || code == 'F' { .Find }
             else if code == 'b' || code == 'B' { .Cross { up: !shift && code == 'b' } }
             else if code == 'k' || code == 'K' { .Knot }
+            else if code == 'n' || code == 'N' { .Name }
             else if code == 's' || code == 'S' { .Tape }
             else if code == 'g' || code == 'G' { .Knobs }
             else if code == 't' || code == 'T' { .Dress }
@@ -442,6 +446,31 @@ pub fn Term.hear(mut t: Term, ev: terminal.Event, now: u64, releases: bool) -> b
         },
         _ => true,
     }
+}
+
+/// Takes a key while a station gets its name.
+priv fn Term.spell(mut t: Term, move name: str, code: u32) -> bool {
+    if code == terminal.KEY_ENTER { return t.app.act(.Go) }
+    if code == terminal.KEY_ESCAPE { return t.app.act(.Forget) }
+    if code == terminal.KEY_BACKSPACE {
+        let kept = ""
+        let last = ""
+        for c in name.chars() {
+            kept.push(last)
+            last = letter(c)
+        }
+        return t.app.act(.Call { name: move kept })
+    }
+    // The other keys are beyond the last letter there is, or in the private ranges.
+    if code < 32 || code == 127 || code > 0x10FFFF || (code >= 0xE000 && code < 0xF900) { return true }
+    name.push(letter(std.text.Char(code)))
+    t.app.act(.Call { name: move name })
+}
+
+priv fn letter(c: std.text.Char) -> str {
+    let one = std.bytes.Bytes.new()
+    let _ = one.push_scalar(c)
+    std.bytes.Bytes.into_str_lossy(move one)
 }
 
 /// Follows the terminal, which can be light while the system is dark.

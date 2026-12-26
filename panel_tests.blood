@@ -182,3 +182,14 @@ test "the dot records" {
     r.click(251.0, 294.0)
     assert r.panel.app.outbox == [morcego.wire.Request.Record { on: true }]
 }
+
+test "a station gets its name in the panel too" {
+    let r = rig()
+    r.input(.Key { key: .Char { ch: 'n' } })
+    for c in "Ana f".chars() { r.input(.Key { key: .Char { ch: c } }) }
+    r.input(.Key { key: .Enter })
+    assert r.panel.app.book.name(98_300_000) == "Ana f" && r.panel.app.outbox.is_empty()
+    r.input(.Key { key: .Char { ch: 'n' } })
+    r.input(.Key { key: .Escape })
+    assert !r.panel.hide && r.panel.app.naming.is_none()
+}

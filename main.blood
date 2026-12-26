@@ -114,6 +114,15 @@ pub enum Command {
         @cli.Command(positional: true, help: "dB, kHz, auto, open or usual", default: "")
         to: str
     }
+    /// Give a station a name, which also ties a knot there. Without one, list those you have.
+    Name {
+        @cli.Command(positional: true, help: "Station frequency in Hz", default: "0")
+        station: u32
+        @cli.Command(positional: true, help: "What to call it", default: "")
+        to: str
+        @cli.Command(help: "Take the name back")
+        forget: bool
+    }
     /// Find FM stations. If something is playing, it pauses for about 4 seconds.
     Scan {
         @cli.Command(help: "Print them as JSON")
@@ -310,6 +319,7 @@ pub fn hunt(name: str, seconds: Option<u32>) needs { Local } fails { Invalid, mo
     let now = std.sys.Clock.now()
     let until = match seconds { .Some(n) => now + n.to_u64() * 1_000_000_000, .None => std.u64.MAX }
     let speaking = false
+    let book = morcego.book.load(place()?)
     while now < until {
         if std.sys.Signals.try_recv(interrupt)? is .Some(_) { return }
         let wait = std.num.min(until - now, 60_000_000_000)
@@ -320,7 +330,7 @@ pub fn hunt(name: str, seconds: Option<u32>) needs { Local } fails { Invalid, mo
                 return
             }
             let voice = !state.scanning && !state.quiet
-            if voice && !speaking { std.sys.Stdio.write_out("${morcego.dial.mhz(state.station_hz)} MHz\n")? }
+            if voice && !speaking { std.sys.Stdio.write_out("${morcego.dial.mhz(state.station_hz)} MHz  ${book.name(state.station_hz)}\n")? }
             speaking = voice
         }
         now = std.sys.Clock.now()
@@ -352,6 +362,21 @@ pub fn knob(name: str, to: str) needs { Local } fails { Invalid, morcego.client.
         if one is .Some(o) && o != k { continue }
         std.sys.Stdio.write_out("${k.name()} ${k.text(s.at(k))}${if s.picked.get(k).is_some() { "" } else { ", as usual" }}\n")?
     }
+}
+
+/// Names a station, or lists the knots with their names.
+pub fn name_station(station: u32, to: str, forget: bool) needs { Local } fails { Invalid, std.sys.IoError } {
+    let there = place()?
+    let book = morcego.book.load(there)
+    if station != 0 && (forget || !to.is_empty()) {
+        if !morcego.dial.covers(station) { fail Invalid { why: morcego.dial.WHERE.clone() } }
+        std.sys.Fs.make_dir_all(there.dir)?
+        book.call(station, if forget { "" } else { to })
+        morcego.book.save(there, book)?
+    }
+    let all = book.knots.clone()
+    all.sort()
+    for k in all { if station == 0 || k == station { std.sys.Stdio.write_out("${morcego.dial.mhz(k)} MHz  ${book.name(k)}\n")? } }
 }
 
 /// Prints where the recording is.
@@ -460,6 +485,7 @@ priv fn run(c: Command) needs { morcego.radio.Radio, morcego.speaker.Speaker, mo
         .Save { seconds } => save(seconds)?,
         .Hunt { band, seconds } => hunt(band, seconds)?,
         .Knob { name, to } => knob(name, to)?,
+        .Name { station, to, forget } => name_station(station, to, forget)?,
         .Scan { json } => scan(json)?,
         .Status { json } => status(json)?,
         .Stop => stop()?,

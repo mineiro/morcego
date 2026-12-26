@@ -17,3 +17,31 @@ test "a book saved by an older version is still read" {
     assert b.learn(88_900_000, "MANIA") && b.learn(88_900_000, "MANIA FM") && !b.learn(88_900_000, "MANIA FM")
     assert b.name(88_900_000) == "MANIA FM" && b.name(87_900_000) == ""
 }
+
+test "the user's name for a station goes first, and comes with a knot" {
+    let b = Book {}
+    let _ = b.learn(88_900_000, "MANIA FM")
+    b.call(88_900_000, "  João's\u{7} favourite ")
+    assert b.name(88_900_000) == "João's favourite" && b.knotted(88_900_000)
+    b.call(88_900_000, "")
+    assert b.name(88_900_000) == "MANIA FM" && b.knotted(88_900_000)
+}
+
+test "two front ends don't undo each other's changes to the book" {
+    let base = Book {}
+    base.call(88_900_000, "home")
+    let _ = base.knot(95_000_000)
+    let mine = base.clone()
+    let theirs = base.clone()
+    mine.call(88_900_000, "kitchen")
+    let _ = mine.knot(95_000_000)
+    let _ = mine.voice(121_500_000, 9.0)
+    theirs.call(146_520_000, "Ana")
+    let _ = theirs.learn(88_900_000, "MANIA FM")
+    let both = mine.merged(base, theirs)
+    assert both.nickname(88_900_000) == "kitchen" && both.nickname(146_520_000) == "Ana"
+    assert !both.knotted(95_000_000) && both.voices.len() == 1 && both.names.len() == 1 && both.called.len() == 2
+    // With no change of mine, theirs stands, removals too.
+    theirs.call(88_900_000, "")
+    assert base.merged(base, theirs) == theirs
+}

@@ -377,3 +377,25 @@ test "g brings out the knobs, arrows turn them, and escape puts them away" {
     r.input(.Key { key: .Escape })
     assert r.pane.app.knob.is_none() && r.pane.app.half_channel() == 100_000.0
 }
+
+test "n asks for a name, and then letters are only letters" {
+    let r = playing()
+    r.type_in("n")
+    assert r.pane.app.caption().contains("what do you call 98.3?")
+    r.type_in("Rádio fm b7")
+    r.input(.Commit { text: " ok" })
+    assert r.pane.app.naming is .Some(n) && n.name == "Rádio fm b7 ok"
+    assert r.pane.app.outbox.is_empty() && r.pane.app.typed.is_empty()
+    r.input(.Key { key: .Enter })
+    assert r.pane.app.book.name(98_300_000) == "Rádio fm b7 ok" && r.pane.app.book.knotted(98_300_000) && r.pane.app.unsaved
+    // The keys are back.
+    r.type_in("9")
+    assert r.pane.app.typed == "9"
+    r.input(.Key { key: .Escape })
+    // Escape changes nothing, and neither does going elsewhere.
+    r.type_in("nx")
+    r.input(.Key { key: .Escape })
+    r.type_in("nx")
+    r.input(.Down { x: at(97.5), y: Y })
+    assert r.pane.app.naming.is_none() && r.pane.app.book.name(98_300_000) == "Rádio fm b7 ok"
+}

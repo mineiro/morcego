@@ -33,11 +33,15 @@ pub fn open(place: morcego.helper.Place, name: str, station_hz: Option<u32>) -> 
     // The first line may be a station in another band than the one asked for.
     for i in 0..morcego.dial.BANDS.len() + 1 { if remembered(place, i) is .Some(hz) && morcego.dial.of(hz) != morcego.dial.of(app.station_hz) { app.remember(hz) } }
     app.book = morcego.book.load(place)
+    app.shelf = app.book.clone()
     app.theme = worn(place)
     app
 }
 
-/// Saves the stations and the theme if they have changed. Trouble shows in the app and is no reason to stop.
+/// How often to look for changes to the book by other front ends, in seconds.
+priv const SHELF_S: f64 = 1.0
+
+/// Saves the stations and the theme if they have changed, and takes in what others saved. Trouble shows in the app and is no reason to stop.
 pub fn save(place: morcego.helper.Place, mut app: morcego.app.App) needs { std.sys.Fs } {
     if app.theme_unsaved {
         app.theme_unsaved = false
@@ -49,8 +53,17 @@ pub fn save(place: morcego.helper.Place, mut app: morcego.app.App) needs { std.s
             },
         }
     }
+    if !app.unsaved && app.shelf_age < SHELF_S { return }
+    app.shelf_age = 0.0
+    let theirs = morcego.book.load(place)
+    if theirs != app.shelf {
+        app.book = app.book.merged(app.shelf, theirs)
+        app.shelf = theirs
+        app.dirty = true
+    }
     if !app.unsaved { return }
     app.unsaved = false
+    app.shelf = app.book.clone()
     try { morcego.book.save(place, app.book)? } catch {
         std.sys.IoError { kind, .. } => {
             app.trouble = "could not save the stations: ${kind.message()}"

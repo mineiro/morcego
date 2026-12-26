@@ -153,3 +153,14 @@ test "the knobs take the place of the keys at the bottom" {
     let _ = r.send("g")
     assert r.row(43).contains("knobs")
 }
+
+test "a station gets its name in the terminal too" {
+    let r = rig(120, 44)
+    let _ = r.send("n")
+    let _ = r.send("João q")
+    let _ = r.send("\u{1b}[C")
+    let _ = r.send("\u{7f}")
+    assert r.row(r.t.plan.top + 3).contains("João _")
+    let _ = r.send("\r")
+    assert r.t.app.book.name(98_300_000) == "João" && r.asked().is_empty()
+}

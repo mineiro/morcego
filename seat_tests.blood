@@ -15,3 +15,21 @@ test "the theme is remembered, and nonsense means the system's" {
         assert open(place, "t", .None).theme is .System
     }
 }
+
+test "a name given in one window shows in another, and neither loses anything" {
+    provide { std.sys.Host } {
+        let place = morcego.helper.Place { dir: "/tmp/morcego-seat-b${std.sys.Process.pid()}" }
+        std.sys.Fs.make_dir_all(place.dir)?
+        defer std.sys.Fs.remove_tree(place.dir)?
+        let a = open(place, "a", .Some(88_900_000))
+        let b = open(place, "b", .Some(95_000_000))
+        for m in [morcego.app.Msg.Name, .Call { name: "Ana" }, .Go] { let _ = a.act(m) }
+        save(place, mut a)
+        let _ = b.act(.Knot)
+        save(place, mut b)
+        assert b.book.name(88_900_000) == "Ana" && !a.book.knotted(95_000_000)
+        a.advance(1.5)
+        save(place, mut a)
+        assert a.book.knotted(95_000_000) && morcego.book.load(place) == a.book
+    }
+}

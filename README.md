@@ -22,6 +22,7 @@ blood build
 ./morcego hunt                                     # listen for aircraft
 ./morcego hunt walkies                             # or ham, marine, ham-uhf
 ./morcego knob squelch 9                           # or gain, width; see Knobs
+./morcego name 462562500 "Ana's walkie"            # without a name, lists them
 ./morcego save                                     # keep the last 8 seconds
 ./morcego save --seconds 60                        # and the next minute
 ./morcego devices
@@ -70,6 +71,7 @@ station you asked for until the radio confirms it.
 | S | Record, from 8 seconds ago; again to save |
 | G | Bring out the knobs, or put them away |
 | K | Tie a knot at this station to keep it, or untie it |
+| N | Give this station a name, which also ties a knot; an empty one takes it back |
 | Hold R | Hear again what is under the pointer, up to 8 seconds back |
 | Space | Mute, or wake the radio |
 | T | Change the theme: the system's, dark or light |
@@ -89,6 +91,10 @@ Morcego shows both next to the number, and remembers the names. The name can tak
 10 seconds or more. A message that begins with … was joined in the middle. The
 sound is in stereo when the station is, and narrows to mono when it gets noisy,
 because stereo would hiss.
+
+Your own names go before the station's, and work on any channel, so 462.5625 can be
+"Ana's walkie". They show on the wire and wherever the station is heard. Open windows
+share them within a second.
 
 Morcego keeps everything the dongle heard in the last 8 seconds, not just the
 station you were on. While you hold R, move the pointer to go to another moment
@@ -269,7 +275,8 @@ dongle itself, so it can't run while something is playing.
 9. Recording.
 10. Narrow FM: amateurs, boats and walkie-talkies.
 11. Knobs: gain, squelch and width.
-12. Later: naming channels, recording raw samples from the app, several signals at once,
+12. Names for stations and channels.
+13. Later: recording raw samples from the app, several signals at once,
     media keys, opening at login, 8.33 kHz channels, ADS-B.
 
 macOS comes first, then Linux.
