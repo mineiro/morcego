@@ -263,7 +263,7 @@ pub fn scan(json: bool) needs { Local } fails { Invalid, morcego.client.Error, s
         return
     }
     if stations.is_empty() { std.sys.Stdio.eprintln("Nothing answered. Try moving the antenna.") }
-    for f in stations { std.sys.Stdio.write_out("${morcego.screen.mhz(f.hz)} MHz  ${std.text.fmt_f32_fixed(f.db, 0)} dB above the noise\n")? }
+    for f in stations { std.sys.Stdio.write_out("${morcego.app.mhz(f.hz)} MHz  ${std.text.fmt_f32_fixed(f.db, 0)} dB above the noise\n")? }
 }
 
 priv fn current() -> morcego.wire.State needs { Local } fails { Invalid, morcego.client.Error, std.sys.IoError } {

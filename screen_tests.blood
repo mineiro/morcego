@@ -6,22 +6,23 @@ priv const H: f32 = 760.0
 /// Inside the spectrum.
 priv const Y: f32 = 300.0
 
-priv struct Rig { app: App, scene: ui.Scene<Msg>, shell: ui.FakeShell }
+priv struct Rig { pane: Pane, scene: ui.Scene<morcego.app.Msg>, shell: ui.FakeShell }
 
 priv fn rig(station_hz: Option<u32>) -> Rig {
-    let r = Rig { app: App.new(station_hz), scene: ui.Scene.open<Msg>(256, W, H), shell: ui.FakeShell {} }
-    r.app.art.fall_h = 330.0
+    let r = Rig { pane: Pane { app: morcego.app.App.new(NAME, station_hz) }, scene: ui.Scene.open<morcego.app.Msg>(256, W, H), shell: ui.FakeShell {} }
+    r.pane.art.fall_h = 330.0
+    r.pane.app.fall_lines = 330
     r.settle()
     r
 }
 
 pub fn Rig.settle(mut r: Rig) {
     r.scene.invalidate()
-    let _ = r.scene.step_with(r.app, mut r.shell, ui.OutlineText {}, draw)
+    let _ = r.scene.step_with(r.pane, mut r.shell, ui.OutlineText {}, draw)
 }
 
 pub fn Rig.input(mut r: Rig, i: ui.Input) {
-    r.scene.input_with(mut r.app, i, draw, on)
+    r.scene.input_with(mut r.pane, i, draw, on)
     r.settle()
 }
 
@@ -29,7 +30,7 @@ pub fn Rig.type_in(mut r: Rig, text: str) { for c in text.chars() { r.input(.Key
 
 /// The radio confirms a station.
 pub fn Rig.confirm(mut r: Rig, station_hz: u32, centre_hz: u32, muted: bool) {
-    r.app.hear(.State { state: morcego.wire.State { playing: true, station_hz, centre_hz, muted, listeners: 1, tuned_by: NAME } })
+    r.pane.app.hear(.State { state: morcego.wire.State { playing: true, station_hz, centre_hz, muted, listeners: 1, tuned_by: NAME } })
     r.settle()
 }
 
@@ -37,9 +38,9 @@ priv fn spot(hz: u32, db: f32) -> morcego.find.Found { morcego.find.Found { hz, 
 
 /// The radio starts or ends a scan.
 pub fn Rig.scanning(mut r: Rig, on: bool) {
-    let s = r.app.state.clone()
+    let s = r.pane.app.state.clone()
     s.scanning = on
-    r.app.hear(.State { state: s })
+    r.pane.app.hear(.State { state: s })
     r.settle()
 }
 
@@ -49,21 +50,21 @@ priv fn at(mhz: f64) -> f32 { ((mhz - 98.0) / 2.048 + 0.5).to_f32() * W }
 priv fn playing() -> Rig {
     let r = rig(.Some(98_300_000))
     r.confirm(98_300_000, 98_000_000, false)
-    r.app.outbox.clear()
+    r.pane.app.outbox.clear()
     r
 }
 
 test "a click tunes to the station under it, once" {
     let r = playing()
     r.input(.Move { x: at(97.52), y: Y })
-    assert r.app.pointed_hz == .Some(97_500_000)
+    assert r.pane.app.pointed_hz == .Some(97_500_000)
     r.input(.Down { x: at(97.52), y: Y })
     r.input(.Up { x: at(97.52), y: Y })
-    assert r.app.outbox == [morcego.wire.Request.Tune { station_hz: 97_500_000 }]
+    assert r.pane.app.outbox == [morcego.wire.Request.Tune { station_hz: 97_500_000 }]
     // Until the radio confirms, the screen shows the wish apart from the truth.
-    assert r.app.wanted_hz == .Some(97_500_000) && r.app.number() == "98.3" && r.app.playing_hz() == .Some(98_300_000)
+    assert r.pane.app.wanted_hz == .Some(97_500_000) && r.pane.app.number() == "98.3" && r.pane.app.playing_hz() == .Some(98_300_000)
     r.confirm(97_500_000, 98_000_000, false)
-    assert r.app.wanted_hz.is_none() && r.app.number() == "97.5"
+    assert r.pane.app.wanted_hz.is_none() && r.pane.app.number() == "97.5"
 }
 
 test "the waterfall tunes too, and dragging keeps tuning without moving the view" {
@@ -71,151 +72,151 @@ test "the waterfall tunes too, and dragging keeps tuning without moving the view
     r.input(.Down { x: at(97.5), y: 600.0 })
     r.input(.Move { x: at(97.6), y: 600.0 })
     r.confirm(97_600_000, 97_300_000, false)
-    assert r.app.view.goal == 98_000_000.0 - 1_024_000.0
+    assert r.pane.app.view.goal == 98_000_000.0 - 1_024_000.0
     r.input(.Move { x: at(97.7), y: 600.0 })
-    assert r.app.outbox.len() == 3
+    assert r.pane.app.outbox.len() == 3
     r.input(.Up { x: at(97.7), y: 600.0 })
-    assert r.app.view.goal == 97_300_000.0 - 1_024_000.0
+    assert r.pane.app.view.goal == 97_300_000.0 - 1_024_000.0
     // Not dragging any more.
     r.input(.Move { x: at(98.0), y: 600.0 })
-    assert r.app.outbox.len() == 3
+    assert r.pane.app.outbox.len() == 3
 }
 
 test "typing a frequency goes there" {
     for (typed, hz) in [("88.9", 88_900_000u32), ("889", 88_900_000), ("1008", 100_800_000), ("101", 101_000_000)] {
         let r = playing()
         r.type_in(typed)
-        assert r.app.number() == "${typed}_"
+        assert r.pane.app.number() == "${typed}_"
         r.input(.Key { key: .Enter })
-        assert r.app.outbox == [morcego.wire.Request.Tune { station_hz: hz }]
+        assert r.pane.app.outbox == [morcego.wire.Request.Tune { station_hz: hz }]
     }
     let r = playing()
     r.type_in("88.95")
     r.input(.Key { key: .Backspace })
     r.input(.Key { key: .Escape })
-    assert r.app.number() == "98.3" && r.app.outbox.is_empty()
+    assert r.pane.app.number() == "98.3" && r.pane.app.outbox.is_empty()
     r.type_in("5")
     r.input(.Key { key: .Enter })
-    assert r.app.outbox.is_empty() && r.app.caption().contains("64 to 108")
+    assert r.pane.app.outbox.is_empty() && r.pane.app.caption().contains("64 to 108")
 }
 
 test "arrows step, and hurrying doesn't lose steps" {
     let r = playing()
     r.input(.Key { key: .Right })
     r.input(.Key { key: .Right })
-    assert r.app.wanted_hz == .Some(98_500_000)
+    assert r.pane.app.wanted_hz == .Some(98_500_000)
     r.input(.Key { key: .Left })
-    assert r.app.wanted_hz == .Some(98_400_000)
+    assert r.pane.app.wanted_hz == .Some(98_400_000)
 }
 
 test "space mutes, and a muted radio looks it" {
     let r = playing()
     r.input(.Key { key: .Space })
-    assert r.app.outbox == [morcego.wire.Request.Mute { on: true }]
+    assert r.pane.app.outbox == [morcego.wire.Request.Mute { on: true }]
     r.confirm(98_300_000, 98_000_000, true)
-    assert r.app.playing_hz().is_none() && (r.app.pose() is .Asleep) && r.app.caption().contains("muted")
+    assert r.pane.app.playing_hz().is_none() && (r.pane.app.pose() is .Asleep) && r.pane.app.caption().contains("muted")
 }
 
 test "the first run is silent until a station is chosen" {
     let r = rig(.None)
-    assert r.app.outbox[1] is .Play { muted: .Some(true), .. }
-    r.app.outbox.clear()
+    assert r.pane.app.outbox[1] is .Play { muted: .Some(true), .. }
+    r.pane.app.outbox.clear()
     r.confirm(98_000_000, 97_700_000, true)
     // It looks for stations by itself, and waits by the strongest.
-    assert r.app.outbox == [morcego.wire.Request.Scan]
-    r.app.outbox.clear()
+    assert r.pane.app.outbox == [morcego.wire.Request.Scan]
+    r.pane.app.outbox.clear()
     r.scanning(true)
-    r.app.hear(.Finds { reached_hz: 108_000_000, stations: [spot(88_900_000, 40.0), spot(101_300_000, 9.0)], done: true })
-    assert r.app.outbox == [morcego.wire.Request.Tune { station_hz: 88_900_000 }] && r.app.shy
-    r.app.outbox.clear()
+    r.pane.app.hear(.Finds { reached_hz: 108_000_000, stations: [spot(88_900_000, 40.0), spot(101_300_000, 9.0)], done: true })
+    assert r.pane.app.outbox == [morcego.wire.Request.Tune { station_hz: 88_900_000 }] && r.pane.app.shy
+    r.pane.app.outbox.clear()
     r.scanning(false)
-    assert r.app.caption() == "2 stations answered. click one to listen."
+    assert r.pane.app.caption() == "2 stations answered. click one to listen."
     r.input(.Key { key: .Right })
-    assert r.app.outbox == [morcego.wire.Request.Mute { on: false }, morcego.wire.Request.Tune { station_hz: 98_100_000 }]
+    assert r.pane.app.outbox == [morcego.wire.Request.Mute { on: false }, morcego.wire.Request.Tune { station_hz: 98_100_000 }]
 }
 
 test "trouble is explained, and space tries again" {
     let r = rig(.Some(98_300_000))
-    r.app.outbox.clear()
-    r.app.hear(.State { state: morcego.wire.State {} })
-    assert r.app.radio is .Waking
-    r.app.hear(.Refused { why: "no dongle" })
-    assert r.app.caption() == "no dongle. space to try again."
+    r.pane.app.outbox.clear()
+    r.pane.app.hear(.State { state: morcego.wire.State {} })
+    assert r.pane.app.radio is .Waking
+    r.pane.app.hear(.Refused { why: "no dongle" })
+    assert r.pane.app.caption() == "no dongle. space to try again."
     r.input(.Key { key: .Space })
-    assert (r.app.radio is .Waking) && (r.app.outbox[1] is .Play { station_hz: 98_300_000, muted: .Some(false), .. })
+    assert (r.pane.app.radio is .Waking) && (r.pane.app.outbox[1] is .Play { station_hz: 98_300_000, muted: .Some(false), .. })
 }
 
 test "someone else's choice is shown and followed" {
     let r = playing()
-    r.app.hear(.State { state: morcego.wire.State { playing: true, station_hz: 104_000_000, centre_hz: 103_700_000, listeners: 1, tuned_by: "an agent" } })
-    assert r.app.aside() == "tuned by an agent" && r.app.number() == "104.0"
-    for _ in 0..600u64 { r.app.advance(0.016) }
-    assert r.app.bat_hz == 104_000_000.0 && r.app.view.lo == 103_700_000.0 - 1_024_000.0 && !r.app.flying
+    r.pane.app.hear(.State { state: morcego.wire.State { playing: true, station_hz: 104_000_000, centre_hz: 103_700_000, listeners: 1, tuned_by: "an agent" } })
+    assert r.pane.app.aside() == "tuned by an agent" && r.pane.app.number() == "104.0"
+    for _ in 0..600u64 { r.pane.app.advance(0.016) }
+    assert r.pane.app.bat_hz == 104_000_000.0 && r.pane.app.view.lo == 103_700_000.0 - 1_024_000.0 && !r.pane.app.flying
 }
 
 test "with reduced motion everything is simply there" {
     let r = playing()
-    r.app.calm = true
+    r.pane.app.calm = true
     r.confirm(104_000_000, 103_700_000, false)
-    r.app.advance(0.001)
-    assert r.app.bat_hz == 104_000_000.0 && r.app.view.lo == r.app.view.goal && !r.app.flying
+    r.pane.app.advance(0.001)
+    assert r.pane.app.bat_hz == 104_000_000.0 && r.pane.app.view.lo == r.pane.app.view.goal && !r.pane.app.flying
 }
 
 test "nothing redraws once everything is still" {
     let r = playing()
-    for _ in 0..600u64 { r.app.advance(0.016) }
-    r.app.dirty = false
-    r.app.advance(0.016)
-    assert !r.app.dirty
+    for _ in 0..600u64 { r.pane.app.advance(0.016) }
+    r.pane.app.dirty = false
+    r.pane.app.advance(0.016)
+    assert !r.pane.app.dirty
 }
 
 test "a scan fills the map as it goes, and escape ends it" {
     let r = playing()
-    r.app.book.found = [spot(80_000_000, 9.0), spot(101_300_000, 9.0)]
+    r.pane.app.book.found = [spot(80_000_000, 9.0), spot(101_300_000, 9.0)]
     r.input(.Key { key: .Char { ch: 'f' } })
-    assert r.app.outbox == [morcego.wire.Request.Scan]
+    assert r.pane.app.outbox == [morcego.wire.Request.Scan]
     r.scanning(true)
-    assert r.app.playing_hz().is_none() && r.app.caption() == "calling across the band."
-    r.app.hear(.Finds { reached_hz: 90_000_000, stations: [spot(88_900_000, 40.0)], done: false })
+    assert r.pane.app.playing_hz().is_none() && r.pane.app.caption() == "calling across the band."
+    r.pane.app.hear(.Finds { reached_hz: 90_000_000, stations: [spot(88_900_000, 40.0)], done: false })
     // 80.0 didn't answer this time; 101.3 hasn't been asked yet.
-    assert r.app.book.all() == [88_900_000u32, 101_300_000] && r.app.caption().contains("1 answered") && !r.app.unsaved
-    r.app.outbox.clear()
+    assert r.pane.app.book.all() == [88_900_000u32, 101_300_000] && r.pane.app.caption().contains("1 answered") && !r.pane.app.unsaved
+    r.pane.app.outbox.clear()
     r.input(.Key { key: .Escape })
-    assert r.app.outbox == [morcego.wire.Request.Tune { station_hz: 98_300_000 }]
+    assert r.pane.app.outbox == [morcego.wire.Request.Tune { station_hz: 98_300_000 }]
     r.scanning(false)
-    assert r.app.reached_hz.is_none() && r.app.playing_hz() == .Some(98_300_000)
+    assert r.pane.app.reached_hz.is_none() && r.pane.app.playing_hz() == .Some(98_300_000)
 }
 
 test "the band map catches clicks near a station, and shift with an arrow goes to the next" {
     let r = playing()
-    r.app.book.found = [spot(88_900_000, 40.0), spot(101_300_000, 9.0)]
+    r.pane.app.book.found = [spot(88_900_000, 40.0), spot(101_300_000, 9.0)]
     let y = HEAD_H + 10.0
     // 5 points to the right of 88.9.
     let x = (morcego.paint.on_map(88_900_000.0) * W.to_f64()).to_f32() + 5.0
     r.input(.Move { x, y })
-    assert r.app.surveyed_hz == .Some(88_900_000) && r.app.pointed_hz.is_none()
+    assert r.pane.app.surveyed_hz == .Some(88_900_000) && r.pane.app.pointed_hz.is_none()
     r.input(.Down { x, y })
     r.input(.Up { x, y })
-    assert r.app.outbox == [morcego.wire.Request.Tune { station_hz: 88_900_000 }]
+    assert r.pane.app.outbox == [morcego.wire.Request.Tune { station_hz: 88_900_000 }]
     r.confirm(88_900_000, 88_600_000, false)
     r.input(.Key { key: .Right, mods: ui.Mods { shift: true } })
-    assert r.app.wanted_hz == .Some(101_300_000)
+    assert r.pane.app.wanted_hz == .Some(101_300_000)
 }
 
 test "a knot stays tied until untied" {
     let r = playing()
     r.input(.Key { key: .Char { ch: 'k' } })
-    assert r.app.book.knots == [98_300_000u32] && r.app.unsaved && r.app.caption() == "98.3 tied to the wire."
+    assert r.pane.app.book.knots == [98_300_000u32] && r.pane.app.unsaved && r.pane.app.caption() == "98.3 tied to the wire."
     r.input(.Key { key: .Char { ch: 'k' } })
-    assert r.app.book.knots.is_empty() && r.app.caption().contains("untied")
+    assert r.pane.app.book.knots.is_empty() && r.pane.app.caption().contains("untied")
     r.confirm(104_000_000, 103_700_000, false)
-    assert !r.app.caption().contains("untied")
+    assert !r.pane.app.caption().contains("untied")
 }
 
 /// Fills the waterfall with 300 lines, 16 ms apart.
 pub fn Rig.listen_a_while(mut r: Rig) {
     let db = morcego.band.scenery(98_000_000, 98_300_000, 30.0)
-    for i in 1..301u64 { r.app.heard.push(98_000_000, 98_300_000, false, db, i * 32_768) }
+    for i in 1..301u64 { r.pane.app.heard.push(98_000_000, 98_300_000, false, db, i * 32_768) }
 }
 
 test "holding r plays what is under the pointer, and follows it until let go" {
@@ -227,24 +228,24 @@ test "holding r plays what is under the pointer, and follows it until let go" {
     // The key repeats while held.
     r.input(.Key { key: .Char { ch: 'r' } })
     let e = morcego.wire.Echo { station_hz: 97_500_000, behind: 100 * 32_768 }
-    assert r.app.outbox == [morcego.wire.Request.Replay { station_hz: e.station_hz, behind: e.behind }]
-    let s = r.app.state.clone()
+    assert r.pane.app.outbox == [morcego.wire.Request.Replay { station_hz: e.station_hz, behind: e.behind }]
+    let s = r.pane.app.state.clone()
     s.echo = .Some(e)
-    r.app.hear(.State { state: s })
+    r.pane.app.hear(.State { state: s })
     r.settle()
-    assert r.app.number() == "97.5" && r.app.caption().contains("1.6 s ago") && r.app.playing_hz().is_none() && (r.app.pose() is .Awake)
-    assert r.app.station_hz == 98_300_000
-    r.app.outbox.clear()
+    assert r.pane.app.number() == "97.5" && r.pane.app.caption().contains("1.6 s ago") && r.pane.app.playing_hz().is_none() && (r.pane.app.pose() is .Awake)
+    assert r.pane.app.station_hz == 98_300_000
+    r.pane.app.outbox.clear()
     r.input(.Move { x: at(98.3), y: top + 50.5 })
-    assert r.app.outbox == [morcego.wire.Request.Replay { station_hz: 98_300_000, behind: 50 * 32_768 }]
-    r.app.outbox.clear()
-    r.app.let_go()
-    r.app.let_go()
-    assert r.app.outbox == [morcego.wire.Request.Live]
+    assert r.pane.app.outbox == [morcego.wire.Request.Replay { station_hz: 98_300_000, behind: 50 * 32_768 }]
+    r.pane.app.outbox.clear()
+    r.pane.app.let_go()
+    r.pane.app.let_go()
+    assert r.pane.app.outbox == [morcego.wire.Request.Live]
 }
 
 test "r away from the waterfall repeats the last 4 seconds of this station" {
     let r = playing()
     r.input(.Key { key: .Char { ch: 'r' } })
-    assert r.app.outbox == [morcego.wire.Request.Replay { station_hz: 98_300_000, behind: 8_192_000 }]
+    assert r.pane.app.outbox == [morcego.wire.Request.Replay { station_hz: 98_300_000, behind: 8_192_000 }]
 }
