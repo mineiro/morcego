@@ -249,3 +249,22 @@ test "r away from the waterfall repeats the last 4 seconds of this station" {
     r.input(.Key { key: .Char { ch: 'r' } })
     assert r.pane.app.outbox == [morcego.wire.Request.Replay { station_hz: 98_300_000, behind: 8_192_000 }]
 }
+
+test "t goes through the themes, starting with the one that isn't on" {
+    for day in [false, true] {
+        let r = playing()
+        r.pane.app.dress(day, .None)
+        r.type_in("t")
+        assert r.pane.app.look.day != day && r.pane.app.theme_unsaved
+        // A choice holds when the system changes.
+        r.pane.app.dress(!day, .None)
+        r.pane.app.dress(day, .None)
+        assert r.pane.app.look.day != day
+        r.type_in("t")
+        assert r.pane.app.look.day == day && !(r.pane.app.theme is .System)
+        r.type_in("t")
+        assert r.pane.app.theme is .System
+        r.pane.app.dress(!day, .None)
+        assert r.pane.app.look.day != day
+    }
+}

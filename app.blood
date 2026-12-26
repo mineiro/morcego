@@ -19,6 +19,10 @@ pub enum Radio {
     Off
 }
 
+/// The theme the user prefers.
+@derive(Copy, Eq, Show)
+pub enum Theme { System, Dark, Light }
+
 @derive(Copy, Eq)
 pub enum Msg {
     Press { x: f32, w: f32 }
@@ -42,6 +46,8 @@ pub enum Msg {
     Go
     Forget
     Mute
+    /// Go to the next theme.
+    Dress
     Quit
 }
 
@@ -93,7 +99,14 @@ pub struct App {
     pub calm: bool = false
     /// Something visible has changed.
     pub dirty: bool = true
-    pub accent: u32 = morcego.paint.FRUIT
+    pub theme: Theme = .System
+    /// The theme has changed since it was last saved.
+    pub theme_unsaved: bool = false
+    /// What is around: whether it is light, and the accent picked.
+    priv day: bool = false
+    priv picked: Option<u32> = .None
+    /// The colours to draw with.
+    pub look: morcego.paint.Look = morcego.paint.look(false, .None)
     /// Lines of the waterfall on screen.
     pub fall_lines: u64 = 100
 }
@@ -111,6 +124,15 @@ pub fn App.new(name: str, station_hz: Option<u32>) -> App {
     }
     app.wake()
     app
+}
+
+/// Fits in with what is around, as far as the user's theme allows.
+pub fn App.dress(mut a: App, day: bool, picked: Option<u32>) {
+    a.day = day
+    a.picked = picked
+    let look = morcego.paint.look(match a.theme { .System => day, .Dark => false, .Light => true }, picked)
+    if look != a.look { a.dirty = true }
+    a.look = look
 }
 
 /// Asks for the sound, joining in if the radio is already playing.
@@ -379,6 +401,20 @@ pub fn App.act(mut a: App, m: Msg) -> bool {
         .Mute => if a.radio is .Off { a.wake() } else if a.state.playing {
             a.shy = false
             a.outbox.push(.Mute { on: !a.state.muted })
+        },
+        .Dress => {
+            // The first press always shows a difference.
+            a.theme = match a.theme {
+                .System => if a.day { .Dark } else { .Light },
+                .Dark => if a.day { .Light } else { .System },
+                .Light => if a.day { .System } else { .Dark },
+            }
+            a.theme_unsaved = true
+            let (day, picked) = (a.day, a.picked)
+            a.dress(day, picked)
+            a.notice = match a.theme { .System => "the same theme as around you.", .Dark => "dark theme.", .Light => "light theme." }
+            a.notice_left = NOTICE_S
+            a.speak = a.notice.clone()
         },
         .Quit => return false,
     }

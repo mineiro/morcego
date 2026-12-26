@@ -4,12 +4,17 @@ namespace morcego.comfort
 pub extern service ComfortSys {
     priv fn reduce_motion() -> i32 = "morcego_reduce_motion";
     priv fn accent() -> i32 = "morcego_accent";
+    priv fn dark() -> i32 = "morcego_dark";
 }
 
-pub fn accent() -> u32 needs { ComfortSys } {
+/// The accent colour, or `None` to let each app use its own.
+pub fn accent() -> Option<u32> needs { ComfortSys } {
     let picked = ComfortSys.accent()
-    morcego.paint.accent(if picked < 0 { .None } else { .Some(picked.to_u32()) })
+    if picked < 0 { .None } else { .Some(picked.to_u32()) }
 }
+
+/// Whether the system is in light mode now.
+pub fn day() -> bool needs { ComfortSys } { ComfortSys.dark() == 0 }
 
 /// Whether to keep still.
 pub fn calm() -> bool needs { ComfortSys } { ComfortSys.reduce_motion() != 0 }

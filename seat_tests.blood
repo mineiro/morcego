@@ -1,0 +1,17 @@
+namespace morcego.seat
+
+test "the theme is remembered, and nonsense means the system's" {
+    provide { std.sys.Host } {
+        let place = morcego.helper.Place { dir: "/tmp/morcego-seat-${std.sys.Process.pid()}" }
+        std.sys.Fs.make_dir_all(place.dir)?
+        defer std.sys.Fs.remove_tree(place.dir)?
+        let app = open(place, "t", .None)
+        assert app.theme is .System
+        app.dress(true, .None)
+        let _ = app.act(.Dress)
+        save(place, mut app)
+        assert !app.theme_unsaved && (open(place, "t", .None).theme is .Dark)
+        std.sys.write_text(wardrobe(place), "plaid")?
+        assert open(place, "t", .None).theme is .System
+    }
+}

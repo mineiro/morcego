@@ -21,14 +21,24 @@ priv struct Easel {
     bat: morcego.paint.Pix
     pose: Option<morcego.paint.Pose>
     number: str
-    accent: u32
+    look: morcego.paint.Look
 }
 
-priv fn Easel.new(accent: u32) -> Easel {
-    Easel { fall: morcego.paint.Fall.new(accent), spectrum: morcego.paint.Pix.new(1, 1), map: morcego.paint.Pix.new(1, 1), bat: morcego.paint.Pix.new(morcego.paint.BAT_W * 2, morcego.paint.BAT_H * 2), pose: .None, number: "", accent }
+priv fn Easel.new(look: morcego.paint.Look) -> Easel {
+    Easel { fall: morcego.paint.Fall.new(look), spectrum: morcego.paint.Pix.new(1, 1), map: morcego.paint.Pix.new(1, 1), bat: morcego.paint.Pix.new(morcego.paint.BAT_W * 2, morcego.paint.BAT_H * 2), pose: .None, number: "", look }
 }
+
+priv fn theme(k: morcego.paint.Look) -> ui.tokens.Theme { if k.day { .Light } else { .Dark } }
 
 priv fn Easel.paint(mut e: Easel, mut p: morcego.screen.Pane, mut sh: ui.Window, size: ui.Size) needs { ui.WindowHost } {
+    let look = p.app.look
+    if look != e.look {
+        if look.day != e.look.day { let _ = sh.set_theme(theme(look)) }
+        e.look = look
+        e.fall = morcego.paint.Fall.new(look)
+        e.pose = .None
+        e.number = ""
+    }
     let w = std.f32.max(size.w, 64.0).to_u64()
     p.art.fall_h = std.f32.max(size.h - morcego.screen.HEAD_H - morcego.screen.FOOT_H - morcego.screen.RULER_H - morcego.screen.BAND_H - morcego.paint.SPECTRUM_H.to_f32(), 60.0)
     p.app.fall_lines = std.num.min(p.art.fall_h.to_u64(), morcego.band.LINES)
@@ -37,23 +47,23 @@ priv fn Easel.paint(mut e: Easel, mut p: morcego.screen.Pane, mut sh: ui.Window,
 
     if e.spectrum.w != w * 2 { e.spectrum = morcego.paint.Pix.new(w * 2, morcego.paint.SPECTRUM_H * 2) }
     let marks = morcego.paint.Marks { playing_hz: p.app.playing_hz(), wanted_hz: p.app.wanted_hz, pointed_hz: p.app.pointed_hz }
-    morcego.paint.spectrum(mut e.spectrum, p.app.heard, p.app.view, marks, e.accent)
-    if p.app.state.scanning && !p.app.calm { morcego.paint.calls(mut e.spectrum, p.app.view.across(p.app.bat_hz) * e.spectrum.w.to_f64(), p.app.calling) }
+    morcego.paint.spectrum(mut e.spectrum, p.app.heard, p.app.view, marks, look)
+    if p.app.state.scanning && !p.app.calm { morcego.paint.calls(mut e.spectrum, p.app.view.across(p.app.bat_hz) * e.spectrum.w.to_f64(), p.app.calling, look) }
     p.art.spectrum = sh.replace_image(p.art.spectrum, e.spectrum.px, e.spectrum.w, e.spectrum.h)
 
     if e.map.w != w * 2 { e.map = morcego.paint.Pix.new(w * 2, morcego.paint.MAP_H * 2) }
-    morcego.paint.map(mut e.map, p.app.book, p.app.view, p.app.station_hz, p.app.reached_hz, if p.app.playing_hz().is_some() { e.accent } else { morcego.paint.MOON })
+    morcego.paint.map(mut e.map, p.app.book, p.app.view, p.app.station_hz, p.app.reached_hz, p.app.playing_hz().is_some(), look)
     p.art.map = sh.replace_image(p.art.map, e.map.px, e.map.w, e.map.h)
 
     let pose = p.app.pose()
     if e.pose != .Some(pose) {
-        morcego.paint.bat(mut e.bat, pose, e.accent)
+        morcego.paint.bat(mut e.bat, pose, look)
         p.art.bat = sh.replace_image(p.art.bat, e.bat.px, e.bat.w, e.bat.h)
         e.pose = .Some(pose)
     }
     let number = p.app.number()
     if number != e.number {
-        let drawn = morcego.paint.digits(number, if p.app.typed.is_empty() { morcego.paint.MOON } else { e.accent })
+        let drawn = morcego.paint.digits(number, if p.app.typed.is_empty() { look.ink } else { look.accent })
         sh.release_image(p.art.digits)
         p.art.digits = sh.upload_image(drawn.px, drawn.w, drawn.h)
         p.art.digits_w = drawn.w.to_f32() / 2.0
@@ -62,13 +72,13 @@ priv fn Easel.paint(mut e: Easel, mut p: morcego.screen.Pane, mut sh: ui.Window,
 }
 
 pub fn run(place: morcego.helper.Place, o: Options) needs { Local, morcego.comfort.ComfortSys, ui.WindowHost } fails { Error, std.sys.IoError } {
-    let sh = ui.Window.open(1180.0, 760.0, "Morcego", .Dark, ui.SurfaceMode.Standard { unified_toolbar: true, min_w_pt: 760.0, min_h_pt: 560.0 })
+    let p = morcego.screen.Pane { app: morcego.seat.open(place, morcego.screen.NAME, o.station_hz) }
+    p.app.dress(morcego.comfort.day(), morcego.comfort.accent())
+    let sh = ui.Window.open(1180.0, 760.0, "Morcego", theme(p.app.look), ui.SurfaceMode.Standard { unified_toolbar: true, min_w_pt: 760.0, min_h_pt: 560.0 })
     if !sh.is_open() { fail .NoWindow }
     defer sh.close()
     let w = ui.Scene.open<morcego.app.Msg>(256, 1180.0, 760.0)
-    let p = morcego.screen.Pane { app: morcego.seat.open(place, morcego.screen.NAME, o.station_hz) }
-    let easel = Easel.new(morcego.comfort.accent())
-    p.app.accent = easel.accent
+    let easel = Easel.new(p.app.look)
     let events: buf<ui.engine.HostEvent> = std.buf.filled<ui.engine.HostEvent>(16, ui.engine.HostEvent { kind: 0u32, mods: 0u32, a: 0, b: 0, t_ns: 0u64 })
     let line: Option<morcego.client.Line> = .None
     defer { if move line is .Some(l) { morcego.client.Line.close(move l) } }
@@ -85,15 +95,7 @@ pub fn run(place: morcego.helper.Place, o: Options) needs { Local, morcego.comfo
         before = now
         if now >= comfort_at {
             p.app.calm = morcego.comfort.calm()
-            let picked = morcego.comfort.accent()
-            if picked != easel.accent {
-                easel.accent = picked
-                p.app.accent = picked
-                easel.fall = morcego.paint.Fall.new(picked)
-                easel.pose = .None
-                easel.number = ""
-                p.app.dirty = true
-            }
+            p.app.dress(morcego.comfort.day(), morcego.comfort.accent())
             comfort_at = now + 1_000_000_000
         }
 

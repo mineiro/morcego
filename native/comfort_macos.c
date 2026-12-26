@@ -29,3 +29,12 @@ int32_t morcego_accent(void) {
     if (!color) return -1;
     return part(color, "redComponent") << 16 | part(color, "greenComponent") << 8 | part(color, "blueComponent");
 }
+
+// Whether the system is in dark mode now. With automatic switching it changes during the day.
+int32_t morcego_dark(void) {
+    CFPropertyListRef style = CFPreferencesCopyAppValue(CFSTR("AppleInterfaceStyle"), kCFPreferencesAnyApplication);
+    if (!style) return 0;
+    int32_t dark = CFEqual(style, CFSTR("Dark"));
+    CFRelease(style);
+    return dark;
+}

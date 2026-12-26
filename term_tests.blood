@@ -127,3 +127,15 @@ test "a long complaint stays on screen" {
     assert r.row(3).contains("éé")
     assert r.row(1).contains("tuned by")
 }
+
+test "the terminal's background picks the theme, unless the user did" {
+    let r = rig(120, 44)
+    assert !r.t.app.look.day
+    let _ = r.send("\u{1b}]11;rgb:ffff/ffff/f0f0\u{1b}\\")
+    assert r.t.app.look.day
+    assert terminal.cell_style(r.s.grid, 0, 0).bg == terminal.hex_color(r.t.app.look.ground)
+    let _ = r.send("t")
+    assert !r.t.app.look.day
+    let _ = r.send("\u{1b}]11;rgb:ffff/ffff/f0f0\u{1b}\\")
+    assert !r.t.app.look.day
+}

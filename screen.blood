@@ -42,16 +42,16 @@ pub fn draw(p: Pane, mut v: ui.View<morcego.app.Msg>) {
     let a = p.app
     let art = p.art
     let vp = v.vp()
-    let night = ui.Color.from_rgb(morcego.paint.NIGHT, 1.0)
-    let moon = ui.Color.from_rgb(morcego.paint.MOON, 1.0)
-    let dim = ui.Color.from_rgb(morcego.paint.DIM, 1.0)
+    let night = ui.Color.from_rgb(a.look.ground, 1.0)
+    let moon = ui.Color.from_rgb(a.look.ink, 1.0)
+    let dim = ui.Color.from_rgb(a.look.dim, 1.0)
     let root = v.style(ui.Style { bg: .Some(night) })
     let tag = v.style(ui.Style { bg: .Some(moon) })
     let inked = v.style(ui.Style { color: .Some(night), font: mono() })
     let quiet = v.style(ui.Style { color: .Some(dim), font: mono() })
     let plain = v.style(ui.Style { color: .Some(moon), font: mono() })
     let clip = v.style(ui.Style { clip_children: true })
-    let sink = v.style(ui.Style { overlay: true, blocks_input: false, gradient: .Some(ui.Gradient { from: ui.Color.from_rgb(morcego.paint.NIGHT, 0.0), to: ui.Color.from_rgb(morcego.paint.NIGHT, 0.6), vertical: true }) })
+    let sink = v.style(ui.Style { overlay: true, blocks_input: false, gradient: .Some(ui.Gradient { from: ui.Color.from_rgb(a.look.ground, 0.0), to: ui.Color.from_rgb(a.look.ground, 0.6), vertical: true }) })
     v.col("root", ui.Box { h: .Fill, style: root }) { mut v =>
         v.row("head", ui.Box { h: .Fixed(HEAD_H), pad: ui.Insets { left: 28.0, top: 36.0, right: 28.0, bottom: 14.0 }, gap: 18.0, align: .End }) { mut v =>
             v.image("station", ui.Size { w: art.digits_w, h: morcego.paint.DIGITS_H }, art.digits)
@@ -83,7 +83,7 @@ pub fn draw(p: Pane, mut v: ui.View<morcego.app.Msg>) {
                 v.image("fall", ui.Size { w: vp.w, h: art.fall_h }, art.fall)
             }
             v.col("sinks", ui.Box { pad: ui.Insets { left: 0.0, top: fall_y, right: 0.0, bottom: 0.0 } }) { mut v =>
-                // The past sinks into the dark.
+                // The past sinks into the ground.
                 v.rect("sink", ui.Box { w: .Fill, h: .Fixed(art.fall_h), style: sink })
             }
             if a.state.echo is .Some(e) && a.heard.age(e.behind) is .Some(age) {
@@ -123,7 +123,7 @@ pub fn draw(p: Pane, mut v: ui.View<morcego.app.Msg>) {
         } })
         v.row("foot", ui.Box { h: .Fill, pad: ui.Insets.xy(28.0, 0.0), gap: 22.0, align: .Center }) { mut v =>
             let hush = if a.state.playing && !a.state.muted { "mute" } else { "listen" }
-            for (k, what) in [("← →", "step"), ("⇧← →", "next station"), ("0-9", "go to"), ("f", "find"), ("k", "knot"), ("hold r", "hear again"), ("space", hush)] {
+            for (k, what) in [("← →", "step"), ("⇧← →", "next station"), ("0-9", "go to"), ("f", "find"), ("k", "knot"), ("hold r", "again"), ("space", hush), ("t", "theme")] {
                 v.row(k, ui.Box { w: .Hug, gap: 8.0 }) { mut v =>
                     v.text("k", k, plain)
                     v.text("w", what, quiet)
@@ -143,6 +143,7 @@ pub fn draw(p: Pane, mut v: ui.View<morcego.app.Msg>) {
     v.key(.Char { ch: 'f' }, none, .Find)
     v.key(.Char { ch: 'k' }, none, .Knot)
     v.key(.Char { ch: 'r' }, none, .Again)
+    v.key(.Char { ch: 't' }, none, .Dress)
     v.key(.Up, none, .Zoom { x: 0.5, w: 1.0, by: -60.0 })
     v.key(.Down, none, .Zoom { x: 0.5, w: 1.0, by: 60.0 })
     v.key(.Space, none, .Mute)
@@ -170,8 +171,8 @@ priv fn playhead(a: morcego.app.App, mut v: ui.View<morcego.app.Msg>, e: morcego
     if at < 0.0 || at > 1.0 { return }
     let left = std.f32.max(0.0, (a.view.across(e.station_hz.to_f64() - morcego.fm.HALF_CHANNEL_HZ) * vp.w.to_f64()).to_f32())
     let right = (a.view.across(e.station_hz.to_f64() + morcego.fm.HALF_CHANNEL_HZ) * vp.w.to_f64()).to_f32()
-    let ink = v.style(ui.Style { overlay: true, blocks_input: false, bg: .Some(ui.Color.from_rgb(a.accent, 1.0)) })
-    let word = v.style(ui.Style { color: .Some(ui.Color.from_rgb(a.accent, 1.0)), font: mono() })
+    let ink = v.style(ui.Style { overlay: true, blocks_input: false, bg: .Some(ui.Color.from_rgb(a.look.accent, 1.0)) })
+    let word = v.style(ui.Style { color: .Some(ui.Color.from_rgb(a.look.accent, 1.0)), font: mono() })
     let i: u64 = 0
     for (x, up, w, h) in [(left, 1.0f32, right - left, 2.0f32), (left, 5.0, 2.0, 10.0), (right - 2.0, 5.0, 2.0, 10.0)] {
         i += 1

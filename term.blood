@@ -64,6 +64,12 @@ pub struct Term {
     pub app: morcego.app.App
     priv plan: Plan
     priv fall: morcego.paint.Fall
+    /// The colours `fall` was drawn with.
+    priv worn: morcego.paint.Look
+    /// Whether the terminal says its background is light. Dark until it answers.
+    priv day: bool = false
+    /// The accent the user picked in the system's settings.
+    pub picked: Option<u32> = .None
     /// There are no colours.
     pub plain: bool = false
     priv over: Place = .Nowhere
@@ -72,35 +78,21 @@ pub struct Term {
     priv until: u64 = 0
 }
 
-pub fn Term.new(move app: morcego.app.App) -> Term { Term { app: move app, plan: Plan.of(0, 0), fall: morcego.paint.Fall.new(morcego.paint.FRUIT) } }
-
-/// Draws with `accent` from now on.
-pub fn Term.dress(mut t: Term, accent: u32) {
-    if t.app.accent == accent { return }
-    t.app.accent = accent
-    t.fall = morcego.paint.Fall.new(accent)
-    t.app.dirty = true
+pub fn Term.new(move app: morcego.app.App) -> Term {
+    let look = app.look
+    Term { app: move app, plan: Plan.of(0, 0), fall: morcego.paint.Fall.new(look), worn: look }
 }
 
-/// A colour seen through the night.
-priv fn shade(rgb: u32, light: f32) -> u32 {
-    let out: u32 = 0
-    for shift in [16u32, 8, 0] {
-        let low = ((morcego.paint.NIGHT >> shift) & 255).to_f32()
-        let high = ((rgb >> shift) & 255).to_f32()
-        out |= (low + (high - low) * std.f32.clamp(light, 0.0, 1.0)).to_u32() << shift
-    }
-    out
-}
+/// A colour seen through the ground.
+priv fn shade(k: morcego.paint.Look, rgb: u32, light: f32) -> u32 { morcego.paint.mix(k.ground, rgb, light) }
 
-priv fn on_night(rgb: u32) -> terminal.Style { terminal.style_fg_bg(terminal.hex_color(rgb), terminal.hex_color(morcego.paint.NIGHT)) }
+priv fn grounded(k: morcego.paint.Look, rgb: u32) -> terminal.Style { terminal.style_fg_bg(terminal.hex_color(rgb), terminal.hex_color(k.ground)) }
 
-/// Two square pixels in one cell. Without colours, anything that isn't the night is solid.
-priv fn pair(mut g: terminal.Grid, col: u64, row: u64, upper: u32, lower: u32, plain: bool) {
-    let night = morcego.paint.NIGHT
-    let (c, ink, back): (u32, u32, u32) = if upper == night && lower == night { (32, upper, night) }
-        else if upper == lower || (plain && upper != night && lower != night) { (0x2588, upper, night) }
-        else if upper == night { (0x2584, lower, night) }
+/// Two square pixels in one cell. Without colours, anything that isn't the ground is solid.
+priv fn pair(mut g: terminal.Grid, col: u64, row: u64, upper: u32, lower: u32, ground: u32, plain: bool) {
+    let (c, ink, back): (u32, u32, u32) = if upper == ground && lower == ground { (32, upper, ground) }
+        else if upper == lower || (plain && upper != ground && lower != ground) { (0x2588, upper, ground) }
+        else if upper == ground { (0x2584, lower, ground) }
         else { (0x2580, upper, lower) }
     terminal.put_char(mut g, col, row, std.text.Char(c), terminal.style_fg_bg(terminal.hex_color(ink), terminal.hex_color(back)))
 }
@@ -117,24 +109,29 @@ priv fn Dots.dot(mut d: Dots, x: i64, y: i64, ink: u32) {
     d.inks[at] = ink
 }
 
-priv fn Dots.draw(d: Dots, mut g: terminal.Grid, top: u64) {
+priv fn Dots.draw(d: Dots, mut g: terminal.Grid, top: u64, k: morcego.paint.Look) {
     for row in 0..d.h {
         for col in 0..d.w {
             let at = row * d.w + col
             if d.masks[at] == 0 { continue }
             let c = if g.glyphs is .Ascii { terminal.ascii_dots_char(d.masks[at]) } else { terminal.braille_char(d.masks[at]) }
-            terminal.put_char(mut g, col, top + row, std.text.Char(c), on_night(d.inks[at]))
+            terminal.put_char(mut g, col, top + row, std.text.Char(c), grounded(k, d.inks[at]))
         }
     }
 }
 
 /// Draws everything for a terminal the size of `g`.
 pub fn Term.paint(mut t: Term, mut g: terminal.Grid) {
+    let k = t.app.look
     t.plan = Plan.of(g.cols, g.rows)
+    if t.worn != k {
+        t.worn = k
+        t.fall = morcego.paint.Fall.new(k)
+    }
     terminal.hide_cursor(mut g)
-    terminal.fill_rect(mut g, terminal.rect(0, 0, g.cols, g.rows), std.text.Char(32), on_night(morcego.paint.NIGHT))
+    terminal.fill_rect(mut g, terminal.rect(0, 0, g.cols, g.rows), std.text.Char(32), grounded(k, k.ground))
     if !t.plan.fits() {
-        let _ = terminal.put_str_clipped(mut g, 1, g.rows / 2, g.cols, "a little more room, please.", on_night(morcego.paint.DIM))
+        let _ = terminal.put_str_clipped(mut g, 1, g.rows / 2, g.cols, "a little more room, please.", grounded(k, k.dim))
         return
     }
     t.head(mut g)
@@ -146,30 +143,31 @@ pub fn Term.paint(mut t: Term, mut g: terminal.Grid) {
 }
 
 priv fn Term.head(t: Term, mut g: terminal.Grid) {
+    let k = t.app.look
     let a = t.app
     let top = t.plan.top
     let number = a.number()
-    let ink = if a.typed.is_empty() { morcego.paint.MOON } else { a.accent }
+    let ink = if a.typed.is_empty() { k.ink } else { k.accent }
     for i in 0..number.len() {
         let dots = morcego.paint.glyph(number.byte(i))
         for row in 0..4u64 {
             for x in 0..5u64 {
                 let column = (4 - x).to_u8()
-                let upper = if (dots[row * 2] >> column) & 1 == 1 { ink } else { morcego.paint.NIGHT }
-                let lower = if row < 3 && (dots[row * 2 + 1] >> column) & 1 == 1 { ink } else { morcego.paint.NIGHT }
-                pair(mut g, 2 + i * 6 + x, top + row, upper, lower, t.plain)
+                let upper = if (dots[row * 2] >> column) & 1 == 1 { ink } else { k.ground }
+                let lower = if row < 3 && (dots[row * 2 + 1] >> column) & 1 == 1 { ink } else { k.ground }
+                pair(mut g, 2 + i * 6 + x, top + row, upper, lower, k.ground, t.plain)
             }
         }
     }
     let x = 2 + number.len() * 6 + 1
-    let _ = terminal.put_str(mut g, x, top + 2, "MHz", on_night(morcego.paint.MOON))
-    let _ = terminal.put_str_fit(mut g, x, top + 3, t.plan.w - x - 1, a.caption(), on_night(morcego.paint.DIM), .Right)
+    let _ = terminal.put_str(mut g, x, top + 2, "MHz", grounded(k, k.ink))
+    let _ = terminal.put_str_fit(mut g, x, top + 3, t.plan.w - x - 1, a.caption(), grounded(k, k.dim), .Right)
     let tag = " MORCEGO "
-    let _ = terminal.put_str(mut g, t.plan.w - 2 - tag.len(), top, tag, terminal.style_fg_bg(terminal.hex_color(morcego.paint.NIGHT), terminal.hex_color(morcego.paint.MOON)))
+    let _ = terminal.put_str(mut g, t.plan.w - 2 - tag.len(), top, tag, terminal.style_fg_bg(terminal.hex_color(k.ground), terminal.hex_color(k.ink)))
     let aside = a.aside()
     let room = t.plan.w - x - 6
     let wide = std.num.min(std.text.str_width(aside), room)
-    let _ = terminal.put_str_fit(mut g, t.plan.w - 2 - wide, top + 1, wide, aside, on_night(morcego.paint.DIM), .Right)
+    let _ = terminal.put_str_fit(mut g, t.plan.w - 2 - wide, top + 1, wide, aside, grounded(k, k.dim), .Right)
 }
 
 /// The column of a frequency on the band map.
@@ -177,35 +175,37 @@ priv fn Plan.on_map(p: Plan, hz: f64) -> u64 { (morcego.paint.on_map(hz) * (p.w 
 
 /// The whole band as a wire, with the stations standing on it.
 priv fn Term.map(t: Term, mut g: terminal.Grid) {
+    let k = t.app.look
     let a = t.app
     let p = t.plan
-    let mark = if a.playing_hz().is_some() { a.accent } else { morcego.paint.MOON }
+    let mark = if a.playing_hz().is_some() { k.accent } else { k.ink }
     let from = p.on_map(a.view.goal)
     let to = p.on_map(a.view.goal + a.view.span)
     let head = p.on_map((a.reached_hz ?? morcego.find.HIGH_HZ).to_f64())
     for x in 0..p.w {
         let light: f32 = if a.reached_hz.is_some() { if x <= head { 0.8 } else { 0.2 } } else if x >= from && x <= to { 0.9 } else { 0.35 }
-        terminal.put_braille(mut g, x, p.map_y + 1, 0x03, on_night(shade(morcego.paint.MOON, light)))
+        terminal.put_braille(mut g, x, p.map_y + 1, 0x03, grounded(k, shade(k, k.ink, light)))
     }
     for f in a.book.found {
-        let ink = if f.hz == a.station_hz { mark } else { morcego.paint.MOON }
-        terminal.put_eighth_v(mut g, p.on_map(f.hz.to_f64()), p.map_y, std.f32.clamp(f.db / 5.0, 1.0, 8.0).to_u8(), on_night(ink))
+        let ink = if f.hz == a.station_hz { mark } else { k.ink }
+        terminal.put_eighth_v(mut g, p.on_map(f.hz.to_f64()), p.map_y, std.f32.clamp(f.db / 5.0, 1.0, 8.0).to_u8(), grounded(k, ink))
     }
-    if a.reached_hz.is_none() { terminal.put_braille(mut g, p.on_map(a.station_hz.to_f64()), p.map_y + 1, 0x0F, on_night(mark)) }
-    for k in a.book.knots { terminal.put_braille(mut g, p.on_map(k.to_f64()), p.map_y + 1, 0xFF, on_night(if k == a.station_hz { mark } else { morcego.paint.MOON })) }
+    if a.reached_hz.is_none() { terminal.put_braille(mut g, p.on_map(a.station_hz.to_f64()), p.map_y + 1, 0x0F, grounded(k, mark)) }
+    for knot in a.book.knots { terminal.put_braille(mut g, p.on_map(knot.to_f64()), p.map_y + 1, 0xFF, grounded(k, if knot == a.station_hz { mark } else { k.ink })) }
     let taken: Vec<u64> = []
     for hz in a.named() {
         let x = std.num.clamp(p.on_map(hz.to_f64()), 3, p.w - 4)
         if taken.any({ o => std.num.max(o, x) - std.num.min(o, x) < 7 }) { continue }
         let name = morcego.app.mhz(hz)
-        let ink = if hz == a.station_hz || a.surveyed_hz == .Some(hz) { morcego.paint.MOON } else { morcego.paint.DIM }
-        let _ = terminal.put_str(mut g, x - name.len() / 2, p.map_y + 2, name, on_night(ink))
+        let ink = if hz == a.station_hz || a.surveyed_hz == .Some(hz) { k.ink } else { k.dim }
+        let _ = terminal.put_str(mut g, x - name.len() / 2, p.map_y + 2, name, grounded(k, ink))
         taken.push(x)
     }
 }
 
 /// The wire, the bat, and the signals under it.
 priv fn Term.stage(t: Term, mut g: terminal.Grid) {
+    let k = t.app.look
     let a = t.app
     let p = t.plan
     let d = Dots.new(p.w, p.perch + p.peaks)
@@ -213,22 +213,22 @@ priv fn Term.stage(t: Term, mut g: terminal.Grid) {
     let floor = (d.h * 4).to_i64()
     let tall = (p.peaks * 4).to_f32()
     for x in 0..(p.w * 2).to_i64() {
-        d.dot(x, 0, shade(morcego.paint.MOON, 0.35))
+        d.dot(x, 0, shade(k, k.ink, 0.35))
         let hz = a.view.hz(x.to_f64() / wide)
         let lit = a.heard.level_between(hz, hz + a.view.span / wide) / morcego.paint.TALLEST_DB * tall
         let mine = a.playing_hz() is .Some(s) && (hz - s.to_f64()).abs() < morcego.fm.HALF_CHANNEL_HZ
         for r in 0..std.f32.clamp(lit, 0.0, tall).to_i64() {
             let near = 1.0 - (lit - r.to_f32()) / (tall * 0.9)
-            d.dot(x, floor - 1 - r, shade(if mine { a.accent } else { morcego.paint.MOON }, 0.25 + 0.75 * near * near))
+            d.dot(x, floor - 1 - r, shade(k, if mine { k.accent } else { k.ink }, 0.25 + 0.75 * near * near))
         }
     }
-    for (hz, ink) in [(a.pointed_hz, shade(morcego.paint.MOON, 0.45)), (a.wanted_hz, a.accent)] {
+    for (hz, ink) in [(a.pointed_hz, shade(k, k.ink, 0.45)), (a.wanted_hz, k.accent)] {
         let .Some(at) = hz else { continue }
         let x = (a.view.across(at.to_f64()) * wide).to_i64()
         for y in (p.perch * 4).to_i64()..floor { if y % 2 == 0 { d.dot(x, y, ink) } }
     }
     let mid = a.view.across(a.bat_hz) * wide
-    if a.state.scanning && !a.calm { calls(mut d, mid, (p.perch * 2).to_f64(), a.calling) }
+    if a.state.scanning && !a.calm { calls(mut d, mid, (p.perch * 2).to_f64(), a.calling, k) }
     let pose = a.pose()
     let small = p.perch < 10
     let drop: i64 = match pose { .WingsUp => 4, .WingsDown => 3, _ => 1 }
@@ -238,35 +238,35 @@ priv fn Term.stage(t: Term, mut g: terminal.Grid) {
         let at = std.num.clamp(mid.to_i64(), half, (p.w * 2).to_i64() - half)
         // The eyes come last, to colour their cells.
         for eyes in [false, true] {
-            for s in morcego.paint.specks(pose, a.accent) { if s.light > 0.3 && (s.rgb == a.accent) == eyes { d.dot(at + s.x, drop + s.y, shade(s.rgb, 0.5 + s.light / 2.0)) } }
+            for s in morcego.paint.specks(pose, k) { if s.light > 0.3 && (s.rgb == k.accent) == eyes { d.dot(at + s.x, drop + s.y, shade(k, s.rgb, 0.5 + s.light / 2.0)) } }
         }
     }
-    d.draw(mut g, p.stage_y)
-    if !small && inside { big_bat(mut g, p, pose, (mid / 2.0).to_i64(), a.accent, t.plain) }
+    d.draw(mut g, p.stage_y, k)
+    if !small && inside { big_bat(mut g, p, pose, (mid / 2.0).to_i64(), k, t.plain) }
 }
 
 /// The bat in square pixels, two to a cell.
-priv fn big_bat(mut g: terminal.Grid, p: Plan, pose: morcego.paint.Pose, mid: i64, accent: u32, plain: bool) {
+priv fn big_bat(mut g: terminal.Grid, p: Plan, pose: morcego.paint.Pose, mid: i64, k: morcego.paint.Look, plain: bool) {
     let flying = (pose is .WingsUp) || (pose is .WingsDown)
     let half: u64 = if flying { 14 } else { 6 }
     let at = std.num.clamp(mid, half.to_i64(), (p.w - half).to_i64())
     let drop: i64 = match pose { .WingsUp => 4, .WingsDown => 3, _ => 0 }
-    let px: Vec<u32> = Vec.filled(half * 2 * 20, morcego.paint.NIGHT)
-    for s in morcego.paint.specks(pose, accent) {
+    let px: Vec<u32> = Vec.filled(half * 2 * 20, k.ground)
+    for s in morcego.paint.specks(pose, k) {
         let y = s.y + drop
-        if y < 20 { px[y.to_u64() * half * 2 + (s.x + half.to_i64()).to_u64()] = shade(s.rgb, s.light) }
+        if y < 20 { px[y.to_u64() * half * 2 + (s.x + half.to_i64()).to_u64()] = shade(k, s.rgb, s.light) }
     }
     for row in 0..10u64 {
         for x in 0..half * 2 {
             let upper = px[row * 2 * half * 2 + x]
             let lower = px[(row * 2 + 1) * half * 2 + x]
-            if upper != morcego.paint.NIGHT || lower != morcego.paint.NIGHT { pair(mut g, (at - half.to_i64()).to_u64() + x, p.stage_y + row, upper, lower, plain) }
+            if upper != k.ground || lower != k.ground { pair(mut g, (at - half.to_i64()).to_u64() + x, p.stage_y + row, upper, lower, k.ground, plain) }
         }
     }
 }
 
 /// Rings of sound leaving the bat while it calls.
-priv fn calls(mut d: Dots, x: f64, y: f64, age: f64) {
+priv fn calls(mut d: Dots, x: f64, y: f64, age: f64, k: morcego.paint.Look) {
     let reach = d.w.to_f64() * 1.2
     for i in 0..4u64 {
         let t = age / 2.0 - i.to_f64() * 0.25
@@ -274,15 +274,16 @@ priv fn calls(mut d: Dots, x: f64, y: f64, age: f64) {
         let near = t - t.floor()
         let r = 8.0 + reach * near
         let steps = (r * std.f64.PI / 3.0).to_u64() + 1
-        let ink = shade(morcego.paint.MOON, (0.8 * (1.0 - near) * (1.0 - near)).to_f32())
-        for k in 0..steps + 1 {
-            let (sin, cos) = (std.f64.PI * k.to_f64() / steps.to_f64()).sin_cos()
+        let ink = shade(k, k.ink, (0.8 * (1.0 - near) * (1.0 - near)).to_f32())
+        for n in 0..steps + 1 {
+            let (sin, cos) = (std.f64.PI * n.to_f64() / steps.to_f64()).sin_cos()
             d.dot((x + r * cos).to_i64(), (y + r * sin).to_i64(), ink)
         }
     }
 }
 
 priv fn Term.ruler(t: Term, mut g: terminal.Grid) {
+    let k = t.app.look
     let v = t.app.view
     let p = t.plan
     let step = morcego.band.ruler_step(v.span)
@@ -294,18 +295,19 @@ priv fn Term.ruler(t: Term, mut g: terminal.Grid) {
         let x = (v.across(mark) * p.w.to_f64()).to_u64()
         let clear = pointed == 0 || (v.across(mark) - v.across(pointed.to_f64())).abs() * p.w.to_f64() > 7.0
         if clear && x >= next + name.len() / 2 && x + 4 < p.w {
-            next = terminal.put_str(mut g, x - name.len() / 2, p.ruler_y, name, on_night(morcego.paint.DIM)) + 2
+            next = terminal.put_str(mut g, x - name.len() / 2, p.ruler_y, name, grounded(k, k.dim)) + 2
         }
         mark += step
     }
     if pointed != 0 {
         let name = morcego.app.mhz(pointed)
         let x = std.f64.clamp(v.across(pointed.to_f64()) * p.w.to_f64(), 3.0, (p.w - 4).to_f64()).to_u64()
-        let _ = terminal.put_str(mut g, x - name.len() / 2, p.ruler_y, name, on_night(morcego.paint.MOON))
+        let _ = terminal.put_str(mut g, x - name.len() / 2, p.ruler_y, name, grounded(k, k.ink))
     }
 }
 
 priv fn Term.waterfall(mut t: Term, mut g: terminal.Grid) {
+    let k = t.app.look
     let p = t.plan
     let h = p.fall_h * 2
     let every = std.num.clamp(FALL_LINES / h, 4, 16)
@@ -313,13 +315,14 @@ priv fn Term.waterfall(mut t: Term, mut g: terminal.Grid) {
     t.fall.draw(t.app.heard, t.app.view, p.w, h, every)
     for row in 0..p.fall_h {
         for x in 0..p.w {
-            // The past sinks into the dark.
+            // The past sinks into the ground.
             let light = 1.0 - 0.6 * row.to_f32() / p.fall_h.to_f32()
             let upper = t.fall.pix.rgb(x, row * 2)
             if t.plain {
-                let bright = ((upper >> 16) & 255).to_u64() * 4 / 256
-                terminal.put_char(mut g, x, p.fall_y + row, std.text.Char(" .+#".byte(bright).to_u32()), on_night(upper))
-            } else { pair(mut g, x, p.fall_y + row, shade(upper, light), shade(t.fall.pix.rgb(x, row * 2 + 1), light), false) }
+                let red = (upper >> 16) & 255
+                let bright = (if k.day { 255 - red } else { red }).to_u64() * 4 / 256
+                terminal.put_char(mut g, x, p.fall_y + row, std.text.Char(" .+#".byte(bright).to_u32()), grounded(k, upper))
+            } else { pair(mut g, x, p.fall_y + row, shade(k, upper, light), shade(k, t.fall.pix.rgb(x, row * 2 + 1), light), k.ground, false) }
         }
     }
     let a = t.app
@@ -331,20 +334,21 @@ priv fn Term.waterfall(mut t: Term, mut g: terminal.Grid) {
     let wide = p.w.to_f64()
     let left = std.f64.clamp(a.view.across(e.station_hz.to_f64() - morcego.fm.HALF_CHANNEL_HZ) * wide, 0.0, wide - 1.0).to_u64()
     let right = std.f64.clamp(a.view.across(e.station_hz.to_f64() + morcego.fm.HALF_CHANNEL_HZ) * wide, 0.0, wide - 1.0).to_u64()
-    for x in left..right + 1 { terminal.put_char(mut g, x, p.fall_y + row, std.text.Char(0x2501), on_night(a.accent)) }
+    for x in left..right + 1 { terminal.put_char(mut g, x, p.fall_y + row, std.text.Char(0x2501), grounded(k, k.accent)) }
     let when = morcego.app.ago(e)
     let x = if right + when.len() + 3 < p.w { right + 2 } else { left - std.num.min(when.len() + 1, left) }
-    let _ = terminal.put_str(mut g, x, p.fall_y + row, when, on_night(a.accent))
+    let _ = terminal.put_str(mut g, x, p.fall_y + row, when, grounded(k, k.accent))
 }
 
 priv fn Term.foot(t: Term, mut g: terminal.Grid) {
+    let k = t.app.look
     let hush = if t.app.state.playing && !t.app.state.muted { "mute" } else { "listen" }
     let x: u64 = 2
     // The most useful first, for as long as there is room.
-    for (k, what, wide) in [("←→", "step", 2u64), ("⇧←→", "station", 3), ("0-9", "go to", 3), ("f", "find", 1), ("space", hush, 5), ("hold r", "again", 6), ("k", "knot", 1), ("q", "quit", 1), ("↑↓", "zoom", 2)] {
+    for (key, what, wide) in [("←→", "step", 2u64), ("⇧←→", "station", 3), ("0-9", "go to", 3), ("f", "find", 1), ("space", hush, 5), ("hold r", "again", 6), ("k", "knot", 1), ("t", "theme", 1), ("q", "quit", 1), ("↑↓", "zoom", 2)] {
         if x + wide + 1 + what.len() > t.plan.w - 1 { break }
-        let _ = terminal.put_str(mut g, x, t.plan.h - 1, k, on_night(morcego.paint.MOON))
-        let _ = terminal.put_str(mut g, x + wide + 1, t.plan.h - 1, what, on_night(morcego.paint.DIM))
+        let _ = terminal.put_str(mut g, x, t.plan.h - 1, key, grounded(k, k.ink))
+        let _ = terminal.put_str(mut g, x + wide + 1, t.plan.h - 1, what, grounded(k, k.dim))
         x += wide + what.len() + 4
     }
 }
@@ -378,6 +382,7 @@ pub fn Term.hear(mut t: Term, ev: terminal.Event, now: u64, releases: bool) -> b
             else if code == ' ' { .Mute }
             else if code == 'f' || code == 'F' { .Find }
             else if code == 'k' || code == 'K' { .Knot }
+            else if code == 't' || code == 'T' { .Dress }
             else if code == 'q' || code == 'Q' { .Quit }
             else { return true }
             t.app.act(m)
@@ -391,6 +396,11 @@ pub fn Term.hear(mut t: Term, ev: terminal.Event, now: u64, releases: bool) -> b
             if !gained { t.let_go() }
             true
         },
+        .Background { light, .. } => {
+            t.day = light
+            t.dress()
+            true
+        },
         .Resize { .. } => {
             t.app.dirty = true
             true
@@ -398,6 +408,9 @@ pub fn Term.hear(mut t: Term, ev: terminal.Event, now: u64, releases: bool) -> b
         _ => true,
     }
 }
+
+/// Follows the terminal, which can be light while the system is dark.
+priv fn Term.dress(mut t: Term) { t.app.dress(t.day, t.picked) }
 
 priv fn Term.let_go(mut t: Term) {
     t.until = 0
@@ -466,7 +479,8 @@ pub fn run(place: morcego.helper.Place, station_hz: Option<u32>) needs { Local, 
         let now = std.sys.Clock.now()
         if now >= comfort_at {
             t.app.calm = morcego.comfort.calm()
-            t.dress(morcego.comfort.accent())
+            t.picked = morcego.comfort.accent()
+            t.dress()
             comfort_at = now + 1_000_000_000
         }
         t.tick(now)

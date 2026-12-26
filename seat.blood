@@ -12,15 +12,34 @@ priv fn remembered(place: morcego.helper.Place) -> Option<u32> needs { std.sys.F
     if hz is .Some(n) && n >= morcego.desk.FM_LOW_HZ.to_u64() && n <= morcego.desk.FM_HIGH_HZ.to_u64() { .Some(n.to_u32()) } else { .None }
 }
 
+priv fn wardrobe(place: morcego.helper.Place) -> str { std.path.join(place.dir, "theme") }
+
+/// The theme picked last time, or the system's.
+priv fn worn(place: morcego.helper.Place) -> morcego.app.Theme needs { std.sys.Fs } {
+    let text: Option<str> = try std.sys.Fs.read_text(wardrobe(place))
+    match (text ?? "").trim() { "dark" => .Dark, "light" => .Light, _ => .System }
+}
+
 /// An app that starts where the last one stopped, or at `station_hz`.
 pub fn open(place: morcego.helper.Place, name: str, station_hz: Option<u32>) -> morcego.app.App needs { std.sys.Fs } {
     let app = morcego.app.App.new(name, if station_hz.is_some() { station_hz } else { remembered(place) })
     app.book = morcego.book.load(place)
+    app.theme = worn(place)
     app
 }
 
-/// Saves the stations if they have changed. Trouble shows in the app and is no reason to stop.
+/// Saves the stations and the theme if they have changed. Trouble shows in the app and is no reason to stop.
 pub fn save(place: morcego.helper.Place, mut app: morcego.app.App) needs { std.sys.Fs } {
+    if app.theme_unsaved {
+        app.theme_unsaved = false
+        let name = match app.theme { .System => "system", .Dark => "dark", .Light => "light" }
+        try { std.sys.write_text(wardrobe(place), "$name\n")? } catch {
+            std.sys.IoError { kind, .. } => {
+                app.trouble = "could not save the theme: ${kind.message()}"
+                app.dirty = true
+            },
+        }
+    }
     if !app.unsaved { return }
     app.unsaved = false
     try { morcego.book.save(place, app.book)? } catch {

@@ -52,8 +52,10 @@ station you asked for until the radio confirms it.
 | K | Tie a knot at this station to keep it, or untie it |
 | Hold R | Hear again what is under the pointer, up to 8 seconds back |
 | Space | Mute, or wake the radio |
+| T | Change the theme: the system's, dark or light |
 
-It follows macOS's Reduce Motion setting. It starts on the last station you
+It is light or dark as the system is, until you pick a theme with T, which the
+window and the terminal remember. It follows macOS's Reduce Motion setting. It starts on the last station you
 heard. The first time, it stays silent, finds stations and waits by the strongest.
 
 The wire at the top is the whole band, 76 to 108 MHz. Each station that answered
@@ -71,6 +73,9 @@ sound is shared, so everyone hears the replay.
 `./morcego tui` has the same bat, waterfall, mouse and keys, and Q quits. It needs
 at least 60 by 20 characters, and looks best at 100 by 36 or more, in a terminal
 with 24-bit colour. Both can be open at once, and they share the sound.
+
+Its theme follows the terminal's background rather than the system. A terminal
+that doesn't say what its background is gets the dark one.
 
 Few terminals report when a key is released. In the others, a replay ends a moment
 after R stops repeating.
@@ -118,7 +123,7 @@ dongle itself, so it can't run while something is playing.
 - `paint.blood`, `screen.blood`: the window's pictures, contents and input, testable without a window.
 - `term.blood`: the terminal interface.
 - `window.blood`: the window itself.
-- `comfort.blood`, `native/comfort_macos.c`: the accent colour and Reduce Motion.
+- `comfort.blood`, `native/comfort_macos.c`: light or dark, the accent colour and Reduce Motion.
 - `main.blood`: the command line.
 
 ## Roadmap

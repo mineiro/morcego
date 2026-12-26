@@ -1,28 +1,53 @@
 /// The window's pictures, as pixels.
 namespace morcego.paint
 
-pub const NIGHT: u32 = 0x0B0B0C
-pub const MOON: u32 = 0xE9E6DF
-pub const DIM: u32 = 0x7D7A75
-/// The accent marks what you are listening to, and nothing else. This is Morcego's own.
-pub const FRUIT: u32 = 0xFF7A3D
+/// The colours of a theme. Everything drawn is `ink` on `ground`, fainter or stronger.
+@derive(Copy, Eq, Show)
+pub struct Look {
+    pub ground: u32
+    pub ink: u32
+    /// For words that can wait.
+    pub dim: u32
+    /// Marks what you are listening to, and nothing else.
+    pub accent: u32
+    pub day: bool
+}
+
+/// Morcego's own accent, by night and by day.
+priv const FRUIT: u32 = 0xFF7A3D
+priv const RIPE_FRUIT: u32 = 0xE2520F
 
 /// Greyer than this, an accent would look like any other signal.
 priv const LEAST_COLOUR: u32 = 60
-/// Darker than this, it would sink into the night.
-priv const LEAST_LIGHT: f32 = 110.0
+/// An accent darker than this would sink into the night, and one lighter than the other into the day.
+priv const NIGHT_LIGHT: f32 = 110.0
+priv const DAY_LIGHT: f32 = 115.0
 
-/// The accent to draw with, given the one the user picked in the system's settings, if any.
-pub fn accent(picked: Option<u32>) -> u32 {
-    let .Some(rgb) = picked else { return FRUIT }
+/// The light or the dark theme, with the accent the user picked in the system's settings, if any.
+pub fn look(day: bool, picked: Option<u32>) -> Look {
+    let accent = accent(day, picked)
+    if day { Look { ground: 0xF4F1EA, ink: 0x1E1C19, dim: 0x6E6A62, accent, day } } else { Look { ground: 0x0B0B0C, ink: 0xE9E6DF, dim: 0x7D7A75, accent, day } }
+}
+
+priv fn accent(day: bool, picked: Option<u32>) -> u32 {
+    let own = if day { RIPE_FRUIT } else { FRUIT }
+    let .Some(rgb) = picked else { return own }
     let r = (rgb >> 16) & 255
     let g = (rgb >> 8) & 255
     let b = rgb & 255
-    if std.num.max(r, std.num.max(g, b)) - std.num.min(r, std.num.min(g, b)) < LEAST_COLOUR { return FRUIT }
+    if std.num.max(r, std.num.max(g, b)) - std.num.min(r, std.num.min(g, b)) < LEAST_COLOUR { return own }
     let light = 0.2126 * r.to_f32() + 0.7152 * g.to_f32() + 0.0722 * b.to_f32()
-    let k = std.f32.clamp((LEAST_LIGHT - light) / (255.0 - light), 0.0, 1.0)
+    if day { return if light > DAY_LIGHT { mix(0x000000, rgb, DAY_LIGHT / light) } else { rgb } }
+    mix(rgb, 0xFFFFFF, (NIGHT_LIGHT - light) / (255.0 - light))
+}
+
+/// `from` moved towards `to`, by 0 to 1.
+pub fn mix(from: u32, to: u32, by: f32) -> u32 {
     let out: u32 = 0
-    for c in [r, g, b] { out = (out << 8) | (c.to_f32() + (255.0 - c.to_f32()) * k).to_u32() }
+    for shift in [16u32, 8, 0] {
+        let low = channel(from, shift)
+        out |= (low + (channel(to, shift) - low) * std.f32.clamp(by, 0.0, 1.0)).to_u32() << shift
+    }
     out
 }
 
@@ -111,7 +136,7 @@ pub enum Pose { Asleep, Awake, WingsUp, WingsDown }
 @derive(Copy)
 pub struct Speck { pub x: i64, pub y: i64, pub rgb: u32, pub light: f32 }
 
-pub fn specks(pose: Pose, accent: u32) -> Vec<Speck> {
+pub fn specks(pose: Pose, k: Look) -> Vec<Speck> {
     let out: Vec<Speck> = []
     let flying = (pose is .WingsUp) || (pose is .WingsDown)
     for y in 0..(if flying { 10u64 } else { 19 }) {
@@ -119,7 +144,7 @@ pub fn specks(pose: Pose, accent: u32) -> Vec<Speck> {
         for x in 0..line.len() {
             let c = line.byte(x)
             if c == ' ' { continue }
-            let rgb = if pose is .Asleep { DIM } else if c == 'o' { accent } else { MOON }
+            let rgb = if pose is .Asleep { k.dim } else if c == 'o' { k.accent } else { k.ink }
             let light: f32 = match c { '+' => 0.55, '-' => 0.25, _ => 1.0 }
             for side in [x.to_i64(), -1 - x.to_i64()] { out.push(Speck { x: side, y: y.to_i64(), rgb, light }) }
         }
@@ -127,27 +152,24 @@ pub fn specks(pose: Pose, accent: u32) -> Vec<Speck> {
     out
 }
 
-pub fn bat(mut p: Pix, pose: Pose, accent: u32) {
+pub fn bat(mut p: Pix, pose: Pose, k: Look) {
     p.clear()
     let top: i64 = match pose { .WingsUp => 40, .WingsDown => 26, _ => 0 }
-    for s in specks(pose, accent) { p.dot(BAT_W.to_i64() + s.x * BAT_CELL, top + s.y * BAT_CELL, BAT_CELL - 2, s.rgb, s.light) }
+    for s in specks(pose, k) { p.dot(BAT_W.to_i64() + s.x * BAT_CELL, top + s.y * BAT_CELL, BAT_CELL - 2, s.rgb, s.light) }
 }
 
 priv fn channel(rgb: u32, shift: u32) -> f32 { ((rgb >> shift) & 255).to_f32() }
 
-/// Two 256-step RGBA ramps out of the dark: moonlight, then the accent. The top fifth glows white.
-pub fn ramps(accent: u32) -> Vec<u8> {
+/// Two 256-step RGBA ramps out of the ground: the ink, then the accent. By night the top fifth glows
+/// white, and by day it darkens.
+pub fn ramps(k: Look) -> Vec<u8> {
     let out: Vec<u8> = []
-    for hue in [MOON, accent] {
+    for hue in [k.ink, k.accent] {
         for i in 0..256u32 {
             let t = i.to_f32() / 255.0
-            for shift in [16u32, 8, 0] {
-                let low = channel(NIGHT, shift)
-                let body = low + (channel(hue, shift) - low) * std.f32.min(t * 1.25, 1.0)
-                let hot = std.f32.max(t - 0.8, 0.0) * 4.0
-                out.push(std.f32.min(body + (255.0 - body) * hot, 255.0).to_u8())
-            }
-            out.push(255)
+            let hot = std.f32.max(t - 0.8, 0.0) * 5.0
+            let rgb = mix(mix(k.ground, hue, t * 1.25), if k.day { 0x000000 } else { 0xFFFFFF }, hot * (if k.day { 0.35 } else { 0.8 }))
+            for c in [rgb >> 16, rgb >> 8, rgb, 255] { out.push(c.to_u8()) }
         }
     }
     out
@@ -164,7 +186,7 @@ pub struct Fall {
     priv count: u64
 }
 
-pub fn Fall.new(accent: u32) -> Fall { Fall { pix: Pix.new(1, 1), ramp: ramps(accent), view: morcego.band.View.around(0), every: 1, count: 0 } }
+pub fn Fall.new(k: Look) -> Fall { Fall { pix: Pix.new(1, 1), ramp: ramps(k), view: morcego.band.View.around(0), every: 1, count: 0 } }
 
 pub fn Fall.draw(mut f: Fall, heard: morcego.band.Heard, v: morcego.band.View, w: u64, h: u64, every: u64) {
     let count = heard.count / every
@@ -218,8 +240,10 @@ pub fn on_map(hz: f64) -> f64 {
 }
 
 /// The whole band as a wire: every station that answered stands on it as tall as it is strong, knots
-/// hang below, and the part in view is brighter. `mark` is the colour of `station_hz`. `reached_hz` is how far a scan has got.
-pub fn map(mut p: Pix, book: morcego.book.Book, v: morcego.band.View, station_hz: u32, reached_hz: Option<u32>, mark: u32) {
+/// hang below, and the part in view is brighter. `station_hz` is in the accent if it
+/// is `playing`. `reached_hz` is how far a scan has got.
+pub fn map(mut p: Pix, book: morcego.book.Book, v: morcego.band.View, station_hz: u32, reached_hz: Option<u32>, playing: bool, k: Look) {
+    let mark = if playing { k.accent } else { k.ink }
     p.clear()
     let w = p.w.to_f64() - 6.0
     let from = (on_map(v.goal) * w).to_i64()
@@ -228,16 +252,16 @@ pub fn map(mut p: Pix, book: morcego.book.Book, v: morcego.band.View, station_hz
     let x: i64 = 0
     while x < p.w.to_i64() {
         let seen = x >= from && x <= to
-        p.dot(x, WIRE_Y, if seen && reached_hz.is_none() { 4 } else { 3 }, MOON, if reached_hz.is_some() { if x <= head { 0.8 } else { 0.15 } } else if seen { 0.9 } else { 0.3 })
+        p.dot(x, WIRE_Y, if seen && reached_hz.is_none() { 4 } else { 3 }, k.ink, if reached_hz.is_some() { if x <= head { 0.8 } else { 0.15 } } else if seen { 0.9 } else { 0.3 })
         x += 8
     }
     for f in book.found {
         let at = (on_map(f.hz.to_f64()) * w).to_i64()
-        for r in 0..std.f32.clamp(f.db / 8.0, 1.0, 5.0).to_i64() { p.dot(at - 1, WIRE_Y - 7 - r * 7, 6, if f.hz == station_hz { mark } else { MOON }, 1.0) }
+        for r in 0..std.f32.clamp(f.db / 8.0, 1.0, 5.0).to_i64() { p.dot(at - 1, WIRE_Y - 7 - r * 7, 6, if f.hz == station_hz { mark } else { k.ink }, 1.0) }
     }
-    for k in book.knots {
-        let at = (on_map(k.to_f64()) * w).to_i64()
-        for (dx, dy) in [(0i64, -4i64), (-4, 0), (4, 0), (0, 4), (0, 8)] { p.dot(at + dx - 1, WIRE_Y + dy, 4, if k == station_hz { mark } else { MOON }, 1.0) }
+    for knot in book.knots {
+        let at = (on_map(knot.to_f64()) * w).to_i64()
+        for (dx, dy) in [(0i64, -4i64), (-4, 0), (4, 0), (0, 4), (0, 8)] { p.dot(at + dx - 1, WIRE_Y + dy, 4, if knot == station_hz { mark } else { k.ink }, 1.0) }
     }
     // Where you are, even if nothing answered there.
     if reached_hz.is_none() { p.dot((on_map(station_hz.to_f64()) * w).to_i64() - 1, WIRE_Y - 1, 6, mark, 1.0) }
@@ -245,7 +269,7 @@ pub fn map(mut p: Pix, book: morcego.book.Book, v: morcego.band.View, station_hz
 
 /// Rings of sound leaving the bat while it calls. `age` is seconds since the first call, and `x` is in
 /// pixels.
-pub fn calls(mut p: Pix, x: f64, age: f64) {
+pub fn calls(mut p: Pix, x: f64, age: f64, k: Look) {
     let reach = p.w.to_f64() * 0.6
     for i in 0..4u64 {
         let t = age / 2.0 - i.to_f64() * 0.25
@@ -253,9 +277,9 @@ pub fn calls(mut p: Pix, x: f64, age: f64) {
         let near = t - t.floor()
         let r = 40.0 + reach * near
         let steps = (r * std.f64.PI / 16.0).to_u64()
-        for k in 0..steps + 1 {
-            let turn = std.f64.PI * k.to_f64() / std.num.max(steps, 1).to_f64()
-            p.dot((x + r * turn.cos()).to_i64(), (110.0 + r * turn.sin()).to_i64(), 4, MOON, (0.8 * (1.0 - near) * (1.0 - near)).to_f32())
+        for n in 0..steps + 1 {
+            let turn = std.f64.PI * n.to_f64() / std.num.max(steps, 1).to_f64()
+            p.dot((x + r * turn.cos()).to_i64(), (110.0 + r * turn.sin()).to_i64(), 4, k.ink, (0.8 * (1.0 - near) * (1.0 - near)).to_f32())
         }
     }
 }
@@ -272,14 +296,14 @@ pub struct Marks {
 
 /// The wire the bat hangs from, the signals as columns of dots, and the marks. `p` is twice as fine
 /// as points.
-pub fn spectrum(mut p: Pix, heard: morcego.band.Heard, v: morcego.band.View, m: Marks, accent: u32) {
+pub fn spectrum(mut p: Pix, heard: morcego.band.Heard, v: morcego.band.View, m: Marks, k: Look) {
     p.clear()
     let cols = p.w / PITCH
     let floor = p.h - PITCH * 2
     let rows = (floor - PERCH_H * 2) / PITCH
     for cx in 0..cols {
         let x = (cx * PITCH).to_i64()
-        p.dot(x, 0, 3, MOON, 0.35)
+        p.dot(x, 0, 3, k.ink, 0.35)
         let from = v.hz(cx.to_f64() / cols.to_f64())
         let to = v.hz((cx + 1).to_f64() / cols.to_f64())
         let lit = heard.level_between(from, to) / TALLEST_DB * rows.to_f32()
@@ -287,16 +311,16 @@ pub fn spectrum(mut p: Pix, heard: morcego.band.Heard, v: morcego.band.View, m: 
         for r in 0..rows {
             if r.to_f32() >= lit { break }
             let near = 1.0 - (lit - r.to_f32()) / (rows.to_f32() * 0.9)
-            p.dot(x, (floor - (r + 1) * PITCH).to_i64(), if mine { 6 } else { 5 }, if mine { accent } else { MOON }, 0.22 + 0.78 * near * near)
+            p.dot(x, (floor - (r + 1) * PITCH).to_i64(), if mine { 6 } else { 5 }, if mine { k.accent } else { k.ink }, 0.22 + 0.78 * near * near)
         }
     }
     if m.playing_hz is .Some(hz) {
         let left = (v.across(hz.to_f64() - morcego.fm.HALF_CHANNEL_HZ) * p.w.to_f64()).to_i64()
         let right = (v.across(hz.to_f64() + morcego.fm.HALF_CHANNEL_HZ) * p.w.to_f64()).to_i64()
-        for x in left..right { p.dot(x, floor.to_i64() + 4, 3, accent, 1.0) }
-        for x in [left, right - 3] { for y in 0..8i64 { p.dot(x, floor.to_i64() - 4 + y, 3, accent, 1.0) } }
+        for x in left..right { p.dot(x, floor.to_i64() + 4, 3, k.accent, 1.0) }
+        for x in [left, right - 3] { for y in 0..8i64 { p.dot(x, floor.to_i64() - 4 + y, 3, k.accent, 1.0) } }
     }
-    for (hz, rgb, light) in [(m.pointed_hz, MOON, 0.35f32), (m.wanted_hz, accent, 0.9)] {
+    for (hz, rgb, light) in [(m.pointed_hz, k.ink, 0.35f32), (m.wanted_hz, k.accent, 0.9)] {
         let .Some(at) = hz else { continue }
         let x = (v.across(at.to_f64()) * p.w.to_f64()).to_i64()
         let y = (PERCH_H * 2).to_i64()
