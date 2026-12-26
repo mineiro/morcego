@@ -3,6 +3,7 @@ namespace morcego.window
 
 pub extern service ComfortSys {
     priv fn reduce_motion() -> i32 = "morcego_reduce_motion";
+    priv fn accent() -> i32 = "morcego_accent";
 }
 
 @derive(Copy, Eq, Show)
@@ -25,6 +26,11 @@ priv fn remembered(place: morcego.helper.Place) -> Option<u32> needs { std.sys.F
     let text: Option<str> = try std.sys.Fs.read_text(memory(place))
     let hz: Option<u64> = try std.num.parse_u64((text ?? "").trim())
     if hz is .Some(n) && n >= morcego.desk.FM_LOW_HZ.to_u64() && n <= morcego.desk.FM_HIGH_HZ.to_u64() { .Some(n.to_u32()) } else { .None }
+}
+
+priv fn accent() -> u32 needs { ComfortSys } {
+    let picked = ComfortSys.accent()
+    morcego.paint.accent(if picked < 0 { .None } else { .Some(picked.to_u32()) })
 }
 
 /// Sends and receives whatever is ready, without waiting.
@@ -69,10 +75,11 @@ priv struct Easel {
     bat: morcego.paint.Pix
     pose: Option<morcego.paint.Pose>
     number: str
+    accent: u32
 }
 
-priv fn Easel.new() -> Easel {
-    Easel { fall: morcego.paint.Fall.new(), spectrum: morcego.paint.Pix.new(1, 1), bat: morcego.paint.Pix.new(morcego.paint.BAT_W * 2, morcego.paint.BAT_H * 2), pose: .None, number: "" }
+priv fn Easel.new(accent: u32) -> Easel {
+    Easel { fall: morcego.paint.Fall.new(accent), spectrum: morcego.paint.Pix.new(1, 1), bat: morcego.paint.Pix.new(morcego.paint.BAT_W * 2, morcego.paint.BAT_H * 2), pose: .None, number: "", accent }
 }
 
 priv fn Easel.paint(mut e: Easel, mut app: morcego.screen.App, mut sh: ui.Window, size: ui.Size) needs { ui.WindowHost } {
@@ -83,18 +90,18 @@ priv fn Easel.paint(mut e: Easel, mut app: morcego.screen.App, mut sh: ui.Window
 
     if e.spectrum.w != w * 2 { e.spectrum = morcego.paint.Pix.new(w * 2, morcego.paint.SPECTRUM_H * 2) }
     let marks = morcego.paint.Marks { playing_hz: app.playing_hz(), wanted_hz: app.wanted_hz, pointed_hz: app.pointed_hz }
-    morcego.paint.spectrum(mut e.spectrum, app.heard, app.view, marks)
+    morcego.paint.spectrum(mut e.spectrum, app.heard, app.view, marks, e.accent)
     app.art.spectrum = sh.replace_image(app.art.spectrum, e.spectrum.px, e.spectrum.w, e.spectrum.h)
 
     let pose = app.pose()
     if e.pose != .Some(pose) {
-        morcego.paint.bat(mut e.bat, pose)
+        morcego.paint.bat(mut e.bat, pose, e.accent)
         app.art.bat = sh.replace_image(app.art.bat, e.bat.px, e.bat.w, e.bat.h)
         e.pose = .Some(pose)
     }
     let number = app.number()
     if number != e.number {
-        let p = morcego.paint.digits(number, if app.typed.is_empty() { morcego.paint.MOON } else { morcego.paint.FRUIT })
+        let p = morcego.paint.digits(number, if app.typed.is_empty() { morcego.paint.MOON } else { e.accent })
         sh.release_image(app.art.digits)
         app.art.digits = sh.upload_image(p.px, p.w, p.h)
         app.art.digits_w = p.w.to_f32() / 2.0
@@ -109,7 +116,7 @@ pub fn run(place: morcego.helper.Place, o: Options) needs { Local, ComfortSys, u
     let w = ui.Scene.open<morcego.screen.Msg>(256, 1180.0, 760.0)
     let last = if o.station_hz.is_some() { o.station_hz } else { remembered(place) }
     let app = morcego.screen.App.new(last)
-    let easel = Easel.new()
+    let easel = Easel.new(accent())
     let events: buf<ui.engine.HostEvent> = std.buf.filled<ui.engine.HostEvent>(16, ui.engine.HostEvent { kind: 0u32, mods: 0u32, a: 0, b: 0, t_ns: 0u64 })
     let line: Option<morcego.client.Line> = .None
     defer { if move line is .Some(l) { morcego.client.Line.close(move l) } }
@@ -126,6 +133,14 @@ pub fn run(place: morcego.helper.Place, o: Options) needs { Local, ComfortSys, u
         before = now
         if now >= comfort_at {
             app.calm = ComfortSys.reduce_motion() != 0
+            let picked = accent()
+            if picked != easel.accent {
+                easel.accent = picked
+                easel.fall = morcego.paint.Fall.new(picked)
+                easel.pose = .None
+                easel.number = ""
+                app.dirty = true
+            }
             comfort_at = now + 1_000_000_000
         }
 

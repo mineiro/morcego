@@ -4,8 +4,27 @@ namespace morcego.paint
 pub const NIGHT: u32 = 0x0B0B0C
 pub const MOON: u32 = 0xE9E6DF
 pub const DIM: u32 = 0x7D7A75
-/// What you are listening to, and nothing else.
+/// The accent marks what you are listening to, and nothing else. This is Morcego's own.
 pub const FRUIT: u32 = 0xFF7A3D
+
+/// Greyer than this, an accent would look like any other signal.
+priv const LEAST_COLOUR: u32 = 60
+/// Darker than this, it would sink into the night.
+priv const LEAST_LIGHT: f32 = 110.0
+
+/// The accent to draw with, given the one the user picked in the system's settings, if any.
+pub fn accent(picked: Option<u32>) -> u32 {
+    let .Some(rgb) = picked else { return FRUIT }
+    let r = (rgb >> 16) & 255
+    let g = (rgb >> 8) & 255
+    let b = rgb & 255
+    if std.num.max(r, std.num.max(g, b)) - std.num.min(r, std.num.min(g, b)) < LEAST_COLOUR { return FRUIT }
+    let light = 0.2126 * r.to_f32() + 0.7152 * g.to_f32() + 0.0722 * b.to_f32()
+    let k = std.f32.clamp((LEAST_LIGHT - light) / (255.0 - light), 0.0, 1.0)
+    let out: u32 = 0
+    for c in [r, g, b] { out = (out << 8) | (c.to_f32() + (255.0 - c.to_f32()) * k).to_u32() }
+    out
+}
 
 /// RGBA, 8 bits each, alpha not premultiplied.
 pub struct Pix { pub w: u64, pub h: u64, pub px: Vec<u8> }
@@ -81,7 +100,7 @@ priv const WINGS_DOWN: [str; 10] = ["  #", "  ##", "####", "#o#####", "#########
 @derive(Copy, Eq)
 pub enum Pose { Asleep, Awake, WingsUp, WingsDown }
 
-pub fn bat(mut p: Pix, pose: Pose) {
+pub fn bat(mut p: Pix, pose: Pose, accent: u32) {
     p.clear()
     let mid = BAT_W.to_i64()
     let flying = (pose is .WingsUp) || (pose is .WingsDown)
@@ -92,7 +111,7 @@ pub fn bat(mut p: Pix, pose: Pose) {
         for x in 0..line.len() {
             let c = line.byte(x)
             if c == ' ' { continue }
-            let rgb = if pose is .Asleep { DIM } else if c == 'o' { FRUIT } else { MOON }
+            let rgb = if pose is .Asleep { DIM } else if c == 'o' { accent } else { MOON }
             let light: f32 = match c { '+' => 0.55, '-' => 0.25, _ => 1.0 }
             let out = x.to_i64() * BAT_CELL
             for left in [mid + out, mid - out - BAT_CELL] { p.dot(left, top + y.to_i64() * BAT_CELL, BAT_CELL - 2, rgb, light) }
@@ -102,10 +121,10 @@ pub fn bat(mut p: Pix, pose: Pose) {
 
 priv fn channel(rgb: u32, shift: u32) -> f32 { ((rgb >> shift) & 255).to_f32() }
 
-/// Two 256-step RGBA ramps out of the dark: moonlight, then fruit. The top fifth glows white.
-pub fn ramps() -> Vec<u8> {
+/// Two 256-step RGBA ramps out of the dark: moonlight, then the accent. The top fifth glows white.
+pub fn ramps(accent: u32) -> Vec<u8> {
     let out: Vec<u8> = []
-    for hue in [MOON, FRUIT] {
+    for hue in [MOON, accent] {
         for i in 0..256u32 {
             let t = i.to_f32() / 255.0
             for shift in [16u32, 8, 0] {
@@ -128,7 +147,7 @@ pub struct Fall {
     priv count: u64
 }
 
-pub fn Fall.new() -> Fall { Fall { pix: Pix.new(1, 1), ramp: ramps(), view: morcego.band.View.around(0), count: 0 } }
+pub fn Fall.new(accent: u32) -> Fall { Fall { pix: Pix.new(1, 1), ramp: ramps(accent), view: morcego.band.View.around(0), count: 0 } }
 
 pub fn Fall.draw(mut f: Fall, heard: morcego.band.Heard, v: morcego.band.View, w: u64, h: u64) {
     let fresh = heard.count - std.num.min(f.count, heard.count)
@@ -149,7 +168,7 @@ priv fn Fall.line(mut f: Fall, heard: morcego.band.Heard, v: morcego.band.View, 
         if line is .Some(l) {
             let hz = v.lo + step * x.to_f64()
             shade = (heard.shade(l, hz, hz + step) ?? 0).to_u64()
-            // Only what was heard at that moment is orange.
+            // Only what was heard at that moment is in the accent.
             if l.station_hz != 0 && (hz - l.station_hz.to_f64()).abs() < morcego.fm.HALF_CHANNEL_HZ { shade += 256 }
         }
         let at = (y * w + x) * 4
@@ -176,7 +195,7 @@ pub struct Marks {
 
 /// The wire the bat hangs from, the signals as columns of dots, and the marks. `p` is twice as fine
 /// as points.
-pub fn spectrum(mut p: Pix, heard: morcego.band.Heard, v: morcego.band.View, m: Marks) {
+pub fn spectrum(mut p: Pix, heard: morcego.band.Heard, v: morcego.band.View, m: Marks, accent: u32) {
     p.clear()
     let cols = p.w / PITCH
     let floor = p.h - PITCH * 2
@@ -191,16 +210,16 @@ pub fn spectrum(mut p: Pix, heard: morcego.band.Heard, v: morcego.band.View, m: 
         for r in 0..rows {
             if r.to_f32() >= lit { break }
             let near = 1.0 - (lit - r.to_f32()) / (rows.to_f32() * 0.9)
-            p.dot(x, (floor - (r + 1) * PITCH).to_i64(), if mine { 6 } else { 5 }, if mine { FRUIT } else { MOON }, 0.22 + 0.78 * near * near)
+            p.dot(x, (floor - (r + 1) * PITCH).to_i64(), if mine { 6 } else { 5 }, if mine { accent } else { MOON }, 0.22 + 0.78 * near * near)
         }
     }
     if m.playing_hz is .Some(hz) {
         let left = (v.across(hz.to_f64() - morcego.fm.HALF_CHANNEL_HZ) * p.w.to_f64()).to_i64()
         let right = (v.across(hz.to_f64() + morcego.fm.HALF_CHANNEL_HZ) * p.w.to_f64()).to_i64()
-        for x in left..right { p.dot(x, floor.to_i64() + 4, 3, FRUIT, 1.0) }
-        for x in [left, right - 3] { for y in 0..8i64 { p.dot(x, floor.to_i64() - 4 + y, 3, FRUIT, 1.0) } }
+        for x in left..right { p.dot(x, floor.to_i64() + 4, 3, accent, 1.0) }
+        for x in [left, right - 3] { for y in 0..8i64 { p.dot(x, floor.to_i64() - 4 + y, 3, accent, 1.0) } }
     }
-    for (hz, rgb, light) in [(m.pointed_hz, MOON, 0.35f32), (m.wanted_hz, FRUIT, 0.9)] {
+    for (hz, rgb, light) in [(m.pointed_hz, MOON, 0.35f32), (m.wanted_hz, accent, 0.9)] {
         let .Some(at) = hz else { continue }
         let x = (v.across(at.to_f64()) * p.w.to_f64()).to_i64()
         let y = (PERCH_H * 2).to_i64()

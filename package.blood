@@ -9,7 +9,7 @@ Package {
         macos: Link {
             c_sources: ["native/speaker_macos.c", "native/comfort_macos.c"]
             c_flags: ["-I/opt/homebrew/include"]
-            frameworks: ["AppKit", "AudioToolbox"]
+            frameworks: ["AppKit", "AudioToolbox", "CoreFoundation"]
             ld_flags: ["-L/opt/homebrew/lib"]
         }
     }
