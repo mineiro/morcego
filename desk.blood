@@ -1,0 +1,205 @@
+/// Who is connected and what the radio should be doing. Pure bookkeeping: `helper` moves the bytes
+/// and `play` moves the radio.
+namespace morcego.desk
+
+/// Broadcast FM anywhere in the world.
+pub const FM_LOW_HZ: u32 = 64_000_000
+pub const FM_HIGH_HZ: u32 = 108_000_000
+
+/// A client that lets this much pile up has stopped reading.
+priv const MAX_UNREAD: u64 = 1024 * 1024
+
+pub struct Client {
+    pub id: u64
+    name: str = ""
+    line: Vec<u8> = []
+    pub output: std.bytes.Bytes = std.bytes.Bytes.new()
+    greeted: bool = false
+    listening: bool = false
+    /// Its last request is answered once the radio has acted on it.
+    waiting: bool = false
+    /// Broke the rules; hang up once `output` is sent.
+    pub dismissed: bool = false
+}
+
+@derive(Copy, Eq, Show)
+pub struct Want { pub device: u32, pub station_hz: u32, pub gain: morcego.radio.Gain, pub deemphasis_us: u32 }
+
+pub struct Desk {
+    pub clients: Vec<Client> = []
+    /// `None` means silence.
+    pub want: Option<Want> = .None
+    /// `want` has changed since the radio last acted on it.
+    pub changed: bool = false
+    pub now: morcego.wire.State = morcego.wire.State {}
+    pub quit: bool = false
+    priv tuned_by: str = ""
+    priv last_id: u64 = 0
+}
+
+pub fn Desk.new() -> Desk { Desk {} }
+
+priv fn Desk.find(d: Desk, id: u64) -> Option<u64> {
+    for i in 0..d.clients.len() { if d.clients[i].id == id { return .Some(i) } }
+    .None
+}
+
+priv fn Desk.say(mut d: Desk, i: u64, r: morcego.wire.Reply) {
+    if d.clients[i].output.len() > MAX_UNREAD { d.clients[i].dismissed = true } else {
+        d.clients[i].output.push_str(morcego.wire.encode(r))
+    }
+}
+
+priv fn Desk.listeners(d: Desk) -> u64 {
+    let n: u64 = 0
+    for c in d.clients { if c.listening { n += 1 } }
+    n
+}
+
+pub fn Desk.state(d: Desk) -> morcego.wire.State {
+    let s = d.now.clone()
+    s.listeners = d.listeners()
+    s
+}
+
+/// Silence once nobody listens.
+priv fn Desk.settle(mut d: Desk) { if d.listeners() == 0 { d.want = .None } }
+
+pub fn Desk.join(mut d: Desk) -> u64 {
+    d.last_id += 1
+    let id = d.last_id
+    d.clients.push(Client { id })
+    id
+}
+
+pub fn Desk.leave(mut d: Desk, id: u64) {
+    d.clients.retain { c => c.id != id }
+    d.settle()
+}
+
+/// Takes bytes from a client, in pieces of any size.
+pub fn Desk.receive(mut d: Desk, id: u64, bytes: [u8]) {
+    for b in bytes {
+        let .Some(i) = d.find(id) else { return }
+        if d.clients[i].dismissed { return }
+        if b != '\n' {
+            d.clients[i].line.push(b)
+            if d.clients[i].line.len() > morcego.wire.MAX_LINE { d.dismiss(i, "that message is too long") }
+            continue
+        }
+        let line = std.mem.take(mut d.clients[i].line)
+        let request = try { Option.Some(std.json.decode_bytes<morcego.wire.Request>(line)?) } catch { std.json.Bad { .. } => .None }
+        match request {
+            .Some(r) => d.handle(i, r),
+            .None => d.dismiss(i, "that message makes no sense"),
+        }
+    }
+}
+
+priv fn Desk.dismiss(mut d: Desk, i: u64, why: str) {
+    d.say(i, .Refused { why: why.clone() })
+    d.clients[i].dismissed = true
+}
+
+priv fn Desk.handle(mut d: Desk, i: u64, r: morcego.wire.Request) {
+    if r is .Hello { protocol, name } {
+        // Another version may still ask to quit, but nothing else.
+        d.clients[i].greeted = protocol == morcego.wire.PROTOCOL
+        d.clients[i].name = name.clone()
+        let playing = d.now.playing
+        d.say(i, .Welcome { protocol: morcego.wire.PROTOCOL, playing })
+        return
+    }
+    if r is .Quit {
+        d.want = .None
+        d.quit = true
+        return
+    }
+    if !d.clients[i].greeted {
+        d.dismiss(i, "this is a different version of Morcego")
+        return
+    }
+    match r {
+        .Hello { .. } | .Quit => {},
+        .Status => { let s = d.state(); d.say(i, .State { state: s }) },
+        .Stop => if d.now.playing {
+            d.want = .None
+            d.clients[i].waiting = true
+        } else { let s = d.state(); d.say(i, .State { state: s }) },
+        .Tune { station_hz } => match d.want {
+            .None => d.say(i, .Refused { why: "nothing is playing; start with `morcego play`" }),
+            .Some(w) => { let _ = d.choose(i, Want { station_hz, ..w }) },
+        },
+        .Play { station_hz, gain_tenths, deemphasis_us, device } => {
+            let had = d.want
+            let base = had ?? Want { device: 0, station_hz, gain: .Tenths(300), deemphasis_us: 75 }
+            let gain = match gain_tenths { .Some(t) => morcego.radio.Gain.Tenths(t), .None => base.gain }
+            let w = Want { device: device ?? base.device, station_hz, gain, deemphasis_us: deemphasis_us ?? base.deemphasis_us }
+            if had.is_some() && w.device != base.device {
+                d.say(i, .Refused { why: "device ${base.device} is playing; run `morcego stop` first" })
+                return
+            }
+            if d.choose(i, w) { d.clients[i].listening = true }
+        },
+    }
+}
+
+/// Asks the radio for `w`. Returns whether it makes sense.
+priv fn Desk.choose(mut d: Desk, i: u64, w: Want) -> bool {
+    if w.station_hz < FM_LOW_HZ || w.station_hz > FM_HIGH_HZ {
+        d.say(i, .Refused { why: "FM stations are from $FM_LOW_HZ to $FM_HIGH_HZ Hz" })
+        return false
+    }
+    if w.deemphasis_us == 0 {
+        d.say(i, .Refused { why: "de-emphasis must be above 0" })
+        return false
+    }
+    d.want = .Some(w)
+    d.changed = true
+    d.tuned_by = d.clients[i].name.clone()
+    d.clients[i].waiting = true
+    true
+}
+
+/// The radio now does what was wanted. Tells everyone who cares.
+pub fn Desk.applied(mut d: Desk, station_hz: u32, centre_hz: u32, gain: morcego.radio.Gain) {
+    d.changed = false
+    d.now.playing = true
+    d.now.trouble = .None
+    d.now.station_hz = station_hz
+    d.now.centre_hz = centre_hz
+    d.now.gain_tenths = match gain { .Tenths(t) => .Some(t), .Auto => .None }
+    d.now.tuned_by = d.tuned_by.clone()
+    d.announce()
+}
+
+priv fn Desk.announce(mut d: Desk) {
+    let s = d.state()
+    for i in 0..d.clients.len() {
+        if d.clients[i].listening || d.clients[i].waiting { d.say(i, .State { state: s.clone() }) }
+        d.clients[i].waiting = false
+    }
+}
+
+/// The radio is off, because nobody wants it or because of `trouble`.
+pub fn Desk.stopped(mut d: Desk, trouble: Option<str>) {
+    d.want = .None
+    d.changed = false
+    d.now.playing = false
+    d.now.trouble = trouble.clone()
+    for i in 0..d.clients.len() {
+        // Whoever is waiting asked for something that didn't happen.
+        if d.clients[i].waiting && trouble is .Some(why) {
+            d.say(i, .Refused { why: why.clone() })
+            d.clients[i].waiting = false
+            d.clients[i].listening = false
+        }
+    }
+    let told = d.state()
+    told.listeners = 0
+    for i in 0..d.clients.len() {
+        if d.clients[i].listening || d.clients[i].waiting { d.say(i, .State { state: told.clone() }) }
+        d.clients[i].waiting = false
+        d.clients[i].listening = false
+    }
+}

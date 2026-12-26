@@ -1,0 +1,166 @@
+/// Talking to the helper, and starting it when needed.
+namespace morcego.client
+
+@derive(Eq, Show)
+pub enum Error {
+    /// The helper said no.
+    Refused { why: str }
+    /// The helper ended or stopped answering.
+    Gone
+    /// The helper wouldn't start; `log` may say why.
+    NoStart { log: str }
+    /// Another version is playing.
+    OtherVersion
+}
+
+pub fn Error.message(e: Error) -> str {
+    match e {
+        .Refused { why } => why.clone(),
+        .Gone => "Morcego's background helper stopped unexpectedly",
+        .NoStart { log } => "could not start Morcego's background helper; see $log",
+        .OtherVersion => "a different version of Morcego is playing; run its `morcego stop` first",
+    }
+}
+
+/// How long to wait for the helper to start, and to answer.
+priv const START_NS: u64 = 5_000_000_000
+/// Opening the dongle takes most of this.
+priv const ANSWER_NS: u64 = 10_000_000_000
+priv const RETRY: std.time.Duration = std.time.millis(20)
+
+pub linear struct Line {
+    pub fd: std.os.Fd
+    priv input: std.bytes.Bytes
+}
+
+pub fn Line.close(move l: Line) needs { std.sys.Net } {
+    let Line { fd, .. } = l
+    std.sys.Net.close_quiet(move fd)
+}
+
+pub fn Line.send(l: Line, r: morcego.wire.Request) needs { std.sys.Net } fails { Error } {
+    std.sys.Net.send(l.fd, morcego.wire.encode(r)) catch { std.sys.IoError { .. } => fail .Gone }
+}
+
+/// The next message already received, if a whole one is there.
+priv fn Line.ready(mut l: Line) -> Option<morcego.wire.Reply> fails { Error } {
+    let all = l.input.view_of()
+    let end: u64 = 0
+    while end < all.len() && all[end] != '\n' { end += 1 }
+    if end == all.len() { return .None }
+    let reply = std.json.decode_bytes<morcego.wire.Reply>(all[..end]) catch { std.json.Bad { .. } => fail .Gone }
+    let rest = all[end + 1..].to_vec()
+    l.input.clear()
+    l.input.push_bytes(rest)
+    .Some(reply)
+}
+
+/// The next message, or `None` if none comes within `wait_ns` or `interrupt` fires.
+pub fn Line.next(mut l: Line, wait_ns: u64, interrupt: Option<std.os.BorrowedFd> = .None) -> Option<morcego.wire.Reply>
+needs { std.sys.Net, std.sys.Poll } fails { Error, std.sys.IoError } {
+    if l.ready()? is .Some(r) { return .Some(r) }
+    let poller = std.sys.Poll.open()?
+    defer { let _ = try std.sys.Poll.close(mut poller) }
+    let readable = std.sys.Interest.of(.Readable)
+    std.sys.Poll.register_fd(mut poller, l.fd.borrow(), std.sys.Token { raw: 0 }, readable)?
+    if interrupt is .Some(fd) { std.sys.Poll.register_fd(mut poller, fd, std.sys.Token { raw: 1 }, readable)? }
+    let events: Vec<std.sys.PollEvent> = []
+    let _ = std.sys.Poll.wait(mut poller, mut events, .Some(wait_ns))?
+    if !events.any({ e => e.token.raw == 0 }) { return .None }
+    let n = std.sys.Net.recv_upto(l.fd, mut l.input, morcego.wire.MAX_LINE) catch { std.sys.IoError { .. } => fail .Gone }
+    if n == 0 { fail .Gone }
+    l.ready()?
+}
+
+/// Sends a request and waits for its answer.
+pub fn Line.ask(mut l: Line, r: morcego.wire.Request) -> morcego.wire.State
+needs { std.sys.Clock, std.sys.Net, std.sys.Poll } fails { Error, std.sys.IoError } {
+    l.send(r)?
+    let until = std.sys.Clock.now() + ANSWER_NS
+    loop {
+        let now = std.sys.Clock.now()
+        if now >= until { fail .Gone }
+        match l.next(until - now)? {
+            .Some(.State { state }) => return state,
+            .Some(.Refused { why }) => fail .Refused { why },
+            _ => {},
+        }
+    }
+}
+
+@derive(Copy)
+priv enum Greeting { Friend, Idle, Busy, Leaving }
+
+priv fn Line.greet(mut l: Line, name: str) -> Greeting needs { std.sys.Net, std.sys.Poll } fails { std.sys.IoError } {
+    let welcome = try {
+        l.send(.Hello { protocol: morcego.wire.PROTOCOL, name: name.clone() })?
+        l.next(START_NS)?
+    } catch {
+        // It was just ending.
+        Error.Gone | Error.Refused { .. } | Error.NoStart { .. } | Error.OtherVersion => return .Leaving,
+        std.sys.IoError { path, kind } => fail std.sys.IoError { path, kind },
+    }
+    match welcome {
+        .Some(.Welcome { protocol, playing }) => if protocol == morcego.wire.PROTOCOL { .Friend } else if playing { .Busy } else { .Idle },
+        _ => .Leaving,
+    }
+}
+
+priv fn start_helper(place: morcego.helper.Place) needs { std.sys.Fs, std.sys.Process } fails { Error, std.sys.IoError } {
+    std.sys.Fs.make_dir_all(place.dir)?
+    let cmd = std.sys.command(std.sys.Process.self_path()?)
+    std.sys.arg(mut cmd, "helper")
+    // Don't keep the caller's folder busy, for example on a disk to eject.
+    std.sys.in_dir(mut cmd, "/")
+    let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions {
+        stdin: .Null
+        stdout: .Null
+        stderr: .File { path: place.log(), append: false }
+        own_group: false
+        reset_sigpipe: true
+        detached: true
+    })?
+    match std.sys.IoChild.detach(move child) {
+        .Ok(_) => {},
+        .Err(e) => {
+            let std.sys.IoDetachError { child: stuck, .. } = e
+            std.sys.IoChild.abort(move stuck)
+            fail .NoStart { log: place.log() }
+        },
+    }
+}
+
+/// Connects to the helper. If none is running, starts one, or returns `None` unless `start`.
+pub fn connect(place: morcego.helper.Place, name: str, start: bool) -> Option<Line>
+needs { std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Unix } fails { Error, std.sys.IoError } {
+    let until = std.sys.Clock.now() + START_NS
+    let started = false
+    while std.sys.Clock.now() < until {
+        let found: Option<std.os.Fd> = try { Option.Some(std.sys.Unix.connect(place.socket())?) } catch {
+            std.sys.IoError { kind: .NotFound, .. } => .None,
+            std.sys.IoError { kind: .Other { code }, .. } if code == std.os.ECONNREFUSED => .None,
+            _ => ?,
+        }
+        match move found {
+            .Some(fd) => {
+                let line = Line { fd: move fd, input: std.bytes.Bytes.new() }
+                errdefer Line.close(move line)
+                match line.greet(name)? {
+                    .Friend => return .Some(move line),
+                    .Busy => fail .OtherVersion,
+                    .Idle => line.send(.Quit)?,
+                    .Leaving => {},
+                }
+                Line.close(move line)
+                started = false
+            },
+            .None => {
+                if !start { return .None }
+                if !started { start_helper(place)? }
+                started = true
+            },
+        }
+        std.sys.Clock.sleep(RETRY)
+    }
+    fail .NoStart { log: place.log() }
+}

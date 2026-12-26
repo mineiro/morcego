@@ -42,6 +42,28 @@ priv fn accepted(code: i32, setting: str, value: str) fails { Error } {
     if code < 0 { fail .Refused { setting: setting.clone(), value: value.clone() } }
 }
 
+priv fn tune_to(handle: u64, hz: u32) -> u32 needs { RtlSys } fails { Error } {
+    accepted(RtlSys.set_freq(handle, hz), "frequency", "$hz Hz")?
+    RtlSys.get_freq(handle)
+}
+
+priv fn gain_to(handle: u64, want: Gain) -> Gain needs { RtlSys } fails { Error } {
+    match want {
+        .Auto => {
+            accepted(RtlSys.set_gain_mode(handle, 0), "gain", "auto")?
+            Gain.Auto
+        },
+        .Tenths(tenths) => {
+            accepted(RtlSys.set_gain_mode(handle, 1), "gain", "manual")?
+            let steps: Vec<i32> = Vec.filled(MAX_GAINS, 0)
+            let count = std.num.clamp(RtlSys.get_gains(handle, mut steps), 0, MAX_GAINS.to_i32()).to_u64()
+            let step = nearest_gain(steps.view_of()[..count], tenths)
+            accepted(RtlSys.set_gain(handle, step), "gain", "$step tenths of a dB")?
+            Gain.Tenths(step)
+        },
+    }
+}
+
 pub layer Radio.RtlSdr: Radio needs { RtlSys } {
     fn list() -> Vec<Info> {
         let out: Vec<Info> = []
@@ -72,25 +94,15 @@ pub layer Radio.RtlSdr: Radio needs { RtlSys } {
     }
 
     fn configure(dev: Device, want: Settings) -> Tuned fails { Error } {
-        let h = dev.handle
-        accepted(RtlSys.set_rate(h, want.rate_hz), "sample rate", "${want.rate_hz} Hz")?
-        accepted(RtlSys.set_freq(h, want.freq_hz), "frequency", "${want.freq_hz} Hz")?
-        let gain = match want.gain {
-            .Auto => {
-                accepted(RtlSys.set_gain_mode(h, 0), "gain", "auto")?
-                Gain.Auto
-            },
-            .Tenths(tenths) => {
-                accepted(RtlSys.set_gain_mode(h, 1), "gain", "manual")?
-                let steps: Vec<i32> = Vec.filled(MAX_GAINS, 0)
-                let count = std.num.clamp(RtlSys.get_gains(h, mut steps), 0, MAX_GAINS.to_i32()).to_u64()
-                let step = nearest_gain(steps.view_of()[..count], tenths)
-                accepted(RtlSys.set_gain(h, step), "gain", "$step tenths of a dB")?
-                Gain.Tenths(step)
-            },
-        }
-        Tuned { freq_hz: RtlSys.get_freq(h), rate_hz: RtlSys.get_rate(h), gain }
+        accepted(RtlSys.set_rate(dev.handle, want.rate_hz), "sample rate", "${want.rate_hz} Hz")?
+        let freq_hz = tune_to(dev.handle, want.freq_hz)?
+        let gain = gain_to(dev.handle, want.gain)?
+        Tuned { freq_hz, rate_hz: RtlSys.get_rate(dev.handle), gain }
     }
+
+    fn tune(dev: Device, freq_hz: u32) -> u32 fails { Error } { tune_to(dev.handle, freq_hz)? }
+
+    fn set_gain(dev: Device, want: Gain) -> Gain fails { Error } { gain_to(dev.handle, want)? }
 
     fn start(dev: Device) -> Stream fails { Error } {
         let reset = RtlSys.reset(dev.handle)

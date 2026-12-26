@@ -55,6 +55,10 @@ pub service Radio {
     fn list() -> Vec<Info>;
     fn open(index: u32) -> Device from {} fails { Error };
     fn configure(dev: Device, want: Settings) -> Tuned fails { Error };
+    /// Moves the centre frequency, also while streaming. Returns the one chosen.
+    fn tune(dev: Device, freq_hz: u32) -> u32 fails { Error };
+    /// Changes the gain, also while streaming. Returns the one chosen.
+    fn set_gain(dev: Device, want: Gain) -> Gain fails { Error };
     /// Starts receiving interleaved cu8 samples.
     fn start(dev: Device) -> Stream from {} fails { Error };
     /// Moves waiting bytes into `into`, whose length must be even, and returns how many. Waits a

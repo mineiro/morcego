@@ -7,9 +7,9 @@ It is a calmer, more modern take on what
 [SDR++](https://github.com/AlexandreRouma/SDRPlusPlus) does: one large spectrum
 and waterfall, direct manipulation, and settings that stay hidden until needed.
 
-**Status:** plays FM stations live from the command line, in mono. Also records
-from the dongle, finds signals in recordings and turns them into WAV files. No
-window yet.
+**Status:** plays FM stations live from the command line, in mono, and lets other
+terminals change the station. Also records from the dongle, finds signals in
+recordings and turns them into WAV files. No window yet.
 
 ## Try it
 
@@ -17,6 +17,9 @@ window yet.
 blood build
 ./morcego devices
 ./morcego play 88900000                            # Ctrl-C stops
+./morcego tune 100800000                           # from another terminal
+./morcego status --json
+./morcego stop
 ./morcego record --freq 88600000 --gain 30 captures/fm.cu8   # 1 second at 2.048 MS/s
 ./morcego peaks --freq 88600000 captures/fm.cu8
 ./morcego demod --freq 88600000 --tune 88900000 captures/fm.cu8 captures/fm.wav
@@ -26,22 +29,39 @@ blood build
 Sharp peaks that move or vanish when you change the rate come from the dongle
 itself, not from the air.
 
+## The helper
+
+Only one program can use the dongle, so a background process owns it, along with
+the signal processing and the sound. Everything else is a client on a local
+socket that only you can open. The first `play` starts the helper. The sound
+stops when the last listener leaves, and the helper ends 5 seconds after its
+last client. It keeps its socket and log in
+`~/Library/Application Support/Morcego`; `MORCEGO_DIR` moves them.
+
+`tune`, `status` and `stop` never keep the sound going. `record` still opens the
+dongle itself, so it can't run while something is playing.
+
 ## Code
 
 - `iq.blood`, `spectrum.blood`, `fm.blood`: signal processing, with no device or file access.
 - `radio.blood`: the `Radio` service, and recording through it.
 - `rtlsdr.blood`, `native/stream.c`: `Radio` on librtlsdr.
 - `speaker.blood`, `native/speaker_macos.c`: the `Speaker` service, on Core Audio.
-- `play.blood`: live FM, from `Radio` to `Speaker`.
+- `play.blood`: live FM, from `Radio` to `Speaker`, retuned while it plays.
+- `wire.blood`: the messages between the helper and its clients.
+- `desk.blood`: who is connected and what the radio should be doing, with no sockets or devices.
+- `helper.blood`, `client.blood`: the two ends of the socket.
 - `main.blood`: the command line.
 
 ## Roadmap
 
 1. Open the dongle, record a short IQ sample, test the signal processing against it.
 2. Play an FM station from the command line.
-3. The window: spectrum and waterfall, drag to tune, scroll to zoom, type a
-   frequency to jump.
-4. Later: AM and airband, bookmarks, recording, ADS-B.
+3. A helper that owns the dongle, so every front end can share it.
+4. The window: spectrum and waterfall, click to tune, scroll to zoom, type a
+   frequency to jump. Then finding stations, then playing back the waterfall.
+5. The terminal interface, and an MCP server for agents.
+6. Later: AM and airband, bookmarks, ADS-B.
 
 macOS comes first, then Linux.
 

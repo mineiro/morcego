@@ -53,19 +53,33 @@ pub enum Command {
         @cli.Command(positional: true, help: "WAV file to write")
         wav: str
     }
-    /// Play an FM station until Ctrl-C.
+    /// Play an FM station until Ctrl-C. If Morcego is already playing, join in and change the station.
     Play {
         @cli.Command(positional: true, help: "Station frequency in Hz")
         station: u32
-        @cli.Command(short: "g", help: "Tuner gain in dB", default: "30")
-        gain: f64
+        @cli.Command(short: "g", help: "Tuner gain in dB; 30 unless already playing")
+        gain: Option<f64>
         @cli.Command(short: "s", help: "Stop after this many seconds")
         seconds: Option<u32>
-        @cli.Command(help: "De-emphasis in microseconds: 75 in the Americas, 50 in Europe", default: "75")
-        deemphasis: u32
-        @cli.Command(short: "d", help: "Device index", default: "0")
-        device: u32
+        @cli.Command(help: "De-emphasis in microseconds: 75 in the Americas, 50 in Europe; 75 unless already playing")
+        deemphasis: Option<u32>
+        @cli.Command(short: "d", help: "Device index; 0 unless already playing")
+        device: Option<u32>
     }
+    /// Change the station that is playing.
+    Tune {
+        @cli.Command(positional: true, help: "Station frequency in Hz")
+        station: u32
+    }
+    /// Show what is playing.
+    Status {
+        @cli.Command(help: "Print it as JSON")
+        json: bool
+    }
+    /// Stop the sound everywhere.
+    Stop
+    /// Run the background helper that owns the dongle. Other commands start it when they need it.
+    Helper
 }
 
 /// Warn when more than this share of a recording is clipped.
@@ -164,29 +178,94 @@ pub fn demod(file: str, wav: str, s: Station) needs { std.sys.Fs, std.sys.Stdio 
     std.sys.Stdio.write_out("$wav: ${std.text.fmt_f64_fixed(seconds, 2)} s of ${mhz(s.tune.to_f64())} MHz\n")?
 }
 
-/// Broadcast FM anywhere in the world.
-priv const FM_LOW_HZ: u32 = 64_000_000
-priv const FM_HIGH_HZ: u32 = 108_000_000
+bundle Local = { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Signals, std.sys.Stdio, std.sys.Unix }
 
-pub fn play(o: morcego.play.Options) needs { morcego.radio.Radio, morcego.speaker.Speaker, std.sys.Signals, std.sys.Stdio } fails { Invalid, morcego.radio.Error, morcego.speaker.Error, std.sys.IoError } {
-    if o.station_hz < FM_LOW_HZ || o.station_hz > FM_HIGH_HZ { fail Invalid { why: "FM stations are from 64000000 to 108000000 Hz" } }
-    if o.deemphasis_us <= 0.0 { fail Invalid { why: "de-emphasis must be above 0" } }
-    let station = mhz(o.station_hz.to_f64())
-    let report = try {
-        morcego.play.play(
-            o,
-            { t => std.sys.Stdio.eprintln("Playing $station MHz at ${gain_text(t.gain)}. Press Ctrl-C to stop.") },
-            { share => warn_if_clipped(share) },
-        )?
-    } catch {
-        morcego.fm.Error.BadRate | morcego.fm.Error.OutOfBand => fail Invalid { why: "can't receive $station MHz" },
-        _ => ?,
-    }
-    let seconds = report.frames.to_f64() / morcego.fm.AUDIO_RATE.to_f64()
-    std.sys.Stdio.eprintln("Played ${std.text.fmt_f64_fixed(seconds, 1)} s with ${report.gaps} gaps and ${report.lost_bytes / morcego.iq.CU8_BYTES} samples lost.")
+priv fn place() -> morcego.helper.Place needs { std.sys.Env } fails { Invalid } {
+    morcego.helper.Place.find() catch { morcego.helper.Homeless {} => fail Invalid { why: "HOME is not set" } }
 }
 
-priv fn run(c: Command) needs { morcego.radio.Radio, morcego.speaker.Speaker, std.sys.Fs, std.sys.Signals, std.sys.Stdio } fails { Invalid, morcego.radio.Error, morcego.speaker.Error, std.sys.IoError } {
+priv fn describe(s: morcego.wire.State) -> str {
+    let gain = match s.gain_tenths { .Some(t) => morcego.radio.Gain.Tenths(t), .None => morcego.radio.Gain.Auto }
+    "${mhz(s.station_hz.to_f64())} MHz at ${gain_text(gain)}"
+}
+
+@derive(Copy)
+pub struct Listen { station: u32, gain: Option<f64>, seconds: Option<u32>, deemphasis: Option<u32>, device: Option<u32> }
+
+pub fn play(o: Listen) needs { Local } fails { Invalid, morcego.client.Error, std.sys.IoError } {
+    let interrupt = std.sys.Signals.open([.Int, .Term])?
+    defer std.sys.Signals.close(move interrupt)?
+    let .Some(line) = morcego.client.connect(place()?, "morcego play", true)? else { return }
+    defer morcego.client.Line.close(move line)
+    let first = line.ask(.Play {
+        station_hz: o.station
+        gain_tenths: match o.gain { .Some(db) => .Some((db * 10.0).round().to_i32()), .None => .None }
+        deemphasis_us: o.deemphasis
+        device: o.device
+    })?
+    std.sys.Stdio.eprintln("Playing ${describe(first)}. Press Ctrl-C to stop.")
+
+    let start = std.sys.Clock.now()
+    let until = match o.seconds { .Some(n) => start + n.to_u64() * 1_000_000_000, .None => std.u64.MAX }
+    let now = start
+    let station = first.station_hz
+    while now < until {
+        if std.sys.Signals.try_recv(interrupt)? is .Some(_) { break }
+        let wait = std.num.min(until - now, 60_000_000_000)
+        if line.next(wait, std.sys.Signals.poll_fd(interrupt))? is .Some(.State { state }) {
+            if !state.playing {
+                if state.trouble is .Some(why) { fail morcego.client.Error.Refused { why } }
+                std.sys.Stdio.eprintln("Stopped.")
+                return
+            }
+            if state.station_hz != station { std.sys.Stdio.eprintln("Now playing ${describe(state)}, chosen by ${state.tuned_by}.") }
+            station = state.station_hz
+        }
+        now = std.sys.Clock.now()
+    }
+    let last = line.ask(.Status)?
+    let seconds = (last.frames - first.frames).to_f64() / morcego.fm.AUDIO_RATE.to_f64()
+    std.sys.Stdio.eprintln("Played ${std.text.fmt_f64_fixed(seconds, 1)} s with ${last.gaps - first.gaps} gaps and ${last.lost_samples - first.lost_samples} samples lost.")
+    if last.listeners > 1 { std.sys.Stdio.eprintln("Still playing for ${last.listeners - 1} other listener(s); `morcego stop` ends it.") }
+    warn_if_clipped(last.clipped)
+}
+
+pub fn tune(station: u32) needs { Local } fails { Invalid, morcego.client.Error, std.sys.IoError } {
+    let .Some(line) = morcego.client.connect(place()?, "morcego tune", false)? else {
+        fail Invalid { why: "nothing is playing; start with `morcego play`" }
+    }
+    defer morcego.client.Line.close(move line)
+    let s = line.ask(.Tune { station_hz: station })?
+    std.sys.Stdio.write_out("Now playing ${describe(s)}.\n")?
+}
+
+priv fn current() -> morcego.wire.State needs { Local } fails { Invalid, morcego.client.Error, std.sys.IoError } {
+    let .Some(line) = morcego.client.connect(place()?, "morcego status", false)? else { return morcego.wire.State {} }
+    defer morcego.client.Line.close(move line)
+    line.ask(.Status)?
+}
+
+pub fn status(json: bool) needs { Local } fails { Invalid, morcego.client.Error, std.sys.IoError } {
+    let s = current()?
+    if json {
+        std.sys.Stdio.write_out(morcego.wire.encode(s))?
+    } else if s.playing {
+        std.sys.Stdio.write_out("Playing ${describe(s)}, chosen by ${s.tuned_by}. ${s.listeners} listening.\n")?
+    } else {
+        std.sys.Stdio.write_out("Nothing is playing.\n")?
+    }
+}
+
+pub fn stop() needs { Local } fails { Invalid, morcego.client.Error, std.sys.IoError } {
+    let line = match morcego.client.connect(place()?, "morcego stop", false)? {
+        .Some(l) => move l,
+        .None => return,
+    }
+    defer morcego.client.Line.close(move line)
+    let _ = line.ask(.Stop)?
+}
+
+priv fn run(c: Command) needs { morcego.radio.Radio, morcego.speaker.Speaker, Local } fails { Invalid, morcego.client.Error, morcego.radio.Error, std.sys.IoError } {
     match c {
         .Devices => devices()?,
         .Record { freq, rate, samples, gain, device, file } => {
@@ -194,23 +273,28 @@ priv fn run(c: Command) needs { morcego.radio.Radio, morcego.speaker.Speaker, st
                 .Some(db) => tenths(db),
                 .None => morcego.radio.Gain.Auto,
             }
-            record(file, device, morcego.radio.Settings { freq_hz: freq, rate_hz: rate, gain: g }, samples)?
+            try { record(file, device, morcego.radio.Settings { freq_hz: freq, rate_hz: rate, gain: g }, samples)? } catch {
+                morcego.radio.Error.Busy { index } => {
+                    let s = current()?
+                    if s.playing { fail Invalid { why: "Morcego is playing ${describe(s)}; run `morcego stop` first" } }
+                    fail morcego.radio.Error.Busy { index }
+                },
+                _ => ?,
+            }
         },
         .Peaks { freq, rate, count, fft, spacing, above, file } => {
             peaks(file, Search { freq, rate, count, fft, spacing, above })?
         },
         .Demod { freq, tune, rate, deemphasis, file, wav } => demod(file, wav, Station { freq, tune, rate, deemphasis })?,
-        .Play { station, gain, seconds, deemphasis, device } => {
-            let frames: Option<u64> = match seconds {
-                .Some(n) => .Some(n.to_u64() * morcego.fm.AUDIO_RATE.to_u64()),
-                .None => .None,
-            }
-            play(morcego.play.Options { device, station_hz: station, gain: tenths(gain), deemphasis_us: deemphasis.to_f64(), frames })?
-        },
+        .Play { station, gain, seconds, deemphasis, device } => play(Listen { station, gain, seconds, deemphasis, device })?,
+        .Tune { station } => tune(station)?,
+        .Status { json } => status(json)?,
+        .Stop => stop()?,
+        .Helper => morcego.helper.run(place()?)?,
     }
 }
 
-pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Signals, std.sys.Stdio } {
+pub fn main() -> u8 needs { Local } {
     let c = try { cli.parse<Command>(std.os.args())? } catch { u => return cli.report(u) }
     try {
         provide { morcego.radio.RtlSys, morcego.radio.Radio.RtlSdr, morcego.speaker.SpeakerSys, morcego.speaker.Speaker.Native } { run(c)? }
@@ -218,7 +302,10 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Signals, std.sys.St
     } catch {
         Invalid { why } => complain(why),
         std.sys.IoError { path, kind } => complain("$path: ${kind.message()}"),
-        morcego.speaker.Error { code } => complain(morcego.speaker.Error { code }.message()),
+        morcego.client.Error.Refused { why } => complain(why),
+        morcego.client.Error.Gone => complain(morcego.client.Error.Gone.message()),
+        morcego.client.Error.NoStart { log } => complain(morcego.client.Error.NoStart { log }.message()),
+        morcego.client.Error.OtherVersion => complain(morcego.client.Error.OtherVersion.message()),
         e => complain(e.message()),
     }
 }

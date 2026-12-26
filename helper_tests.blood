@@ -1,0 +1,60 @@
+/// A real helper and real clients over a real socket, with a fake radio.
+namespace morcego.helper
+
+priv fn listen(station_hz: u32) -> morcego.wire.Request { .Play { station_hz, gain_tenths: .None, deemphasis_us: .None, device: .None } }
+
+/// Connects once the helper is up.
+priv fn arrive(place: Place) -> Option<morcego.client.Line> needs { std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Unix } fails { morcego.client.Error, std.sys.IoError } {
+    for _ in 0..200u64 {
+        if morcego.client.connect(place, "a", false)? is .Some(line) { return .Some(move line) }
+        std.sys.Clock.sleep(std.time.millis(10))
+    }
+    .None
+}
+
+/// One client listens, another retunes it. Returns whether the listener heard about it.
+priv fn visit(place: Place) -> bool needs { std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Unix } fails { morcego.client.Error, std.sys.IoError } {
+    let .Some(a) = arrive(place)? else { return false }
+    defer morcego.client.Line.close(move a)
+    let first = a.ask(listen(98_000_000))?
+    let .Some(b) = morcego.client.connect(place, "b", false)? else { return false }
+    defer morcego.client.Line.close(move b)
+    let second = b.ask(.Tune { station_hz: 99_000_000 })?
+    let news = a.next(1_000_000_000)?
+    first.station_hz == 98_000_000 && second.listeners == 1 && news is .Some(.State { state }) && state.station_hz == 99_000_000 && state.tuned_by == "b"
+}
+
+test "a second client retunes what the first one hears, and the helper tidies up" {
+    let opens = std.cell.Cell.new<u64>(0)
+    let closes = std.cell.Cell.new<u64>(0)
+    let sent = std.cell.Cell.new<u64>(0)
+    let running = std.cell.Cell.new<bool>(false)
+    let heard = std.cell.Cell.new<u64>(0)
+    let sopens = std.cell.Cell.new<u64>(0)
+    let scloses = std.cell.Cell.new<u64>(0)
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        // The usual temporary folder makes the socket's path too long for macOS.
+        let dir = "/tmp/morcego-test-${std.sys.Process.pid()}"
+        std.sys.Fs.make_dir_all(dir)?
+        defer std.sys.Fs.remove_tree(dir)?
+        // A socket left by a crash.
+        std.sys.Net.close(std.sys.Unix.listen(Place { dir: dir.clone() }.socket(), 1)?)?
+        let went_well = false
+        let ended: Option<()> = .None
+        scope {
+            let guest = fork {
+                provide { std.sys.Unix.Live } {
+                    let saw: Option<bool> = try visit(Place { dir: dir.clone() })
+                    saw == .Some(true)
+                }
+            }
+            provide { morcego.radio.Radio.Fake(morcego.radio.Fault.None, opens, closes, sent, running), morcego.speaker.Speaker.Fake(false, heard, sopens, scloses) } {
+                ended = try run(Place { dir: dir.clone() }, 500_000_000)
+            }
+            went_well = std.tasks.Task.join_ok(move guest)
+        }
+        assert went_well && ended.is_some()
+        assert opens.get() == 1 && closes.get() == 1 && scloses.get() == 1
+        assert !std.sys.Fs.exists(Place { dir: dir.clone() }.socket())?
+    }
+}

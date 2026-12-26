@@ -1,0 +1,57 @@
+/// The messages between the helper and its clients: one JSON object per line. A client greets first,
+/// then every request gets one answer. Listeners also get each new state as it happens.
+namespace morcego.wire
+
+/// Raise this when a message changes meaning. `Hello`, `Quit` and `Welcome` must never change,
+/// because versions use them to replace each other.
+pub const PROTOCOL: u32 = 1
+
+/// Longer lines are a mistake or an attack.
+pub const MAX_LINE: u64 = 65_536
+
+@derive(Eq, Show, std.Json)
+@std.Json(tag: "do", rename_all: "snake_case")
+pub enum Request {
+    Hello { protocol: u32, name: str }
+    /// Listen to a station. The sound lasts while at least one listener stays connected. Settings
+    /// left out keep their current value.
+    Play { station_hz: u32, gain_tenths: Option<i32>, deemphasis_us: Option<u32>, device: Option<u32> }
+    /// Change the station for everyone, without becoming a listener.
+    Tune { station_hz: u32 }
+    Status
+    /// Stop the sound for everyone.
+    Stop
+    /// Stop the sound and end the helper.
+    Quit
+}
+
+@derive(Eq, Show, std.Json)
+pub struct State {
+    pub playing: bool = false
+    pub station_hz: u32 = 0
+    /// Where the dongle is tuned. The band it hears is `play.RATE` wide around this.
+    pub centre_hz: u32 = 0
+    /// `None` is automatic.
+    pub gain_tenths: Option<i32> = .None
+    pub listeners: u64 = 0
+    /// Who chose the station.
+    pub tuned_by: str = ""
+    /// Sound played since the radio started, in frames at `fm.AUDIO_RATE`.
+    pub frames: u64 = 0
+    pub gaps: u64 = 0
+    pub lost_samples: u64 = 0
+    /// The clipped share of the first second.
+    pub clipped: f64 = 0.0
+    /// Why the sound stopped, if something went wrong.
+    pub trouble: Option<str> = .None
+}
+
+@derive(Eq, Show, std.Json)
+@std.Json(tag: "is", rename_all: "snake_case")
+pub enum Reply {
+    Welcome { protocol: u32, playing: bool }
+    State { state: State }
+    Refused { why: str }
+}
+
+pub fn encode<T: std.Json>(x: T) -> str { "${std.json.encode(x)}\n" }

@@ -1,0 +1,134 @@
+namespace morcego.desk
+
+priv fn tell(mut d: Desk, id: u64, r: morcego.wire.Request) { d.receive(id, std.bytes.of_str(morcego.wire.encode(r))) }
+
+priv fn visitor(mut d: Desk, name: str) -> u64 {
+    let id = d.join()
+    tell(mut d, id, .Hello { protocol: morcego.wire.PROTOCOL, name: name.clone() })
+    let _ = heard(mut d, id)
+    id
+}
+
+/// Everything said to a client since last time.
+priv fn heard(mut d: Desk, id: u64) -> str {
+    let said = ""
+    for c in mut d.clients {
+        if c.id == id {
+            said = c.output.to_str() ?? "not text"
+            c.output.clear()
+        }
+    }
+    said
+}
+
+priv fn listen(station_hz: u32) -> morcego.wire.Request { .Play { station_hz, gain_tenths: .None, deemphasis_us: .None, device: .None } }
+
+/// Does what the radio would.
+priv fn obey(mut d: Desk) {
+    if d.want is .Some(w) { d.applied(w.station_hz, w.station_hz - 300_000, w.gain) } else { d.stopped(.None) }
+}
+
+test "messages survive arriving in pieces" {
+    let d = Desk.new()
+    let id = visitor(mut d, "a")
+    for b in std.bytes.of_str(morcego.wire.encode(listen(98_000_000))) { d.receive(id, [b]) }
+    assert d.want is .Some(w) && w.station_hz == 98_000_000
+    assert heard(mut d, id).is_empty()
+    obey(mut d)
+    assert heard(mut d, id).contains(r#""station_hz":98000000"#)
+}
+
+test "the sound lasts exactly as long as someone listens" {
+    let d = Desk.new()
+    let window = visitor(mut d, "window")
+    let agent = visitor(mut d, "agent")
+    let terminal = visitor(mut d, "terminal")
+    tell(mut d, window, listen(98_000_000))
+    obey(mut d)
+    tell(mut d, terminal, listen(98_000_000))
+    obey(mut d)
+    tell(mut d, agent, .Tune { station_hz: 99_000_000 })
+    obey(mut d)
+    d.leave(window)
+    assert d.want.is_some()
+    // The agent is still connected, but it only gives orders.
+    d.leave(terminal)
+    assert d.want.is_none()
+}
+
+test "listeners learn who changed the station" {
+    let d = Desk.new()
+    let window = visitor(mut d, "window")
+    let agent = visitor(mut d, "agent")
+    tell(mut d, window, listen(98_000_000))
+    obey(mut d)
+    let _ = heard(mut d, window)
+    tell(mut d, agent, .Tune { station_hz: 99_000_000 })
+    obey(mut d)
+    let news = heard(mut d, window)
+    assert news.contains(r#""station_hz":99000000"#) && news.contains(r#""tuned_by":"agent""#)
+}
+
+test "a new listener keeps the settings it doesn't mention" {
+    let d = Desk.new()
+    let a = visitor(mut d, "a")
+    let b = visitor(mut d, "b")
+    tell(mut d, a, .Play { station_hz: 98_000_000, gain_tenths: .Some(77), deemphasis_us: .Some(50), device: .Some(1) })
+    obey(mut d)
+    tell(mut d, b, listen(99_000_000))
+    assert d.want == .Some(Want { device: 1, station_hz: 99_000_000, gain: .Tenths(77), deemphasis_us: 50 })
+}
+
+test "impossible requests are refused and change nothing" {
+    let d = Desk.new()
+    let a = visitor(mut d, "a")
+    tell(mut d, a, .Tune { station_hz: 98_000_000 })
+    assert heard(mut d, a).contains("nothing is playing")
+    tell(mut d, a, listen(5))
+    assert heard(mut d, a).contains("FM stations are from")
+    assert d.want.is_none()
+    tell(mut d, a, listen(98_000_000))
+    obey(mut d)
+    let _ = heard(mut d, a)
+    tell(mut d, a, .Play { station_hz: 98_000_000, gain_tenths: .None, deemphasis_us: .None, device: .Some(1) })
+    assert heard(mut d, a).contains("device 0 is playing")
+    assert d.want is .Some(w) && w.device == 0
+}
+
+test "a dongle that won't open answers whoever asked" {
+    let d = Desk.new()
+    let a = visitor(mut d, "a")
+    tell(mut d, a, listen(98_000_000))
+    d.stopped(.Some("no dongle"))
+    assert heard(mut d, a).contains(r#""is":"refused","why":"no dongle""#)
+    assert d.want.is_none() && d.state().listeners == 0
+}
+
+test "strangers and nonsense are shown out" {
+    let d = Desk.new()
+    let rude = d.join()
+    tell(mut d, rude, listen(98_000_000))
+    assert d.clients[0].dismissed && d.want.is_none()
+    let mad = d.join()
+    d.receive(mad, std.bytes.of_str("GET / HTTP/1.1\n"))
+    assert d.clients[1].dismissed
+    let endless = visitor(mut d, "endless")
+    d.receive(endless, Vec.filled<u8>(morcego.wire.MAX_LINE + 10, 'x'))
+    assert d.clients[2].dismissed
+}
+
+test "another version may only ask to quit" {
+    let d = Desk.new()
+    let old = d.join()
+    tell(mut d, old, .Hello { protocol: 999, name: "old" })
+    assert heard(mut d, old).contains(r#""is":"welcome""#)
+    tell(mut d, old, .Quit)
+    assert d.quit
+}
+
+test "a client that stops reading is dropped, not remembered forever" {
+    let d = Desk.new()
+    let a = visitor(mut d, "a")
+    for _ in 0..20_000u64 { tell(mut d, a, .Status) }
+    assert d.clients[0].dismissed && d.clients[0].output.len() < 2 * 1024 * 1024
+}
