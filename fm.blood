@@ -12,8 +12,9 @@ priv const FULL_LEVEL: f64 = 0.7
 
 /// The rate after the channel filter is at least this when the input rate allows.
 priv const MIN_CHANNEL_RATE: u64 = 240_000
-priv const CHANNEL_CUTOFF_HZ: f64 = 110_000.0
-priv const CHANNEL_EDGE_HZ: f64 = 50_000.0
+/// The channel filter's cutoff and slope, for each Hz of the channel's width.
+priv const CHANNEL_CUTOFF: f64 = 0.55
+priv const CHANNEL_EDGE: f64 = 0.25
 
 /// Keeps speech and music up to 15 kHz and removes the 19 kHz stereo pilot.
 priv const AUDIO_CUTOFF_HZ: f64 = 16_900.0
@@ -183,8 +184,9 @@ pub fn decimation(rate: u32, least: u64) -> u64 {
 }
 
 /// Receives the station `offset_hz` from the centre of samples taken at `rate`. `deemphasis_us` is
-/// 75 in the Americas and South Korea, 50 elsewhere.
-pub fn Receiver.new(rate: u32, offset_hz: f64, deemphasis_us: f64) -> Receiver fails { Error } {
+/// 75 in the Americas and South Korea, 50 elsewhere. A narrower channel than the usual `width_hz` keeps
+/// out a strong neighbour, but distorts loud sounds and hides what is beside them.
+pub fn Receiver.new(rate: u32, offset_hz: f64, deemphasis_us: f64, width_hz: f64 = 200_000.0) -> Receiver fails { Error } {
     let r = rate.to_f64()
     if r < 2.2 * HALF_CHANNEL_HZ { fail .BadRate }
     if offset_hz.abs() + HALF_CHANNEL_HZ > r / 2.0 { fail .OutOfBand }
@@ -194,8 +196,8 @@ pub fn Receiver.new(rate: u32, offset_hz: f64, deemphasis_us: f64) -> Receiver f
     Receiver {
         step: -offset_hz / r
         turns: 0.0
-        re: Fir.lowpass(r, CHANNEL_CUTOFF_HZ, CHANNEL_EDGE_HZ, every)
-        im: Fir.lowpass(r, CHANNEL_CUTOFF_HZ, CHANNEL_EDGE_HZ, every)
+        re: Fir.lowpass(r, width_hz * CHANNEL_CUTOFF, width_hz * CHANNEL_EDGE, every)
+        im: Fir.lowpass(r, width_hz * CHANNEL_CUTOFF, width_hz * CHANNEL_EDGE, every)
         last_re: 0.0
         last_im: 0.0
         gain: (FULL_LEVEL * cr / (std.f64.TAU * DEVIATION_HZ)).to_f32()

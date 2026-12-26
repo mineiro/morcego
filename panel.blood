@@ -216,7 +216,7 @@ pub fn Panel.caption(p: Panel) -> (str, str) {
     if a.state.taping.is_some() { return (if name.is_empty() { morcego.app.mhz(a.station_hz) } else { move name }, a.aside()) }
     if s.muted { return (if name.is_empty() { "muted" } else { move name }, "muted for everyone") }
     if p.guest_left > 0.0 { return (if air { band.name() } else if a.strength < morcego.find.FAINT_DB { "static" } else if name.is_empty() { "somebody" } else { move name }, "tuned by ${s.tuned_by}") }
-    if air { return (band.name(), if s.quiet { "nobody is speaking" } else { "someone is speaking" }) }
+    if air { return (band.name(), if s.quiet { "nobody is speaking" } else if s.squelch_db == 0 { "the squelch is open" } else { "someone is speaking" }) }
     if a.strength < morcego.find.FAINT_DB { return ("static", "nothing here but the dark") }
     (if name.is_empty() { "somebody" } else { move name }, if s.card.message.is_empty() { morcego.find.word(a.strength) } else { s.card.message.clone() })
 }

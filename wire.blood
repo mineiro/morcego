@@ -4,7 +4,7 @@ namespace morcego.wire
 
 /// Raise this when a message changes meaning. `Hello`, `Quit` and `Welcome` must never change,
 /// because versions use them to replace each other.
-pub const PROTOCOL: u32 = 7
+pub const PROTOCOL: u32 = 8
 
 /// Longer lines are a mistake or an attack.
 pub const MAX_LINE: u64 = 65_536
@@ -37,6 +37,8 @@ pub enum Request {
     /// stations that means the aircraft. Choosing a
     /// station ends it, and so does `on: false`.
     Hunt { on: bool }
+    /// Turn a knob for the band of the station, and keep it there from now on. `None` is the usual place.
+    Turn { knob: morcego.knobs.Knob, to: Option<i32> }
     /// Start a recording, with the last 8 seconds in it, or finish it. The answer to `on: false` comes
     /// once the file is written, and says where it is.
     Record { on: bool }
@@ -81,6 +83,11 @@ pub struct State {
     pub centre_hz: u32 = 0
     /// `None` is automatic.
     pub gain_tenths: Option<i32> = .None
+    /// Where the other knobs stand, which ones someone picked, and the gains this dongle has.
+    pub squelch_db: i32 = 0
+    pub width_hz: u32 = 0
+    pub picked: morcego.knobs.Picks = morcego.knobs.Picks {}
+    pub gains: Vec<i32> = []
     pub muted: bool = false
     /// Looking for stations, so nothing is heard for now.
     pub scanning: bool = false
@@ -120,6 +127,9 @@ pub enum Reply {
     Finds { reached_hz: u32, stations: Vec<morcego.find.Found>, done: bool }
 }
 
+/// Where a knob stands now.
+pub fn State.at(s: State, k: morcego.knobs.Knob) -> i32 { match k { .Gain => s.gain_tenths ?? morcego.knobs.AUTO, .Squelch => s.squelch_db, .Width => s.width_hz.to_i32() } }
+
 /// One line of the waterfall. It says where the radio was at that moment, so that a view drawn
 /// from rows stays true when a retune is under way.
 @derive(Eq, Show, std.Json)
@@ -130,16 +140,18 @@ pub struct Row {
     pub muted: bool
     /// Samples received by the end of this line, for `Request.Replay`.
     pub at: u64
+    /// How wide the station's channel was.
+    pub width_hz: u32
     /// Base64 of one byte per bin, lowest frequency first: half-decibels below full scale.
     pub levels: str
 }
 
 priv const HALF_DB: f32 = 2.0
 
-pub fn Row.new(centre_hz: u32, station_hz: u32, muted: bool, at: u64, db: [f32]) -> Row {
+pub fn Row.new(centre_hz: u32, station_hz: u32, muted: bool, at: u64, db: [f32], width_hz: u32 = 0) -> Row {
     let bytes: Vec<u8> = Vec.with_capacity(db.len())
     for x in db { bytes.push(std.f32.clamp(-x * HALF_DB, 0.0, 255.0).to_u8()) }
-    Row { centre_hz, station_hz, muted, at, levels: std.enc.base64_str(bytes, .Standard) }
+    Row { centre_hz, station_hz, muted, at, width_hz, levels: std.enc.base64_str(bytes, .Standard) }
 }
 
 /// Levels in decibels below full scale, so 0 is the loudest.

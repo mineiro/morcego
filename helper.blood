@@ -34,6 +34,8 @@ pub fn Place.socket(p: Place) -> str { std.path.join(p.dir, "radio.sock") }
 pub fn Place.recordings(p: Place) -> str { if p.music.is_empty() { std.path.join(p.dir, "recordings") } else { p.music.clone() } }
 /// How far off the dongle's crystal is, in millionths.
 priv fn Place.crystal(p: Place) -> str { std.path.join(p.dir, "dongle-ppm") }
+/// Where someone left the knobs.
+priv fn Place.knobs(p: Place) -> str { std.path.join(p.dir, "knobs.json") }
 pub fn Place.log(p: Place) -> str { std.path.join(p.dir, "helper.log") }
 
 priv linear struct Link { id: u64, fd: std.os.Fd, sent: u64 = 0 }
@@ -53,19 +55,22 @@ priv linear struct Hub {
     /// Where the dongle's mistake is remembered, and what is written there.
     memory: str
     ppm: i32
+    /// The same for the knobs.
+    drawer: str
+    kept: Vec<morcego.knobs.Kept>
 }
 
 priv fn token(raw: u64) -> std.sys.Token { std.sys.Token { raw } }
 
-priv fn Hub.open(path: str, recordings: str, memory: str, ppm: i32) -> Hub needs { std.sys.Unix, std.sys.Net, std.sys.Poll, std.sys.Signals } fails { std.sys.IoError } {
+priv fn Hub.open(place: Place, desk: morcego.desk.Desk) -> Hub needs { std.sys.Unix, std.sys.Net, std.sys.Poll, std.sys.Signals } fails { std.sys.IoError } {
     // Only this user can connect: the system checks the mode.
-    let listener = std.sys.Unix.listen_with_mode(path, 16, 0o600)?
+    let listener = std.sys.Unix.listen_with_mode(place.socket(), 16, 0o600)?
     errdefer std.sys.Net.close_quiet(move listener)
     std.sys.Net.set_nonblocking(listener, true)?
     let poller = std.sys.Poll.open()?
     std.sys.Poll.register_fd(mut poller, listener.borrow(), token(LISTENER), std.sys.Interest.of(.Readable))?
     let signals = std.sys.Signals.open([.Int, .Term])?
-    Hub { listener, signals, poller, links: Vec.new_linear<Link>(), events: [], reel: morcego.tape.Reel {}, recordings: recordings.clone(), memory: memory.clone(), ppm }
+    Hub { listener, signals, poller, links: Vec.new_linear<Link>(), events: [], reel: morcego.tape.Reel {}, recordings: place.recordings(), memory: place.crystal(), ppm: desk.ppm, drawer: place.knobs(), kept: desk.kept.clone() }
 }
 
 priv fn Hub.close(move h: Hub) needs { std.sys.Net, std.sys.Poll, std.sys.Signals } fails { std.sys.IoError } {
@@ -159,6 +164,11 @@ priv fn Hub.wind(mut h: Hub, mut desk: morcego.desk.Desk) needs { std.sys.Clock,
         // If this fails, it is measured again next time.
         let _kept: Option<()> = try std.sys.write_text(memory, "${desk.ppm}\n")
     }
+    if desk.kept != h.kept {
+        h.kept = desk.kept.clone()
+        let drawer = h.drawer.clone()
+        let _kept: Option<()> = try std.sys.write_text(drawer, "${std.json.encode(desk.kept)}\n")
+    }
 }
 
 /// Moves messages both ways, first waiting up to `wait_ns` for something to happen.
@@ -211,12 +221,14 @@ needs { morcego.radio.Radio, morcego.speaker.Speaker, std.sys.Clock, std.sys.Fs,
     let known: Option<str> = try std.sys.Fs.read_text(place.crystal())
     let parsed: Option<i64> = try std.num.parse_i64((known ?? "").trim())
     let ppm = std.num.clamp(parsed ?? 0, -200, 200).to_i32()
-    let hub = Hub.open(place.socket(), place.recordings(), place.crystal(), ppm)?
+    let desk = morcego.desk.Desk.new()
+    desk.ppm = ppm
+    let left: Option<str> = try std.sys.Fs.read_text(place.knobs())
+    desk.kept = try { std.json.decode<Vec<morcego.knobs.Kept>>(left ?? "[]")? } catch { std.json.Bad { .. } => [] }
+    let hub = Hub.open(place, desk)?
     defer { let _ = try std.sys.Fs.remove(place.socket()) }
     defer Hub.close(move hub)?
 
-    let desk = morcego.desk.Desk.new()
-    desk.ppm = ppm
     let alone_since = std.sys.Clock.now()
     while !desk.quit {
         if desk.want is .Some(want) {

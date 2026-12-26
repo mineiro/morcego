@@ -1,0 +1,102 @@
+/// What a listener can turn: the dongle's gain, the squelch, and how wide a channel to hear. Each band
+/// has its own, since what is right for an FM station deafens you to a walkie-talkie. Pure code.
+namespace morcego.knobs
+
+@derive(Copy, Eq, Show, std.Json)
+@std.Json(rename_all: "snake_case")
+pub enum Knob {
+    /// In tenths of a dB, or `AUTO`.
+    Gain
+    /// In dB above the noise, or 0 to hear everything. FM stations never stop, so they have none.
+    Squelch
+    /// In Hz, from edge to edge.
+    Width
+}
+
+pub const KNOBS: [Knob; 3] = [Knob.Gain, Knob.Squelch, Knob.Width]
+
+/// The gain that the tuner chooses by itself.
+pub const AUTO: i32 = -1
+pub const USUAL_SQUELCH_DB: i32 = 6
+
+/// What someone picked in a band. The rest is as usual.
+@derive(Copy, Eq, Show, std.Json)
+pub struct Picks { pub gain: Option<i32> = .None, pub squelch: Option<i32> = .None, pub width: Option<i32> = .None }
+
+@derive(Eq, Show, std.Json)
+pub struct Kept { pub band: str, pub picks: Picks }
+
+priv const MOST_GAIN: i32 = 600
+priv const MOST_SQUELCH_DB: i32 = 30
+priv const STATION_WIDTHS: [i32; 5] = [100_000, 120_000, 150_000, 180_000, 200_000]
+priv const VOICE_WIDTHS: [i32; 7] = [6_000, 8_000, 10_000, 12_500, 16_000, 20_000, 25_000]
+
+pub fn of(band: morcego.dial.Band) -> Vec<Knob> { if band.speaks() { [.Gain, .Squelch, .Width] } else { [.Gain, .Width] } }
+
+pub fn Knob.name(k: Knob) -> str { match k { .Gain => "gain", .Squelch => "squelch", .Width => "width" } }
+
+pub fn named(name: str) -> Option<Knob> {
+    for k in KNOBS { if k.name() == name.lower() { return .Some(k) } }
+    .None
+}
+
+pub fn Picks.get(p: Picks, k: Knob) -> Option<i32> { match k { .Gain => p.gain, .Squelch => p.squelch, .Width => p.width } }
+
+pub fn Picks.set(mut p: Picks, k: Knob, to: Option<i32>) { match k { .Gain => p.gain = to, .Squelch => p.squelch = to, .Width => p.width = to } }
+
+/// Where a knob stands until someone turns it. FM stations are strong, and voices are far.
+pub fn Knob.usual(k: Knob, band: morcego.dial.Band) -> i32 {
+    match k {
+        .Gain => if band.speaks() { 400 } else { 300 },
+        .Squelch => USUAL_SQUELCH_DB,
+        .Width => match band { .Fm => 200_000, .Walkie => 13_000, _ => 16_000 },
+    }
+}
+
+/// Why a knob can't stand at `to`, or nothing if it can.
+pub fn Knob.refusal(k: Knob, band: morcego.dial.Band, to: i32) -> str {
+    match k {
+        .Gain => if to == AUTO || (to >= 0 && to <= MOST_GAIN) { "" } else { "the gain goes from 0 to 60 dB, or auto" },
+        .Squelch => if !band.speaks() { "FM stations have no squelch, since they never stop" } else if to >= 0 && to <= MOST_SQUELCH_DB { "" } else { "the squelch goes from 0, which is open, to 30 dB" },
+        .Width => if band.speaks() { if to >= 6_000 && to <= 25_000 { "" } else { "voices can be from 6 to 25 kHz wide" } } else if to >= 100_000 && to <= 200_000 { "" } else { "FM stations can be from 100 to 200 kHz wide" },
+    }
+}
+
+/// The next place for a knob that stands at `now`. `gains` are the tuner's, and automatic comes after them.
+pub fn Knob.next(k: Knob, band: morcego.dial.Band, now: i32, up: bool, gains: [i32]) -> i32 {
+    if k is .Squelch { return std.num.clamp(now + (if up { 1 } else { -1 }), 0, MOST_SQUELCH_DB) }
+    let stops: Vec<i32> = if k is .Width { if band.speaks() { VOICE_WIDTHS.to_vec() } else { STATION_WIDTHS.to_vec() } } else { gains.to_vec() }
+    if stops.is_empty() { return now }
+    stops.sort()
+    let auto = (k is .Gain) && now == AUTO
+    if auto { return if up { AUTO } else { stops[stops.len() - 1] } }
+    let below = stops[0]
+    for s in stops {
+        if up && s > now { return s }
+        if s < now { below = s }
+    }
+    if !up { below } else if k is .Gain { AUTO } else { now }
+}
+
+/// How to write a place on a knob: `40.2 dB`, `auto`, `open`, `12.5 kHz`.
+pub fn Knob.text(k: Knob, at: i32) -> str {
+    match k {
+        .Gain => if at == AUTO { "auto" } else { "${std.text.fmt_f64_fixed(at.to_f64() / 10.0, 1)} dB" },
+        .Squelch => if at == 0 { "open" } else { "$at dB" },
+        .Width => "${std.text.fmt_f64_fixed(at.to_f64() / 1000.0, if at % 1000 == 0 { 0 } else { 1 })} kHz",
+    }
+}
+
+@derive(Copy, Eq, Show)
+pub struct Unclear {}
+
+/// Reads what a person or an agent wrote: `30`, `12.5`, `auto`, `open`, or `usual`, which is `None`.
+pub fn Knob.read(k: Knob, text: str) -> Option<i32> fails { Unclear } {
+    let word = text.trim().lower()
+    if word == "usual" { return .None }
+    if (k is .Gain) && word == "auto" { return .Some(AUTO) }
+    if (k is .Squelch) && word == "open" { return .Some(0) }
+    let x = std.num.parse_f64(word) catch { std.Malformed { .. } => fail Unclear {} }
+    if !(x >= 0.0 && x < 1000.0) { fail Unclear {} }
+    .Some((x * (match k { .Gain => 10.0, .Squelch => 1.0, .Width => 1000.0 })).round().to_i32())
+}

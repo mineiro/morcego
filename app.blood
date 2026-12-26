@@ -55,6 +55,14 @@ pub enum Msg {
     Mute
     /// Start a recording, or save it.
     Tape
+    /// Show the knobs, or put them away.
+    Knobs
+    /// Choose the next knob, or the one before.
+    Reach { down: bool }
+    /// Choose this knob and turn it, by one place.
+    Turn { knob: morcego.knobs.Knob, up: bool }
+    /// Turn the chosen knob.
+    Nudge { up: bool }
     /// Go to the next theme.
     Dress
     Quit
@@ -111,6 +119,10 @@ pub struct App {
     priv strength_age: f64 = 0.0
     /// Seconds recorded so far.
     pub taped: f64 = 0.0
+    /// The knob chosen, while they are out.
+    pub knob: Option<morcego.knobs.Knob> = .None
+    /// Where a knob was just turned to, until the radio confirms it.
+    priv turned: Option<(morcego.knobs.Knob, i32)> = .None
     pub calm: bool = false
     /// Something visible has changed.
     pub dirty: bool = true
@@ -171,6 +183,7 @@ pub fn App.lose(mut a: App, why: str) {
     a.trouble = why.clone()
     a.wanted_hz = .None
     a.echo = .None
+    a.turned = .None
     a.state.echo = .None
     a.dirty = true
 }
@@ -182,13 +195,14 @@ pub fn App.hear(mut a: App, r: morcego.wire.Reply) {
         .Welcome { .. } => {},
         .Row { row } => {
             let db = row.db() catch { std.Malformed { .. } => return }
-            a.heard.push(row.centre_hz, row.station_hz, row.muted, db, row.at)
+            a.heard.push(row.centre_hz, row.station_hz, row.muted, db, row.at, row.width_hz)
             // Only the hunt knows that this just started. Anything else could be a hum that is always there.
             if a.state.hunting && !a.state.scanning && !row.muted && a.book.voice(row.station_hz, a.heard.strength) { a.unsaved = true }
         },
         .Refused { why } => if a.state.playing {
             a.trouble = why.clone()
             a.wanted_hz = .None
+            a.turned = .None
         } else { a.lose(why) },
         .Finds { reached_hz, stations, done } => {
             // Until the scan is over, stations not reached yet stay where the last one put them.
@@ -203,6 +217,7 @@ pub fn App.hear(mut a: App, r: morcego.wire.Reply) {
             let was = a.state.playing
             let called = a.state.scanning
             let taping = a.state.taping.is_some()
+            if a.turned is .Some((k, at)) && (state.at(k) == at || morcego.dial.of(state.station_hz) != morcego.dial.of(a.station_hz)) { a.turned = .None }
             a.state = state.clone()
             if state.taping is .Some(t) {
                 a.taped = t.seconds
@@ -462,7 +477,7 @@ pub fn App.act(mut a: App, m: Msg) -> bool {
             let one: [u8; 1] = [c]
             a.typed.push(std.text.from_utf8_lossy(one))
         },
-        .Rub => if !a.typed.is_empty() {
+        .Rub => if a.typed.is_empty() { if a.chosen() is .Some(k) && a.picked(k) { a.turned = .None; a.outbox.push(.Turn { knob: k, to: .None }) } } else {
             let kept: str = a.typed[0..a.typed.len() - 1].clone()
             a.typed = move kept
         },
@@ -472,12 +487,25 @@ pub fn App.act(mut a: App, m: Msg) -> bool {
             } else if typed_hz(a.typed) is .Some(hz) { a.ask(hz) } else { a.trouble = "nothing there. try 88.9, 121.5, 146.52, 156.8 or 462.5625." }
             a.typed = ""
         },
-        .Forget => if a.typed.is_empty() && a.state.hunting { a.outbox.push(.Hunt { on: false }) } else if a.typed.is_empty() && a.state.scanning { a.ask(a.station_hz.to_f64()) } else { a.typed = "" },
+        .Forget => if a.typed.is_empty() && a.knob.is_some() { a.knob = .None } else if a.typed.is_empty() && a.state.hunting { a.outbox.push(.Hunt { on: false }) } else if a.typed.is_empty() && a.state.scanning { a.ask(a.station_hz.to_f64()) } else { a.typed = "" },
         .Mute => if a.radio is .Off { a.wake() } else if a.state.playing {
             a.shy = false
             a.outbox.push(.Mute { on: !a.state.muted })
         },
         .Tape => if a.state.playing { a.outbox.push(.Record { on: a.state.taping.is_none() }) },
+        .Knobs => a.knob = if a.knob.is_some() { .None } else { .Some(.Gain) },
+        .Reach { down } => {
+            let all = a.knobs()
+            for i in 0..all.len() { if a.chosen() == .Some(all[i]) {
+                a.knob = .Some(all[(i + (if down { 1 } else { all.len() - 1 })) % all.len()])
+                break
+            } }
+        },
+        .Turn { knob, up } => {
+            a.knob = .Some(knob)
+            a.turn(knob, up)
+        },
+        .Nudge { up } => if a.chosen() is .Some(k) { a.turn(k, up) },
         .Dress => {
             // The first press always shows a difference.
             a.theme = match a.theme {
@@ -496,6 +524,48 @@ pub fn App.act(mut a: App, m: Msg) -> bool {
     }
     true
 }
+
+/// The knobs there are for this band.
+pub fn App.knobs(a: App) -> Vec<morcego.knobs.Knob> { morcego.knobs.of(morcego.dial.of(a.station_hz)) }
+
+/// The knob that the keys turn, if they are out.
+pub fn App.chosen(a: App) -> Option<morcego.knobs.Knob> {
+    let .Some(k) = a.knob else { return .None }
+    // FM stations have no squelch.
+    .Some(if a.knobs().any({ x => x == k }) { k } else { .Gain })
+}
+
+/// Where a knob stands, or is about to.
+pub fn App.stands(a: App, k: morcego.knobs.Knob) -> i32 { if a.turned is .Some((t, at)) && t == k { at } else { a.state.at(k) } }
+
+/// Whether a knob isn't where it usually is because someone turned it.
+pub fn App.picked(a: App, k: morcego.knobs.Knob) -> bool { a.state.picked.get(k).is_some() }
+
+priv fn App.turn(mut a: App, k: morcego.knobs.Knob, up: bool) {
+    if !a.state.playing { return }
+    a.trouble = ""
+    a.notice = ""
+    let now = a.stands(k)
+    let to = k.next(morcego.dial.of(a.station_hz), now, up, a.state.gains)
+    if to == now { return }
+    a.turned = .Some((k, to))
+    a.outbox.push(.Turn { knob: k, to: .Some(to) })
+}
+
+/// What a knob does, and what that comes to here.
+priv fn App.advice(a: App, k: morcego.knobs.Knob) -> str {
+    let at = a.stands(k)
+    let db = std.text.fmt_f32_fixed(std.f32.max(a.strength, 0.0), 0)
+    let signal = "the signal is $db dB above the noise"
+    match k {
+        .Gain => if at == morcego.knobs.AUTO { "the dongle decides how hard to listen. $signal." } else if a.state.gains.all({ g => g <= at }) { "all ears. strong stations may smear. $signal." } else { "how hard to listen. $signal." },
+        .Squelch => if at == 0 { "the gate is open. that hiss is the sky." } else { "how loud a voice must be. now it is $db dB." },
+        .Width => if at <= 8_000 { "listening through a keyhole." } else { "how much air around the station to let in." },
+    }
+}
+
+/// How far the station reaches to each side.
+pub fn App.half_channel(a: App) -> f64 { if a.state.width_hz == 0 { morcego.dial.of(a.station_hz).half_channel() } else { a.state.width_hz.to_f64() / 2.0 } }
 
 /// The last station in a band.
 pub fn App.last_in(a: App, band: morcego.dial.Band) -> Option<u32> {
@@ -544,9 +614,11 @@ pub fn App.caption(a: App) -> str {
     if a.shy && !a.notice.is_empty() && !a.book.found.is_empty() { return "${a.notice} click one to listen." }
     if !a.notice.is_empty() { return a.notice.clone() }
     if a.shy { return "click a peak to listen." }
+    if a.chosen() is .Some(k) { return a.advice(k) }
     if a.state.muted { return "muted. space to listen." }
     if a.flying { return "on the wing." }
     if morcego.dial.of(a.station_hz).speaks() {
+        if a.state.squelch_db == 0 && !a.state.hunting { return "the squelch is open. ${std.text.fmt_f32_fixed(a.strength, 0)} dB above the noise." }
         if a.state.quiet { return if a.state.hunting { "waiting for an answer." } else { "quiet. waiting for a voice." } }
         let what = if a.state.hunting { "someone is speaking." } else { "a signal." }
         return "$what ${std.text.fmt_f32_fixed(a.strength, 0)} dB above the noise."

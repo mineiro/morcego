@@ -87,6 +87,9 @@ pub fn Band.half_channel(b: Band) -> f64 {
 /// Whether people speak here, one at a time and seldom. FM stations never stop.
 pub fn Band.speaks(b: Band) -> bool { b != .Fm }
 
+/// The band to hunt in from this one. FM stations have no voices to hunt.
+pub fn Band.prey(b: Band) -> Band { if b.speaks() { b } else { .Air } }
+
 /// Where to start: the channel where people call each other, if there is one.
 pub fn Band.home(b: Band) -> u32 {
     match b {

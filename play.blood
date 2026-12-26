@@ -41,7 +41,7 @@ pub fn centre_for(station_hz: u32, centre_hz: u32) -> u32 {
 }
 
 priv fn receiver(want: morcego.desk.Want, centre_hz: u32) -> morcego.tuner.Receiver fails { morcego.fm.Error } {
-    morcego.tuner.Receiver.new(RATE, centre_hz, want.station_hz, want.deemphasis_us.to_f64())?
+    morcego.tuner.Receiver.new(RATE, centre_hz, want.station_hz, want.deemphasis_us.to_f64(), want.width_hz, want.squelch_db)?
 }
 
 /// A receiver for a station as it was heard at byte `from` of the past. It takes in what came just
@@ -66,11 +66,8 @@ priv const LAST_WORD: u64 = 5 * RATE.to_u64()
 priv const EMPTY: u64 = RATE.to_u64() * 6 / 5
 priv const ENDLESS: u64 = 60 * 2 * RATE.to_u64()
 
-/// The band to hunt in from a station.
-priv fn prey(station_hz: u32) -> morcego.dial.Band {
-    let band = morcego.dial.of(station_hz)
-    if band.speaks() { band } else { .Air }
-}
+/// A hunt with the squelch open would never leave the first channel, so there it is the usual one.
+priv fn squelch(want: morcego.desk.Want, hunting: bool) -> i32 { if hunting && want.squelch_db == 0 { morcego.knobs.USUAL_SQUELCH_DB } else { want.squelch_db } }
 
 /// No crystal is this far off.
 priv const WORST_PPM: f64 = 200.0
@@ -101,6 +98,7 @@ fails { morcego.fm.Error, morcego.spectrum.Error, morcego.radio.Error, morcego.s
     let stream = morcego.radio.Radio.start(dev)?
     defer morcego.radio.Radio.stop(move stream)
     desk.now = morcego.wire.State {}
+    desk.now.gains = morcego.radio.Radio.gains(dev)
     desk.applied(on.station_hz, centre, gain, on.muted)
 
     let bytes: Vec<u8> = Vec.filled(BLOCK_BYTES, 0)
@@ -136,7 +134,7 @@ fails { morcego.fm.Error, morcego.spectrum.Error, morcego.radio.Error, morcego.s
             if desk.scan && !sweeping { sweep = morcego.find.Sweep.new()? }
             sweeping = desk.scan
             let home = centre
-            if desk.hunt && desk.prowling && (!hunting || hunt.band != prey(want.station_hz)) { hunt = morcego.hunt.Hunt.new(prey(want.station_hz))? }
+            if desk.hunt && desk.prowling && (!hunting || hunt.band != morcego.dial.of(want.station_hz).prey()) { hunt = morcego.hunt.Hunt.new(morcego.dial.of(want.station_hz).prey())? }
             // The hunt catches a voice where the dongle is now, so it need not move again.
             centre = centre_for(want.station_hz, if prowling && want.station_hz != on.station_hz { at } else { centre })
             // The receiver kept running through the sweep, so it starts afresh.
@@ -160,11 +158,12 @@ fails { morcego.fm.Error, morcego.spectrum.Error, morcego.radio.Error, morcego.s
                 stale = STALE_BYTES
             }
             if want.gain != on.gain { gain = morcego.radio.Radio.set_gain(dev, want.gain)? }
-            if landed || want.station_hz != on.station_hz || centre != home || want.deemphasis_us != on.deemphasis_us {
+            if landed || want.station_hz != on.station_hz || centre != home || want.deemphasis_us != on.deemphasis_us || want.width_hz != on.width_hz {
                 let next = receiver(want, centre)?
                 next.follow(rx)
                 rx = next
             }
+            rx.set_squelch(squelch(want, hunting))
             on = want
             desk.applied(on.station_hz, centre, gain, on.muted)
         }

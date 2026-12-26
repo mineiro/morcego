@@ -76,7 +76,7 @@ test "a new listener keeps the settings it doesn't mention" {
     tell(mut d, a, .Play { station_hz: 98_000_000, gain_tenths: .Some(77), deemphasis_us: .Some(50), device: .Some(1), muted: .None })
     obey(mut d)
     tell(mut d, b, listen(99_000_000))
-    assert d.want == .Some(Want { device: 1, station_hz: 99_000_000, gain: .Tenths(77), deemphasis_us: 50, muted: false })
+    assert d.want == .Some(Want { device: 1, station_hz: 99_000_000, gain: .Tenths(77), deemphasis_us: 50, muted: false, width_hz: 200_000 })
 }
 
 test "impossible requests are refused and change nothing" {
@@ -292,4 +292,38 @@ test "everyone listening sees a recording, and whoever ends it learns where it i
     assert heard(mut d, other).is_empty() && d.tape.ending
     d.filed(morcego.wire.Saved { path: "/m/a.wav", seconds: 9.0, trouble: "" })
     assert heard(mut d, window).contains("/m/a.wav") && heard(mut d, other).contains("/m/a.wav")
+}
+
+test "each band keeps its own knobs, and impossible places are refused" {
+    let d = Desk.new()
+    let a = visitor(mut d, "a")
+    tell(mut d, a, .Turn { knob: .Gain, to: .Some(100) })
+    assert heard(mut d, a).contains("nothing is playing")
+    tell(mut d, a, listen(98_000_000))
+    obey(mut d)
+    tell(mut d, a, .Turn { knob: .Gain, to: .Some(100) })
+    assert d.want is .Some(w) && w.gain == .Tenths(100)
+    tell(mut d, a, .Turn { knob: .Squelch, to: .Some(9) })
+    assert heard(mut d, a).contains("no squelch")
+    tell(mut d, a, .Tune { station_hz: 146_520_000 })
+    tell(mut d, a, .Turn { knob: .Squelch, to: .Some(9) })
+    tell(mut d, a, .Turn { knob: .Width, to: .Some(12_500) })
+    tell(mut d, a, .Turn { knob: .Width, to: .Some(100_000) })
+    assert d.want is .Some(w) && w.gain == .Tenths(400) && w.squelch_db == 9 && w.width_hz == 12_500
+    tell(mut d, a, .Tune { station_hz: 98_000_000 })
+    assert d.want is .Some(w) && w.gain == .Tenths(100) && w.width_hz == 200_000
+    tell(mut d, a, .Turn { knob: .Gain, to: .None })
+    assert d.want is .Some(w) && w.gain == .Tenths(300)
+    // Only what isn't as usual is kept.
+    assert d.kept.len() == 1 && d.kept[0].band == "ham"
+}
+
+test "a gain asked for while starting goes along to other bands, until someone turns the knob" {
+    let d = Desk.new()
+    let a = visitor(mut d, "a")
+    tell(mut d, a, .Play { station_hz: 98_000_000, gain_tenths: .Some(77), deemphasis_us: .None, device: .None, muted: .None })
+    tell(mut d, a, .Tune { station_hz: 146_520_000 })
+    assert (d.want is .Some(w) && w.gain == .Tenths(77)) && d.kept.is_empty()
+    tell(mut d, a, .Turn { knob: .Gain, to: .None })
+    assert d.want is .Some(w) && w.gain == .Tenths(400)
 }

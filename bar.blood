@@ -68,7 +68,7 @@ priv fn Easel.paint(mut e: Easel, mut p: morcego.panel.Panel, mut sh: ui.Window)
     p.art.fall = sh.replace_image(p.art.fall, e.fall.pix.px, e.fall.pix.w, e.fall.pix.h)
 
     let playing = p.app.playing_hz()
-    morcego.paint.signals(mut e.air, p.app.heard, p.view, morcego.paint.Marks { playing_hz: playing, wanted_hz: .None, pointed_hz: .None }, look, 0)
+    morcego.paint.signals(mut e.air, p.app.heard, p.view, morcego.paint.Marks { playing_hz: playing, half_hz: p.app.half_channel(), wanted_hz: .None, pointed_hz: .None }, look, 0)
     p.art.air = sh.replace_image(p.art.air, e.air.px, e.air.w, e.air.h)
 
     morcego.paint.map(mut e.map, p.app.book, p.view, p.app.station_hz, p.app.bat_hz, p.app.reached_hz, playing.is_some(), look)

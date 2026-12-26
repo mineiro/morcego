@@ -139,3 +139,17 @@ test "the terminal's background picks the theme, unless the user did" {
     let _ = r.send("\u{1b}]11;rgb:ffff/ffff/f0f0\u{1b}\\")
     assert !r.t.app.look.day
 }
+
+test "the knobs take the place of the keys at the bottom" {
+    let r = rig(120, 44)
+    r.t.app.hear(.State { state: morcego.wire.State { playing: true, station_hz: 146_520_000, centre_hz: 146_220_000, gain_tenths: .Some(402), squelch_db: 6, width_hz: 16_000, gains: [0, 402, 496], tuned_by: NAME } })
+    let _ = r.asked()
+    let _ = r.send("g")
+    let foot = r.row(43)
+    assert foot.contains("gain 40.2 dB") && foot.contains("squelch 6 dB") && foot.contains("width 16 kHz") && !foot.contains("usual")
+    let _ = r.send("\u{1b}[B")
+    let _ = r.send("\u{1b}[C")
+    assert r.asked() == [.Turn { knob: .Squelch, to: .Some(7) }] && r.row(43).contains("squelch 7 dB")
+    let _ = r.send("g")
+    assert r.row(43).contains("knobs")
+}

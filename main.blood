@@ -106,6 +106,14 @@ pub enum Command {
         @cli.Command(short: "s", help: "Stop after this many seconds")
         seconds: Option<u32>
     }
+    /// Turn the gain, the squelch or the channel's width for the band that is playing, and keep it there.
+    /// Without a name, show them all.
+    Knob {
+        @cli.Command(positional: true, help: "gain, squelch or width", default: "")
+        name: str
+        @cli.Command(positional: true, help: "dB, kHz, auto, open or usual", default: "")
+        to: str
+    }
     /// Find FM stations. If something is playing, it pauses for about 4 seconds.
     Scan {
         @cli.Command(help: "Print them as JSON")
@@ -328,6 +336,24 @@ pub fn tune(station: u32) needs { Local } fails { Invalid, morcego.client.Error,
     std.sys.Stdio.write_out("Now playing ${describe(s)}.\n")?
 }
 
+/// Turns a knob, if there is a place to turn it to, and prints where they stand.
+pub fn knob(name: str, to: str) needs { Local } fails { Invalid, morcego.client.Error, std.sys.IoError } {
+    let one = morcego.knobs.named(name)
+    if one.is_none() && !name.is_empty() { fail Invalid { why: "there is no knob called $name; try gain, squelch or width" } }
+    let .Some(line) = morcego.client.connect(place()?, "morcego knob", false)? else { fail Invalid { why: "nothing is playing; start with `morcego play`" } }
+    defer morcego.client.Line.close(move line)
+    let s = line.ask(.Status)?
+    if !s.playing { fail Invalid { why: "nothing is playing; start with `morcego play`" } }
+    if one is .Some(k) && !to.is_empty() {
+        let at = k.read(to) catch { morcego.knobs.Unclear {} => fail Invalid { why: "$to is no place for the ${k.name()}; try a number or usual" } }
+        s = line.ask(.Turn { knob: k, to: at })?
+    }
+    for k in morcego.knobs.of(morcego.dial.of(s.station_hz)) {
+        if one is .Some(o) && o != k { continue }
+        std.sys.Stdio.write_out("${k.name()} ${k.text(s.at(k))}${if s.picked.get(k).is_some() { "" } else { ", as usual" }}\n")?
+    }
+}
+
 /// Prints where the recording is.
 pub fn save(seconds: u32) needs { Local } fails { Invalid, morcego.client.Error, std.sys.IoError } {
     let interrupt = std.sys.Signals.open([.Int, .Term])?
@@ -433,6 +459,7 @@ priv fn run(c: Command) needs { morcego.radio.Radio, morcego.speaker.Speaker, mo
         .Tune { station } => tune(station)?,
         .Save { seconds } => save(seconds)?,
         .Hunt { band, seconds } => hunt(band, seconds)?,
+        .Knob { name, to } => knob(name, to)?,
         .Scan { json } => scan(json)?,
         .Status { json } => status(json)?,
         .Stop => stop()?,

@@ -59,6 +59,8 @@ pub service Radio {
     fn tune(dev: Device, freq_hz: u32) -> u32 fails { Error };
     /// Changes the gain, also while streaming. Returns the one chosen.
     fn set_gain(dev: Device, want: Gain) -> Gain fails { Error };
+    /// The gains it has, in tenths of a dB.
+    fn gains(_dev: Device) -> Vec<i32> { [] }
     /// Makes up for a crystal that runs this many millionths too fast. Takes effect at the next `tune`
     /// or `configure`.
     fn correct(_dev: Device, _ppm: i32) {}

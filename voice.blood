@@ -6,19 +6,17 @@ namespace morcego.voice
 pub enum Way {
     /// In the strength of the carrier.
     Am
-    /// In its frequency. `tight` channels have less room.
-    Fm { tight: bool }
+    /// In its frequency.
+    Fm
 }
 
 /// The channel comes out of the first filter at no less than this.
 priv const MIN_CHANNEL_RATE: u64 = 48_000
 priv const FIRST_CUTOFF_HZ: f64 = 26_000.0
 priv const FIRST_EDGE_HZ: f64 = 26_000.0
-/// Wide enough for ground stations that share a channel by sitting up to 7.5 kHz off it.
-priv const VOICE_CHANNEL_HZ: f64 = 8_000.0
-priv const VOICE_EDGE_HZ: f64 = 4_000.0
-priv const TIGHT_CHANNEL_HZ: f64 = 6_500.0
-priv const TIGHT_EDGE_HZ: f64 = 3_000.0
+/// The slope at the channel's edges is this share of its width, but at least so wide.
+priv const EDGE: f64 = 0.25
+priv const LEAST_EDGE_HZ: f64 = 2_000.0
 /// Speech on the radio has nothing above this.
 priv const AUDIO_CUTOFF_HZ: f64 = 3_600.0
 priv const AUDIO_EDGE_HZ: f64 = 1_200.0
@@ -27,9 +25,9 @@ priv const FULL_LEVEL: f32 = 0.8
 /// The squelch decides on 50 ms at a time, before any of it is heard.
 priv const FFT: u64 = 128
 priv const WINDOW_S: f64 = 0.05
-/// Someone speaks when the channel is this far above the noise around it, until it drops below the other.
-priv const OPEN_DB: f32 = 6.0
-priv const CLOSE_DB: f32 = 3.5
+/// A voice goes on until it drops this far below the squelch, but never less than so far above the noise.
+priv const SLACK_DB: f32 = 2.5
+priv const LEAST_CLOSE_DB: f32 = 0.5
 /// How much of the channel to compare, and how much around it.
 priv const CORE_HZ: f64 = 6_000.0
 priv const AROUND_HZ: f64 = 16_000.0
@@ -48,6 +46,10 @@ priv const PATIENCE: u64 = 10
 
 pub struct Receiver {
     priv way: Way
+    /// How far above the noise around it a voice has to be, in dB, or 0 to hear everything.
+    priv squelch: f32
+    /// How much of the channel the squelch compares, to each side.
+    priv core: f64
     priv step: f64
     priv turns: f64
     priv first_re: morcego.fm.Fir
@@ -80,28 +82,33 @@ pub struct Receiver {
     priv swing: f32 = 0.0
 }
 
-/// Receives the channel `offset_hz` from the centre of samples taken at `rate`.
-pub fn Receiver.new(rate: u32, offset_hz: f64, way: Way) -> Receiver fails { morcego.fm.Error } {
+/// Receives the channel `offset_hz` from the centre of samples taken at `rate`. It is `width_hz` wide
+/// from edge to edge, and silent below `squelch_db` above the noise.
+pub fn Receiver.new(rate: u32, offset_hz: f64, way: Way, width_hz: f64, squelch_db: i32) -> Receiver fails { morcego.fm.Error } {
     let r = rate.to_f64()
     if rate.to_u64() < MIN_CHANNEL_RATE { fail .BadRate }
     if offset_hz.abs() + 12_500.0 > r / 2.0 { fail .OutOfBand }
     let every = morcego.fm.decimation(rate, MIN_CHANNEL_RATE)
     let cr = (rate.to_u64() / every).to_f64()
-    let (wide, edge) = if way == (Way.Fm { tight: true }) { (TIGHT_CHANNEL_HZ, TIGHT_EDGE_HZ) } else { (VOICE_CHANNEL_HZ, VOICE_EDGE_HZ) }
+    let edge = std.f64.max(width_hz * EDGE, LEAST_EDGE_HZ)
     Receiver {
         way
+        squelch: squelch_db.to_f32()
+        core: std.f64.min(CORE_HZ, width_hz / 2.0)
         step: -offset_hz / r
         turns: 0.0
         first_re: morcego.fm.Fir.lowpass(r, FIRST_CUTOFF_HZ, FIRST_EDGE_HZ, every)
         first_im: morcego.fm.Fir.lowpass(r, FIRST_CUTOFF_HZ, FIRST_EDGE_HZ, every)
-        channel_re: morcego.fm.Fir.lowpass(cr, wide, edge, 1)
-        channel_im: morcego.fm.Fir.lowpass(cr, wide, edge, 1)
+        channel_re: morcego.fm.Fir.lowpass(cr, width_hz / 2.0, edge, 1)
+        channel_im: morcego.fm.Fir.lowpass(cr, width_hz / 2.0, edge, 1)
         rate: cr
         window: (cr * WINDOW_S).to_u64() / FFT * FFT
         resampler: audio.MonoResampler.new(cr.to_u32(), morcego.fm.AUDIO_RATE)
         audio: morcego.fm.Fir.lowpass(morcego.fm.AUDIO_RATE.to_f64(), AUDIO_CUTOFF_HZ, AUDIO_EDGE_HZ, 1)
     }
 }
+
+pub fn Receiver.set_squelch(mut r: Receiver, db: i32) { r.squelch = db.to_f32() }
 
 pub fn Receiver.set_speed(mut r: Receiver, speed: f64) { r.speed = std.f64.clamp(speed, 0.5, 2.0) }
 
@@ -135,7 +142,7 @@ priv fn Receiver.height(r: Receiver) -> f32 fails { morcego.spectrum.Error } {
     let bin = r.rate / FFT.to_f64()
     let middle = FFT / 2
     let around = ((if r.way is .Am { AROUND_HZ } else { FM_AROUND_HZ }) / bin).to_u64()
-    let core = (CORE_HZ / bin).to_u64()
+    let core = (r.core / bin).to_u64()
     let sides = db.view_of()[middle - around..middle + around + 1].to_vec()
     // The voice, and one on the next channel, can fill half of it.
     let floor = if r.way is .Am { morcego.spectrum.noise_floor(sides) } else {
@@ -158,7 +165,7 @@ pub fn Receiver.push(mut r: Receiver, re: [f32], im: [f32], mut out: Vec<f32>) {
     let wide: Vec<f32> = []
     while r.re.len() >= r.window {
         let height: Option<f32> = try r.height()
-        r.heard = (height ?? 0.0) > (if r.heard { CLOSE_DB } else { OPEN_DB })
+        r.heard = r.squelch <= 0.0 || (height ?? 0.0) > (if r.heard { std.f32.max(r.squelch - SLACK_DB, LEAST_CLOSE_DB) } else { r.squelch })
         r.silence = if r.heard { 0 } else { std.num.min(r.silence + 1, PATIENCE) }
         r.voice(mut wide)
         let left = r.re.len() - r.window
@@ -186,7 +193,7 @@ priv fn Receiver.voice(mut r: Receiver, mut wide: Vec<f32>) {
     let chan_im: Vec<f32> = []
     r.channel_re.push(r.re.view_of()[..r.window], mut chan_re)
     r.channel_im.push(r.im.view_of()[..r.window], mut chan_im)
-    if r.way is .Fm { .. } {
+    if r.way is .Fm {
         r.swinging(chan_re, chan_im, mut wide)
         return
     }

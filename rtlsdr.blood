@@ -48,6 +48,14 @@ priv fn tune_to(handle: u64, hz: u32) -> u32 needs { RtlSys } fails { Error } {
     RtlSys.get_freq(handle)
 }
 
+/// Every gain the tuner has.
+priv fn steps_of(handle: u64) -> Vec<i32> needs { RtlSys } {
+    let steps: Vec<i32> = Vec.filled(MAX_GAINS, 0)
+    let count = std.num.clamp(RtlSys.get_gains(handle, mut steps), 0, MAX_GAINS.to_i32()).to_u64()
+    steps.truncate(count)
+    steps
+}
+
 priv fn gain_to(handle: u64, want: Gain) -> Gain needs { RtlSys } fails { Error } {
     match want {
         .Auto => {
@@ -56,9 +64,7 @@ priv fn gain_to(handle: u64, want: Gain) -> Gain needs { RtlSys } fails { Error 
         },
         .Tenths(tenths) => {
             accepted(RtlSys.set_gain_mode(handle, 1), "gain", "manual")?
-            let steps: Vec<i32> = Vec.filled(MAX_GAINS, 0)
-            let count = std.num.clamp(RtlSys.get_gains(handle, mut steps), 0, MAX_GAINS.to_i32()).to_u64()
-            let step = nearest_gain(steps.view_of()[..count], tenths)
+            let step = nearest_gain(steps_of(handle), tenths)
             accepted(RtlSys.set_gain(handle, step), "gain", "$step tenths of a dB")?
             Gain.Tenths(step)
         },
@@ -102,6 +108,8 @@ pub layer Radio.RtlSdr: Radio needs { RtlSys } {
     }
 
     fn tune(dev: Device, freq_hz: u32) -> u32 fails { Error } { tune_to(dev.handle, freq_hz)? }
+
+    fn gains(dev: Device) -> Vec<i32> { steps_of(dev.handle) }
 
     // It also refuses the correction it already has, which is fine.
     fn correct(dev: Device, ppm: i32) { let _ = RtlSys.set_correction(dev.handle, ppm) }

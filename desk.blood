@@ -2,8 +2,7 @@
 /// and `play` moves the radio.
 namespace morcego.desk
 
-/// Gain unless someone picks one. FM stations are strong, and voices are far.
-priv fn usual_gain(station_hz: u32) -> morcego.radio.Gain { match morcego.dial.of(station_hz) { .Fm => .Tenths(300), _ => .Tenths(400) } }
+priv fn to_gain(at: i32) -> morcego.radio.Gain { if at == morcego.knobs.AUTO { .Auto } else { .Tenths(at) } }
 
 /// A client that lets this much pile up has stopped reading.
 priv const MAX_UNREAD: u64 = 1024 * 1024
@@ -29,7 +28,16 @@ pub struct Client {
 }
 
 @derive(Copy, Eq, Show)
-pub struct Want { pub device: u32, pub station_hz: u32, pub gain: morcego.radio.Gain, pub deemphasis_us: u32, pub muted: bool }
+pub struct Want {
+    pub device: u32
+    pub station_hz: u32
+    pub gain: morcego.radio.Gain
+    pub deemphasis_us: u32
+    pub muted: bool
+    pub squelch_db: i32 = morcego.knobs.USUAL_SQUELCH_DB
+    /// 0 is the band's usual width.
+    pub width_hz: u32 = 0
+}
 
 pub struct Desk {
     pub clients: Vec<Client> = []
@@ -42,7 +50,9 @@ pub struct Desk {
     /// The radio should be hunting for voices, and is between two of them.
     pub hunt: bool = false
     pub prowling: bool = false
-    /// Someone picked the gain.
+    /// Where someone left the knobs of each band.
+    pub kept: Vec<morcego.knobs.Kept> = []
+    /// Someone asked to play with this gain, on any band, which isn't kept.
     priv gain_picked: bool = false
     /// The radio should be playing the past.
     pub echo: Option<morcego.wire.Echo> = .None
@@ -79,8 +89,40 @@ pub fn Desk.state(d: Desk) -> morcego.wire.State {
     let s = d.now.clone()
     s.listeners = d.listeners()
     s.ppm = d.ppm
+    if d.want is .Some(w) {
+        s.squelch_db = w.squelch_db
+        s.width_hz = w.width_hz
+        s.picked = d.picks(w.station_hz)
+        if d.gain_picked { s.picked.gain = .Some(s.at(.Gain)) }
+    }
     if d.now.taping is .Some(t) { s.taping = .Some(morcego.wire.Taping { seconds: d.tape.seconds(), by: t.by.clone() }) }
     s
+}
+
+/// What was picked in a station's band.
+priv fn Desk.picks(d: Desk, station_hz: u32) -> morcego.knobs.Picks {
+    let name = morcego.dial.of(station_hz).name()
+    for k in d.kept { if k.band == name { return k.picks } }
+    morcego.knobs.Picks {}
+}
+
+priv fn Desk.keep(mut d: Desk, station_hz: u32, picks: morcego.knobs.Picks) {
+    let band = morcego.dial.of(station_hz).name()
+    d.kept.retain { k => k.band != band }
+    if picks != (morcego.knobs.Picks {}) { d.kept.push(morcego.knobs.Kept { band, picks }) }
+}
+
+/// Where a knob should stand for a station.
+priv fn Desk.setting(d: Desk, station_hz: u32, k: morcego.knobs.Knob) -> i32 { d.picks(station_hz).get(k) ?? k.usual(morcego.dial.of(station_hz)) }
+
+/// The same wish with the knobs of its station's band.
+priv fn Desk.fitted(d: Desk, w: Want) -> Want {
+    Want {
+        gain: if d.gain_picked { w.gain } else { to_gain(d.setting(w.station_hz, .Gain)) }
+        squelch_db: d.setting(w.station_hz, .Squelch)
+        width_hz: d.setting(w.station_hz, .Width).to_u32()
+        ..w
+    }
 }
 
 /// Silence once nobody listens.
@@ -174,12 +216,30 @@ priv fn Desk.handle(mut d: Desk, i: u64, r: morcego.wire.Request) {
             .Some(w) => {
                 if on {
                     d.tuned_by = d.clients[i].name.clone()
-                    if !d.gain_picked { d.want = .Some(Want { gain: usual_gain(morcego.dial.Band.Air.home()), ..w }) }
+                    let there = morcego.dial.of(w.station_hz).prey().home()
+                    if !d.gain_picked { d.want = .Some(Want { gain: to_gain(d.setting(there, .Gain)), ..w }) }
                 }
                 d.hunt = on
                 d.prowling = on
                 d.scan = false
                 d.echo = .None
+                d.changed = true
+                d.clients[i].waiting = true
+            },
+        },
+        .Turn { knob, to } => match d.want {
+            .None => d.say(i, .Refused { why: "nothing is playing" }),
+            .Some(w) => {
+                let no = if to is .Some(at) { knob.refusal(morcego.dial.of(w.station_hz), at) } else { "" }
+                if !no.is_empty() {
+                    d.say(i, .Refused { why: no.clone() })
+                    return
+                }
+                let picks = d.picks(w.station_hz)
+                picks.set(knob, to)
+                d.keep(w.station_hz, picks)
+                if knob is .Gain { d.gain_picked = false }
+                d.want = .Some(d.fitted(w))
                 d.changed = true
                 d.clients[i].waiting = true
             },
@@ -230,14 +290,14 @@ priv fn Desk.handle(mut d: Desk, i: u64, r: morcego.wire.Request) {
                 d.changed = true
                 d.clients[i].waiting = true
                 d.clients[i].listening = true
-            } else if d.choose(i, Want { device: 0, station_hz, gain: usual_gain(station_hz), deemphasis_us: 75, muted }) {
+            } else if d.choose(i, Want { device: 0, station_hz, gain: to_gain(d.setting(station_hz, .Gain)), deemphasis_us: 75, muted }) {
                 d.clients[i].listening = true
                 d.gain_picked = false
             }
         },
         .Play { station_hz, gain_tenths, deemphasis_us, device, muted } => {
             let had = d.want
-            let base = had ?? Want { device: 0, station_hz, gain: usual_gain(station_hz), deemphasis_us: 75, muted: false }
+            let base = had ?? Want { device: 0, station_hz, gain: to_gain(d.setting(station_hz, .Gain)), deemphasis_us: 75, muted: false }
             if had.is_none() || gain_tenths.is_some() { d.gain_picked = gain_tenths.is_some() }
             let gain = match gain_tenths { .Some(t) => morcego.radio.Gain.Tenths(t), .None => base.gain }
             let w = Want { device: device ?? base.device, station_hz, gain, deemphasis_us: deemphasis_us ?? base.deemphasis_us, muted: muted ?? base.muted }
@@ -275,7 +335,7 @@ priv fn Desk.choose(mut d: Desk, i: u64, w: Want) -> bool {
         d.say(i, .Refused { why: "de-emphasis must be above 0" })
         return false
     }
-    d.want = .Some(if d.gain_picked { w } else { Want { gain: usual_gain(w.station_hz), ..w } })
+    d.want = .Some(d.fitted(w))
     d.scan = false
     d.hunt = false
     d.prowling = false
@@ -290,7 +350,7 @@ pub fn Desk.watched(d: Desk) -> bool { d.clients.any({ c => c.watching }) }
 
 /// Passes a line of the waterfall to those watching. `at` is the samples received by its end.
 pub fn Desk.show(mut d: Desk, at: u64, db: [f32]) {
-    let line = morcego.wire.encode(morcego.wire.Reply.Row { row: morcego.wire.Row.new(d.now.centre_hz, d.now.station_hz, d.now.muted || d.now.quiet || d.now.echo.is_some(), at, db) })
+    let line = morcego.wire.encode(morcego.wire.Reply.Row { row: morcego.wire.Row.new(d.now.centre_hz, d.now.station_hz, d.now.muted || d.now.quiet || d.now.echo.is_some(), at, db, if d.want is .Some(w) { w.width_hz } else { 0 }) })
     for c in mut d.clients { if c.watching && c.output.len() < MAX_ROWS_UNREAD { c.output.push_str(line) } }
 }
 
@@ -304,7 +364,7 @@ pub fn Desk.report(mut d: Desk, reached_hz: u32, stations: Vec<morcego.find.Foun
 /// The hunt found someone speaking.
 pub fn Desk.caught(mut d: Desk, station_hz: u32) {
     let .Some(w) = d.want else { return }
-    d.want = .Some(Want { station_hz, ..w })
+    d.want = .Some(d.fitted(Want { station_hz, ..w }))
     d.prowling = false
     d.changed = true
 }

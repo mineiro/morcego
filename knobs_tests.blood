@@ -1,0 +1,26 @@
+namespace morcego.knobs
+
+test "every knob stops at its ends, and passes only through places it can stand" {
+    for band in morcego.dial.BANDS {
+        for k in of(band) {
+            let at = k.usual(band)
+            assert k.refusal(band, at).is_empty()
+            for up in [false, true] {
+                for _ in 0..40u64 {
+                    at = k.next(band, at, up, [0, 90, 297, 496])
+                    assert k.refusal(band, at).is_empty()
+                }
+                assert k.next(band, at, up, [0, 90, 297, 496]) == at
+            }
+        }
+    }
+    assert Knob.Gain.next(.Fm, 297, true, [0, 90, 297, 496]) == 496 && Knob.Gain.next(.Fm, 496, true, [0, 90, 297, 496]) == AUTO
+    assert Knob.Width.next(.Walkie, 13_000, false, []) == 12_500 && Knob.Gain.next(.Fm, 300, true, []) == 300
+}
+
+test "knobs are read as they are written" {
+    assert Knob.Gain.read("40.2")? == .Some(402) && Knob.Gain.read("auto")? == .Some(AUTO) && Knob.Width.read("12.5")? == .Some(12_500)
+    assert Knob.Squelch.read("open")? == .Some(0) && Knob.Squelch.read("usual")?.is_none()
+    assert (try Knob.Squelch.read("auto")).is_err() && (try Knob.Gain.read("-5")).is_err() && (try Knob.Gain.read("loud")).is_err()
+    assert Knob.Width.text(12_500) == "12.5 kHz" && Knob.Width.text(16_000) == "16 kHz" && Knob.Gain.text(402) == "40.2 dB"
+}

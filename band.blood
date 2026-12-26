@@ -16,6 +16,8 @@ pub struct Heard {
     priv centres: Vec<u32>
     /// The station played during each line, or 0 for silence.
     priv stations: Vec<u32>
+    /// How far the station reached to each side.
+    priv halves: Vec<f32>
     /// Samples the radio had received by the end of each line.
     priv ends: Vec<u64>
     /// Lines ever received.
@@ -33,6 +35,7 @@ pub fn Heard.new() -> Heard {
         shades: Vec.filled(LINES * morcego.play.BINS, 0)
         centres: Vec.filled(LINES, 0)
         stations: Vec.filled(LINES, 0)
+        halves: Vec.filled(LINES, 0.0)
         ends: Vec.filled(LINES, 0)
         level: Vec.filled(morcego.play.BINS, 0.0)
     }
@@ -41,7 +44,7 @@ pub fn Heard.new() -> Heard {
 /// The bin that holds `hz`, as a fraction; outside `0..BINS` it isn't in the band.
 priv fn bin_at(hz: f64, centre_hz: u32) -> f64 { (hz - centre_hz.to_f64() + HALF_BAND_HZ) / BIN_HZ }
 
-pub fn Heard.push(mut h: Heard, centre_hz: u32, station_hz: u32, muted: bool, db: [f32], end: u64 = 0) {
+pub fn Heard.push(mut h: Heard, centre_hz: u32, station_hz: u32, muted: bool, db: [f32], end: u64 = 0, width_hz: u32 = 0) {
     if db.len() != morcego.play.BINS { return }
     if centre_hz != h.centre_hz { h.recentre(centre_hz) }
     let floor = morcego.spectrum.noise_floor(db)
@@ -55,6 +58,7 @@ pub fn Heard.push(mut h: Heard, centre_hz: u32, station_hz: u32, muted: bool, db
     }
     h.centres[row] = centre_hz
     h.stations[row] = if muted { 0 } else { station_hz }
+    h.halves[row] = if width_hz == 0 { morcego.dial.of(station_hz).half_channel().to_f32() } else { width_hz.to_f32() / 2.0 }
     h.ends[row] = end
     h.count += 1
 
@@ -88,12 +92,12 @@ pub fn Heard.level_between(h: Heard, from_hz: f64, to_hz: f64) -> f32 {
 
 /// A line of the waterfall, `age` lines back.
 @derive(Copy)
-pub struct Line { priv at: u64, pub centre_hz: u32, pub station_hz: u32 }
+pub struct Line { priv at: u64, pub centre_hz: u32, pub station_hz: u32, pub half_hz: f32 }
 
 pub fn Heard.line(h: Heard, age: u64) -> Option<Line> {
     if age >= std.num.min(h.count, LINES) { return .None }
     let row = (h.count - 1 - age) % LINES
-    .Some(Line { at: row * morcego.play.BINS, centre_hz: h.centres[row], station_hz: h.stations[row] })
+    .Some(Line { at: row * morcego.play.BINS, centre_hz: h.centres[row], station_hz: h.stations[row], half_hz: h.halves[row] })
 }
 
 /// How many samples ago the line `age` lines back was heard, or `None` if the radio has been off since.

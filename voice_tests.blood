@@ -39,7 +39,7 @@ priv fn loudness(xs: [f32], hz: f64) -> (f64, f64) {
 
 test "a voice is clear and equally loud near and far, and even when the station sits off its channel" {
     for (level, drift) in [(0.4f64, 0.0f64), (0.01, 0.0), (0.05, 5_000.0), (0.05, -5_000.0)] {
-        let rx = Receiver.new(RATE, 300_000.0, .Am)?
+        let rx = Receiver.new(RATE, 300_000.0, .Am, 16_000.0, 6)?
         let out: Vec<f32> = []
         let re: Vec<f32> = Vec.filled(1_024_000, 0.0)
         let im: Vec<f32> = Vec.filled(1_024_000, 0.0)
@@ -54,7 +54,7 @@ test "a voice is clear and equally loud near and far, and even when the station 
 }
 
 test "without a voice there is silence, as long as the voice was" {
-    let rx = Receiver.new(RATE, 300_000.0, .Am)?
+    let rx = Receiver.new(RATE, 300_000.0, .Am, 16_000.0, 6)?
     let re: Vec<f32> = Vec.filled(1_024_000, 0.0)
     let im: Vec<f32> = Vec.filled(1_024_000, 0.0)
     let sky = Sky {}
@@ -94,8 +94,8 @@ priv fn whistle(mut re: Vec<f32>, mut im: Vec<f32>, offset: f64, level: f64, hz:
 }
 
 test "a voice in narrow FM is clear and equally loud, however far it swings, off its channel or over a hum" {
-    for (way, level, drift, swing, hum) in [(Way.Fm { tight: false }, 0.3f64, 0.0f64, 3_000.0f64, 0.0f64), (Way.Fm { tight: false }, 0.02, 0.0, 3_000.0, 0.0), (Way.Fm { tight: false }, 0.05, 1_500.0, 1_200.0, 0.0), (Way.Fm { tight: true }, 0.05, 0.0, 1_500.0, 500.0)] {
-        let rx = Receiver.new(RATE, 300_000.0, way)?
+    for (width, level, drift, swing, hum) in [(16_000.0f64, 0.3f64, 0.0f64, 3_000.0f64, 0.0f64), (16_000.0, 0.02, 0.0, 3_000.0, 0.0), (16_000.0, 0.05, 1_500.0, 1_200.0, 0.0), (13_000.0, 0.05, 0.0, 1_500.0, 500.0)] {
+        let rx = Receiver.new(RATE, 300_000.0, .Fm, width, 6)?
         let out: Vec<f32> = []
         let re: Vec<f32> = Vec.filled(1_024_000, 0.0)
         let im: Vec<f32> = Vec.filled(1_024_000, 0.0)
@@ -109,7 +109,7 @@ test "a voice in narrow FM is clear and equally loud, however far it swings, off
 
 test "in narrow FM too, the next channel is somebody else's, and nobody is silence" {
     for level in [0.0f64, 0.1] {
-        let rx = Receiver.new(RATE, 300_000.0, .Fm { tight: false })?
+        let rx = Receiver.new(RATE, 300_000.0, .Fm, 16_000.0, 6)?
         let out: Vec<f32> = []
         let re: Vec<f32> = Vec.filled(1_024_000, 0.0)
         let im: Vec<f32> = Vec.filled(1_024_000, 0.0)
@@ -118,4 +118,38 @@ test "in narrow FM too, the next channel is somebody else's, and nobody is silen
         assert !rx.open()
         for x in out { assert x == 0.0 }
     }
+}
+
+test "an open squelch lets the noise through, and a high one keeps a faint voice out" {
+    // The faint voice of the first test here opens the usual squelch.
+    for (squelch, level, open) in [(0i32, 0.0f64, true), (6, 0.01, true), (30, 0.01, false)] {
+        let rx = Receiver.new(RATE, 300_000.0, .Am, 16_000.0, squelch)?
+        let out: Vec<f32> = []
+        let re: Vec<f32> = Vec.filled(512_000, 0.0)
+        let im: Vec<f32> = Vec.filled(512_000, 0.0)
+        let sky = Sky {}
+        sky.fill(mut re, mut im, 300_000.0, level)
+        rx.push(re, im, mut out)
+        assert rx.open() == open && (loudness(out, 1000.0).1 > 0.01) == open
+        if !open {
+            rx.set_squelch(6)
+            rx.push(re, im, mut out)
+            assert rx.open()
+        }
+    }
+}
+
+test "a narrow channel keeps out a neighbour that a wide one hears" {
+    let heard: Vec<f64> = []
+    for width in [25_000.0f64, 6_000.0] {
+        let rx = Receiver.new(RATE, 300_000.0, .Am, width, 0)?
+        let out: Vec<f32> = []
+        let re: Vec<f32> = Vec.filled(512_000, 0.0)
+        let im: Vec<f32> = Vec.filled(512_000, 0.0)
+        let sky = Sky {}
+        sky.fill(mut re, mut im, 308_333.0, 0.3)
+        rx.push(re, im, mut out)
+        heard.push(loudness(out, 1000.0).0)
+    }
+    assert heard[0] > 0.4 && heard[1] < heard[0] / 5.0
 }

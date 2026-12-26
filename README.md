@@ -21,6 +21,7 @@ blood build
 ./morcego scan                                     # find FM stations
 ./morcego hunt                                     # listen for aircraft
 ./morcego hunt walkies                             # or ham, marine, ham-uhf
+./morcego knob squelch 9                           # or gain, width; see Knobs
 ./morcego save                                     # keep the last 8 seconds
 ./morcego save --seconds 60                        # and the next minute
 ./morcego devices
@@ -67,6 +68,7 @@ station you asked for until the radio confirms it.
 | Click the band map | Go to the nearest station found there |
 | Shift with left or right | Go to the next station found or knotted |
 | S | Record, from 8 seconds ago; again to save |
+| G | Bring out the knobs, or put them away |
 | K | Tie a knot at this station to keep it, or untie it |
 | Hold R | Hear again what is under the pointer, up to 8 seconds back |
 | Space | Mute, or wake the radio |
@@ -92,6 +94,27 @@ Morcego keeps everything the dongle heard in the last 8 seconds, not just the
 station you were on. While you hold R, move the pointer to go to another moment
 or another station. Away from the waterfall, R repeats the last 4 seconds. The
 sound is shared, so everyone hears the replay.
+
+## Knobs
+
+Morcego picks sensible settings, so you may never need these. G puts them at the
+bottom of the window, in place of the keys. Then left and right turn the one that
+stands out, up and down pick another, and Backspace puts it back where it usually is.
+
+| Knob | What it does | Usually |
+|---|---|---|
+| Gain | How hard the dongle listens. More hears farther, but too much smears strong stations into each other. After the highest comes *auto* | 30 dB for FM stations, 40 for voices |
+| Squelch | How far above the noise a voice must be before you hear it. *Open* lets everything through, hiss too. FM stations have none | 6 dB |
+| Width | How much air around the station to let in. Narrower keeps out a strong neighbour, but too narrow muffles or distorts | 200 kHz for FM stations, 13 for walkie-talkies, 16 for other voices |
+
+Each band keeps its own, also after you quit. The line above says how strong the
+signal is: the best gain is the one that makes that number highest. The orange part
+of the spectrum is as wide as what you hear.
+
+In a hunt, an open squelch counts as the usual one, or the hunt would never move on.
+`play --gain` is only for that time, and holds for every band until you turn the knob.
+In the command line, `./morcego knob` shows them all, and
+`./morcego knob gain auto` or `./morcego knob width usual` turns one.
 
 ## Recording
 
@@ -184,7 +207,7 @@ Claude Code:
 
     claude mcp add morcego -- /path/to/morcego mcp
 
-It has seven tools: `status`, `scan`, `hunt`, `play`, `replay`, `mute` and `stop`. An agent
+It has eight tools: `status`, `scan`, `hunt`, `play`, `replay`, `adjust`, `mute` and `stop`. An agent
 gives orders but never keeps the sound going. If the radio is off, `play` opens
 the window, so there is always something you can close. Everyone listening sees
 which agent chose the station.
@@ -207,6 +230,7 @@ dongle itself, so it can't run while something is playing.
 - `voice.blood`: voices in AM and narrow FM, with the squelch. `tuner.blood` picks between it and FM stations.
 - `dial.blood`: the bands, their limits and channels.
 - `hunt.blood`: sweeping the airband for voices.
+- `knobs.blood`: gain, squelch and width, and where they can stand.
 - `rds.blood`: station names and messages.
 - `radio.blood`: the `Radio` service, and recording through it.
 - `rtlsdr.blood`, `native/stream.c`: `Radio` on librtlsdr.
@@ -244,7 +268,9 @@ dongle itself, so it can't run while something is playing.
 8. The menu bar, and a Mac app.
 9. Recording.
 10. Narrow FM: amateurs, boats and walkie-talkies.
-11. Later: media keys, opening at login, 8.33 kHz channels, ADS-B.
+11. Knobs: gain, squelch and width.
+12. Later: naming channels, recording raw samples from the app, several signals at once,
+    media keys, opening at login, 8.33 kHz channels, ADS-B.
 
 macOS comes first, then Linux.
 

@@ -45,6 +45,13 @@ pub struct Report {
     pub replaying: bool = false
     /// The user is recording. Another station would end that.
     pub recording: bool = false
+    /// Where the knobs stand for this band, like "40.2 dB". FM stations have no squelch.
+    @std.Json(omit_empty: true)
+    pub gain: Option<str> = .None
+    @std.Json(omit_empty: true)
+    pub squelch: Option<str> = .None
+    @std.Json(omit_empty: true)
+    pub width: Option<str> = .None
     /// Who chose the station.
     @std.Json(omit_empty: true)
     pub chosen_by: Option<str> = .None
@@ -76,6 +83,10 @@ priv struct SwitchArgs { on: bool }
 @std.Json(deny_unknown_fields)
 priv struct HuntArgs { on: bool, band: Option<str> = .None }
 
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+priv struct AdjustArgs { knob: str, to: str }
+
 @derive(Copy, std.Json)
 @std.Json(deny_unknown_fields)
 priv struct ReplayArgs { seconds_ago: f64, seconds: Option<f64> = .None, mhz: Option<f64> = .None }
@@ -100,6 +111,7 @@ pub fn catalog() -> mcp.Catalog fails { mcp.Error } {
         tool(Sign { name: "replay", title: "Hear again", about: "Play again what was on the air up to 8 seconds ago, for the user to hear, then return to live. `mhz` can be another station within about 1 MHz of the one playing. Answers when the replay is over.", properties: "\"seconds_ago\":{\"type\":\"number\",\"exclusiveMinimum\":0,\"maximum\":8},\"seconds\":{\"type\":\"number\",\"exclusiveMinimum\":0,\"maximum\":30,\"description\":\"How long to replay; as long as seconds_ago if left out\"},\"mhz\":$MHZ", required: "\"seconds_ago\"" })?,
         tool(Sign { name: "mute", title: "Mute", about: "Silence the radio, or bring the sound back, without changing the station.", properties: "\"on\":{\"type\":\"boolean\",\"description\":\"true for silence\"}", required: "\"on\"" })?,
         tool(Sign { name: "hunt", title: "Hunt for voices", about: "Sweep a band, `aircraft` unless you name another, until someone speaks, stay until they are done, and go on. It starts in the background: ask `status` later what it found. Playing a station also ends it.", properties: "\"on\":{\"type\":\"boolean\",\"description\":\"false to stop hunting\"},\"band\":{\"type\":\"string\",\"enum\":[\"aircraft\",\"ham\",\"marine\",\"ham UHF\",\"walkies\"]}", required: "\"on\"" })?,
+        tool(Sign { name: "adjust", title: "Turn a knob", about: "Change how the band of the current station is received, from now on. `gain`: \"auto\", or 0 to 60 dB; more hears farther, but too much smears strong stations. `squelch`, for voices only: how many dB above the noise a voice must be, up to 30, or \"open\". `width` of the channel in kHz: 6 to 25 for voices, 100 to 200 for FM stations. \"usual\" undoes it.", properties: "\"knob\":{\"type\":\"string\",\"enum\":[\"gain\",\"squelch\",\"width\"]},\"to\":{\"type\":\"string\",\"description\":\"A number, like \\\"12.5\\\", or \\\"usual\\\"\"}", required: "\"knob\",\"to\"" })?,
         tool(Sign { name: "stop", title: "Stop the radio", about: "Turn the radio off for everyone listening. To be quiet for a while, mute instead." })?,
     ] })?
 }
@@ -145,6 +157,9 @@ priv fn report(place: morcego.helper.Place, name: str) -> Report needs { Local }
     out.stereo = s.card.stereo
     out.replaying = s.echo.is_some()
     out.recording = s.taping.is_some()
+    out.gain = .Some(morcego.knobs.Knob.Gain.text(s.at(.Gain)))
+    if morcego.dial.of(s.station_hz).speaks() { out.squelch = .Some(morcego.knobs.Knob.Squelch.text(s.at(.Squelch))) }
+    out.width = .Some(morcego.knobs.Knob.Width.text(s.at(.Width)))
     out.chosen_by = .Some(s.tuned_by.clone())
     out.listeners = s.listeners
     if !s.scanning && line.measure()? is .Some(db) {
@@ -240,6 +255,17 @@ pub fn answer(place: morcego.helper.Place, name: str, call: mcp.Tool.Call) -> mc
                     if a.on && band is .Some(b) && morcego.dial.of(now.station_hz) != b && now.playing { let _ = line.ask(.Tune { station_hz: b.home() })? }
                     let s = line.ask(.Hunt { on: a.on })?
                     if a.on && s.muted { let _ = line.ask(.Mute { on: false })? }
+                }
+                mcp.Tool.Result.structured(report(place, name)?)?
+            },
+            "adjust" => {
+                let a = call.decode<AdjustArgs>()?
+                let .Some(knob) = morcego.knobs.named(a.knob) else { return mcp.Tool.Result.error("the knobs are gain, squelch and width") }
+                let to = knob.read(a.to) catch { morcego.knobs.Unclear {} => return mcp.Tool.Result.error("${a.to} is no place for that knob") }
+                {
+                    let line = reach(place, name)?
+                    defer morcego.client.Line.close(move line)
+                    let _ = line.ask(.Turn { knob, to })?
                 }
                 mcp.Tool.Result.structured(report(place, name)?)?
             },

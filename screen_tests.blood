@@ -341,3 +341,39 @@ test "s records, and s again saves" {
     b.hear(.State { state: done })
     assert !b.caption().contains("saved")
 }
+
+/// The radio says where the knobs are.
+pub fn Rig.knobs(mut r: Rig, station_hz: u32, gain: i32, squelch_db: i32, width_hz: u32, picked: morcego.knobs.Picks) {
+    r.pane.app.hear(.State { state: morcego.wire.State { playing: true, station_hz, centre_hz: station_hz - 300_000, gain_tenths: .Some(gain), squelch_db, width_hz, picked, gains: [0, 297, 402, 496], tuned_by: NAME } })
+    r.pane.app.outbox.clear()
+    r.settle()
+}
+
+test "g brings out the knobs, arrows turn them, and escape puts them away" {
+    let r = playing()
+    r.knobs(146_520_000, 402, 6, 16_000, morcego.knobs.Picks {})
+    r.input(.Key { key: .Right })
+    assert r.pane.app.outbox.len() == 1 && r.pane.app.outbox[0] is .Tune { .. }
+    r.knobs(146_520_000, 402, 6, 16_000, morcego.knobs.Picks {})
+    r.type_in("g")
+    r.input(.Key { key: .Right })
+    // At once again, before the radio answers.
+    r.input(.Key { key: .Right })
+    assert r.pane.app.outbox == [morcego.wire.Request.Turn { knob: .Gain, to: .Some(496) }, .Turn { knob: .Gain, to: .Some(morcego.knobs.AUTO) }]
+    r.input(.Key { key: .Down })
+    r.pane.app.outbox.clear()
+    r.input(.Key { key: .Left })
+    assert r.pane.app.outbox == [morcego.wire.Request.Turn { knob: .Squelch, to: .Some(5) }]
+    // Backspace only undoes what someone did.
+    r.knobs(146_520_000, 402, 6, 16_000, morcego.knobs.Picks {})
+    r.input(.Key { key: .Backspace })
+    assert r.pane.app.outbox.is_empty()
+    r.knobs(146_520_000, 402, 5, 16_000, morcego.knobs.Picks { squelch: .Some(5) })
+    r.input(.Key { key: .Backspace })
+    assert r.pane.app.outbox == [morcego.wire.Request.Turn { knob: .Squelch, to: .None }]
+    // FM stations have no squelch to turn.
+    r.knobs(98_300_000, 297, 6, 200_000, morcego.knobs.Picks {})
+    assert r.pane.app.chosen() == .Some(morcego.knobs.Knob.Gain) && r.pane.app.knobs().len() == 2
+    r.input(.Key { key: .Escape })
+    assert r.pane.app.knob.is_none() && r.pane.app.half_channel() == 100_000.0
+}

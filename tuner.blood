@@ -4,14 +4,16 @@ namespace morcego.tuner
 /// One of these holds the receiver, and the other is empty.
 pub struct Receiver { priv fm: Vec<morcego.fm.Receiver> = [], priv voice: Vec<morcego.voice.Receiver> = [] }
 
-/// Receives `station_hz` from samples taken at `rate` around `centre_hz`.
-pub fn Receiver.new(rate: u32, centre_hz: u32, station_hz: u32, deemphasis_us: f64) -> Receiver fails { morcego.fm.Error } {
+/// Receives `station_hz` from samples taken at `rate` around `centre_hz`. A `width_hz` of 0 is the band's
+/// usual one.
+pub fn Receiver.new(rate: u32, centre_hz: u32, station_hz: u32, deemphasis_us: f64, width_hz: u32 = 0, squelch_db: i32 = morcego.knobs.USUAL_SQUELCH_DB) -> Receiver fails { morcego.fm.Error } {
     let offset = station_hz.to_f64() - centre_hz.to_f64()
-    match morcego.dial.of(station_hz) {
-        .Fm => Receiver { fm: [morcego.fm.Receiver.new(rate, offset, deemphasis_us)?] },
-        .Air => Receiver { voice: [morcego.voice.Receiver.new(rate, offset, .Am)?] },
-        .Walkie => Receiver { voice: [morcego.voice.Receiver.new(rate, offset, .Fm { tight: true })?] },
-        _ => Receiver { voice: [morcego.voice.Receiver.new(rate, offset, .Fm { tight: false })?] },
+    let band = morcego.dial.of(station_hz)
+    let width = if width_hz == 0 { morcego.knobs.Knob.Width.usual(band).to_f64() } else { width_hz.to_f64() }
+    match band {
+        .Fm => Receiver { fm: [morcego.fm.Receiver.new(rate, offset, deemphasis_us, width)?] },
+        .Air => Receiver { voice: [morcego.voice.Receiver.new(rate, offset, .Am, width, squelch_db)?] },
+        _ => Receiver { voice: [morcego.voice.Receiver.new(rate, offset, .Fm, width, squelch_db)?] },
     }
 }
 
@@ -20,6 +22,8 @@ pub fn Receiver.set_speed(mut r: Receiver, speed: f64) {
     for x in mut r.fm { x.set_speed(speed) }
     for x in mut r.voice { x.set_speed(speed) }
 }
+
+pub fn Receiver.set_squelch(mut r: Receiver, db: i32) { for x in mut r.voice { x.set_squelch(db) } }
 
 /// Appends the audio to `out`, left and right by turns.
 pub fn Receiver.push(mut r: Receiver, re: [f32], im: [f32], mut out: Vec<f32>) {
