@@ -43,15 +43,15 @@ priv struct Plan {
 
 priv fn Plan.of(w: u64, h: u64) -> Plan {
     let top: u64 = if h >= 30 { 1 } else { 0 }
-    let map_y = top + 5
-    let stage_y = map_y + 3
-    // Below the map there are also the ruler and the keys.
-    let rest = h - std.num.min(stage_y + 2, h)
+    let stage_y = top + 5
+    // The map and the keys are at the bottom, and there is the ruler too.
+    let map_y = h - std.num.min(4, h)
+    let rest = h - std.num.min(stage_y + 5, h)
     let perch: u64 = if rest >= 24 { 10 } else { 5 }
     let peaks = std.num.clamp(rest / 5, 2, 9)
     let ruler_y = stage_y + perch + peaks
     let fall_y = ruler_y + 1
-    Plan { w, h, top, map_y, stage_y, perch, peaks, ruler_y, fall_y, fall_h: h - std.num.min(fall_y + 1, h) }
+    Plan { w, h, top, map_y, stage_y, perch, peaks, ruler_y, fall_y, fall_h: map_y - std.num.min(fall_y, map_y) }
 }
 
 priv fn Plan.fits(p: Plan) -> bool { p.w >= LEAST_W && p.h >= LEAST_H }
@@ -191,18 +191,7 @@ priv fn Term.map(t: Term, mut g: terminal.Grid) {
         let ink = if f.hz == a.station_hz { mark } else { k.ink }
         terminal.put_eighth_v(mut g, p.on_map(f.hz.to_f64(), band), p.map_y, std.f32.clamp(f.db / 5.0, 1.0, 8.0).to_u8(), grounded(k, ink))
     }
-    if a.reached_hz.is_none() {
-        let top = p.on_map(a.bat_hz, band)
-        terminal.put_braille(mut g, top, p.map_y + 1, 0x0F, grounded(k, mark))
-        // The bat hangs from here by a thread, which passes behind the names.
-        let foot = (std.f64.clamp(a.view.across(a.bat_hz), 0.0, 1.0) * (p.w - 1).to_f64()).round().to_u64()
-        let long = std.num.max(top, foot) - std.num.min(top, foot)
-        for i in 0..long + 1 {
-            let dots = [0x01u8, 0x02, 0x04, 0x40]
-            let x = if foot > top { top + i } else { top - i }
-            terminal.put_braille(mut g, x, p.map_y + 2, dots[i * 4 / (long + 1)], grounded(k, shade(k, mark, 0.6)))
-        }
-    }
+    if a.reached_hz.is_none() { terminal.put_braille(mut g, p.on_map(a.bat_hz, band), p.map_y + 1, 0x0F, grounded(k, mark)) }
     for knot in a.book.knots_in(band) { terminal.put_braille(mut g, p.on_map(knot.to_f64(), band), p.map_y + 1, 0xFF, grounded(k, if knot == a.station_hz { mark } else { k.ink })) }
     let taken: Vec<u64> = []
     for hz in a.named() {
@@ -438,7 +427,7 @@ priv fn Term.pointer(mut t: Term, kind: u8, button: u8, x: f32, y: f32) {
     let p = t.plan
     let w = p.w.to_f32()
     let row = y.to_u64()
-    let over: Place = if kind == terminal.MOUSE_LEAVE { .Nowhere } else if t.dragging || (row >= p.stage_y && row + 1 < p.h) { .Stage } else if row >= p.map_y && row < p.stage_y { .Map } else { .Nowhere }
+    let over: Place = if kind == terminal.MOUSE_LEAVE { .Nowhere } else if t.dragging || (row >= p.stage_y && row < p.map_y) { .Stage } else if row >= p.map_y && row + 1 < p.h { .Map } else { .Nowhere }
     if over != t.over {
         t.over = over
         let _ = t.app.act(.Away)

@@ -190,7 +190,7 @@ test "a scan fills the map as it goes, and escape ends it" {
 test "the band map catches clicks near a station, and shift with an arrow goes to the next" {
     let r = playing()
     r.pane.app.book.found = [spot(88_900_000, 40.0), spot(101_300_000, 9.0)]
-    let y = HEAD_H + 10.0
+    let y = HEAD_H + morcego.paint.SPECTRUM_H.to_f32() + RULER_H + r.pane.art.fall_h + 10.0
     // 5 points to the right of 88.9.
     let x = (morcego.paint.on_map(88_900_000.0, .Fm) * W.to_f64()).to_f32() + 5.0
     r.input(.Move { x, y })
@@ -222,7 +222,7 @@ pub fn Rig.listen_a_while(mut r: Rig) {
 test "holding r plays what is under the pointer, and follows it until let go" {
     let r = playing()
     r.listen_a_while()
-    let top = HEAD_H + BAND_H + morcego.paint.SPECTRUM_H.to_f32() + RULER_H
+    let top = HEAD_H + morcego.paint.SPECTRUM_H.to_f32() + RULER_H
     r.input(.Move { x: at(97.5), y: top + 100.5 })
     r.input(.Key { key: .Char { ch: 'r' } })
     // The key repeats while held.

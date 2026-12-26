@@ -60,8 +60,8 @@ It is light or dark as the system is, until you pick a theme with T, which the
 window and the terminal remember. It follows macOS's Reduce Motion setting. It starts on the last station you
 heard. The first time, it stays silent, finds stations and waits by the strongest.
 
-The wire at the top is the whole band, 76 to 108 MHz. Everything below it is only
-the part in view, so the bat hangs elsewhere, and a thread joins the two. Each station that answered
+The wire at the bottom is the whole band, 76 to 108 MHz, with the part in view
+brighter. Each station that answered
 the last scan stands on it, as tall as it is strong. A scan takes about 4 seconds,
 and the sound pauses meanwhile. It keeps what rises 6 dB above the noise and
 holds steady, as FM does and interference doesn't. A better antenna finds more.
@@ -77,7 +77,7 @@ Pilots and control towers speak in AM between 118 and 137 MHz, and most of the
 time nobody does. So Morcego is silent there until a voice rises above the noise.
 B takes you there, and starts a hunt the first time: it sweeps the band every few
 seconds, stops where someone starts to speak, waits a moment for the answer, and
-goes on. Channels where someone spoke stay on the wire at the top.
+goes on. Channels where someone spoke stay on the wire at the bottom.
 
 The hunt skips what was already there when it started, since that is usually
 interference. That includes the recorded weather some airports send all day; tune
