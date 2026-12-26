@@ -83,3 +83,24 @@ test "peaks are strongest first, spaced apart and above the threshold" {
     assert peaks([], 5, 1, -20.0).is_empty()
     assert noise_floor(db) == -40.0
 }
+
+test "a flow gives the same spectra however the samples are cut up" {
+    let re: Vec<f32> = []
+    let im: Vec<f32> = []
+    for i in 0..2048u64 {
+        re.push(((i * 37) % 101).to_f32() / 101.0 - 0.5)
+        im.push(((i * 53) % 97).to_f32() / 97.0 - 0.5)
+    }
+    let whole: Vec<f32> = []
+    let parts: Vec<f32> = []
+    let a = Flow.new(256, 4)?
+    a.push(re, im) { db => for x in db { whole.push(x) } }?
+    let b = Flow.new(256, 4)?
+    let at: u64 = 0
+    while at < 2048 {
+        let end = std.num.min(at + 333, 2048)
+        b.push(re.view_of()[at..end], im.view_of()[at..end]) { db => for x in db { parts.push(x) } }?
+        at = end
+    }
+    assert whole.len() == 512 && whole == parts
+}

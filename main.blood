@@ -4,6 +4,13 @@ namespace morcego
 /// A receiver for RTL-SDR dongles.
 @derive(cli.Command)
 pub enum Command {
+    /// Open the window. This is also what plain `morcego` does.
+    Window {
+        @cli.Command(short: "t", help: "Station frequency in Hz; the last one heard if left out")
+        tune: Option<u32>
+        @cli.Command(help: "Save a picture to this PNG file after 5 seconds, then close")
+        screenshot: Option<str>
+    }
     /// List connected dongles.
     Devices
     /// Record raw samples to a .cu8 file.
@@ -202,6 +209,7 @@ pub fn play(o: Listen) needs { Local } fails { Invalid, morcego.client.Error, st
         gain_tenths: match o.gain { .Some(db) => .Some((db * 10.0).round().to_i32()), .None => .None }
         deemphasis_us: o.deemphasis
         device: o.device
+        muted: .Some(false)
     })?
     std.sys.Stdio.eprintln("Playing ${describe(first)}. Press Ctrl-C to stop.")
 
@@ -265,8 +273,14 @@ pub fn stop() needs { Local } fails { Invalid, morcego.client.Error, std.sys.IoE
     let _ = line.ask(.Stop)?
 }
 
-priv fn run(c: Command) needs { morcego.radio.Radio, morcego.speaker.Speaker, Local } fails { Invalid, morcego.client.Error, morcego.radio.Error, std.sys.IoError } {
+priv fn run(c: Command) needs { morcego.radio.Radio, morcego.speaker.Speaker, morcego.window.ComfortSys, ui.WindowHost, Local } fails { Invalid, morcego.client.Error, morcego.radio.Error, std.sys.IoError } {
     match c {
+        .Window { tune: station, screenshot } => {
+            try { morcego.window.run(place()?, morcego.window.Options { station_hz: station, screenshot: screenshot.clone() })? } catch {
+                morcego.window.Error.NoWindow => fail Invalid { why: "could not open a window" },
+                _ => ?,
+            }
+        },
         .Devices => devices()?,
         .Record { freq, rate, samples, gain, device, file } => {
             let g = match gain {
@@ -295,9 +309,11 @@ priv fn run(c: Command) needs { morcego.radio.Radio, morcego.speaker.Speaker, Lo
 }
 
 pub fn main() -> u8 needs { Local } {
-    let c = try { cli.parse<Command>(std.os.args())? } catch { u => return cli.report(u) }
+    let args = std.os.args()
+    if args.is_empty() { args.push("window") }
+    let c = try { cli.parse<Command>(args)? } catch { u => return cli.report(u) }
     try {
-        provide { morcego.radio.RtlSys, morcego.radio.Radio.RtlSdr, morcego.speaker.SpeakerSys, morcego.speaker.Speaker.Native } { run(c)? }
+        provide { morcego.radio.RtlSys, morcego.radio.Radio.RtlSdr, morcego.speaker.SpeakerSys, morcego.speaker.Speaker.Native, morcego.window.ComfortSys, ui.WindowHost } { run(c)? }
         0
     } catch {
         Invalid { why } => complain(why),

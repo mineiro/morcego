@@ -7,14 +7,15 @@ It is a calmer, more modern take on what
 [SDR++](https://github.com/AlexandreRouma/SDRPlusPlus) does: one large spectrum
 and waterfall, direct manipulation, and settings that stay hidden until needed.
 
-**Status:** plays FM stations live from the command line, in mono, and lets other
-terminals change the station. Also records from the dongle, finds signals in
-recordings and turns them into WAV files. No window yet.
+**Status:** plays FM stations live, in mono, in a window with a spectrum and
+waterfall or from the command line. Also records from the dongle, finds signals
+in recordings and turns them into WAV files.
 
 ## Try it
 
 ```sh
 blood build
+./morcego                                          # the window
 ./morcego devices
 ./morcego play 88900000                            # Ctrl-C stops
 ./morcego tune 100800000                           # from another terminal
@@ -28,6 +29,24 @@ blood build
 `./morcego record --help` lists the options for rate, gain and length.
 Sharp peaks that move or vanish when you change the rate come from the dongle
 itself, not from the air.
+
+## The window
+
+The bat hangs above the station you hear, and orange always means what you are
+hearing, now or at that moment in the waterfall. A dotted orange line marks a
+station you asked for until the radio confirms it.
+
+| Do | To |
+|---|---|
+| Click or drag, anywhere | Tune |
+| Left, right | Step 0.1 MHz |
+| Scroll, or up and down | Zoom |
+| Scroll sideways | Move the view |
+| Type `88.9` or `889`, then Return | Go there |
+| Space | Mute, or wake the radio |
+
+It follows macOS's Reduce Motion setting. It starts on the last station you
+heard, or muted the first time.
 
 ## The helper
 
@@ -51,6 +70,9 @@ dongle itself, so it can't run while something is playing.
 - `wire.blood`: the messages between the helper and its clients.
 - `desk.blood`: who is connected and what the radio should be doing, with no sockets or devices.
 - `helper.blood`, `client.blood`: the two ends of the socket.
+- `band.blood`: what was heard lately and which part is in view, for any front end.
+- `paint.blood`, `screen.blood`: the window's pictures, contents and input, testable without a window.
+- `window.blood`, `native/comfort_macos.c`: the window itself.
 - `main.blood`: the command line.
 
 ## Roadmap
@@ -59,7 +81,7 @@ dongle itself, so it can't run while something is playing.
 2. Play an FM station from the command line.
 3. A helper that owns the dongle, so every front end can share it.
 4. The window: spectrum and waterfall, click to tune, scroll to zoom, type a
-   frequency to jump. Then finding stations, then playing back the waterfall.
+   frequency to jump. Next: finding stations, then playing back the waterfall.
 5. The terminal interface, and an MCP server for agents.
 6. Later: AM and airband, bookmarks, ADS-B.
 

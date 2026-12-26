@@ -1,0 +1,12 @@
+namespace morcego.wire
+
+test "a row keeps its levels to half a decibel" {
+    let row = Row.new(98_000_000, 98_300_000, false, [0.0, -42.3, -100.0, -200.0])
+    let back = std.json.decode<Reply>(encode(Reply.Row { row }))?
+    let ok = false
+    if back is .Row { row: r } {
+        let db = r.db()?
+        ok = r.centre_hz == 98_000_000 && db.len() == 4 && db[0] == 0.0 && (db[1] + 42.3).abs() <= 0.5 && db[2] == -100.0 && db[3] == -127.5
+    }
+    assert ok
+}

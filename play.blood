@@ -26,6 +26,14 @@ pub fn Pace.speed(mut p: Pace, queued: u64) -> f64 {
 priv const NEAREST_HZ: i64 = 200_000
 priv const FARTHEST_HZ: i64 = 900_000
 
+/// After the dongle moves, this much of what arrives was still heard at the old frequency: 80 ms.
+priv const STALE_BYTES: u64 = 5 * 65_536
+
+/// Bins in a line of the waterfall, 500 Hz apart.
+pub const BINS: u64 = 4096
+/// FFTs averaged into a line, which makes 62.5 lines a second.
+priv const LINE_FFTS: u64 = 8
+
 /// Where to centre the dongle for a station. Staying put avoids a break in the samples.
 pub fn centre_for(station_hz: u32, centre_hz: u32) -> u32 {
     let gap = (station_hz.to_i64() - centre_hz.to_i64()).abs()
@@ -40,7 +48,7 @@ priv fn receiver(want: morcego.desk.Want, centre_hz: u32) -> morcego.fm.Receiver
 /// second, and brings in new requests; it must not wait.
 pub fn play(mut desk: morcego.desk.Desk, first: morcego.desk.Want, pump: (mut morcego.desk.Desk) -> () fails E)
 needs { morcego.radio.Radio, morcego.speaker.Speaker }
-fails { morcego.fm.Error, morcego.radio.Error, morcego.speaker.Error, E } {
+fails { morcego.fm.Error, morcego.spectrum.Error, morcego.radio.Error, morcego.speaker.Error, E } {
     let on = first
     let dev = morcego.radio.Radio.open(on.device)?
     defer morcego.radio.Radio.close(move dev)
@@ -48,12 +56,13 @@ fails { morcego.fm.Error, morcego.radio.Error, morcego.speaker.Error, E } {
     let centre = tuned.freq_hz
     let gain = tuned.gain
     let rx = receiver(on, centre)?
+    let lines = morcego.spectrum.Flow.new(BINS, LINE_FFTS)?
     let out = morcego.speaker.Speaker.open(morcego.fm.AUDIO_RATE, CUSHION)?
     defer morcego.speaker.Speaker.close(move out)
     let stream = morcego.radio.Radio.start(dev)?
     defer morcego.radio.Radio.stop(move stream)
     desk.now = morcego.wire.State {}
-    desk.applied(on.station_hz, centre, gain)
+    desk.applied(on.station_hz, centre, gain, on.muted)
 
     let bytes: Vec<u8> = Vec.filled(BLOCK_BYTES, 0)
     let re: Vec<f32> = Vec.filled(BLOCK_BYTES / 2, 0.0)
@@ -62,17 +71,21 @@ fails { morcego.fm.Error, morcego.radio.Error, morcego.speaker.Error, E } {
     let pace = Pace {}
     let idle: u64 = 0
     let seen: u64 = 0
+    let stale: u64 = 0
     let clipped: f64 = 0.0
     loop {
         pump(mut desk)?
         let .Some(want) = desk.want else { break }
         if desk.changed {
             let centre_wanted = centre_for(want.station_hz, centre)
-            if centre_wanted != centre { centre = morcego.radio.Radio.tune(dev, centre_wanted)? }
+            if centre_wanted != centre {
+                centre = morcego.radio.Radio.tune(dev, centre_wanted)?
+                stale = STALE_BYTES
+            }
             if want.gain != on.gain { gain = morcego.radio.Radio.set_gain(dev, want.gain)? }
-            if want != on { rx = receiver(want, centre)? }
+            if want.station_hz != on.station_hz || want.deemphasis_us != on.deemphasis_us { rx = receiver(want, centre)? }
             on = want
-            desk.applied(on.station_hz, centre, gain)
+            desk.applied(on.station_hz, centre, gain, on.muted)
         }
         let n = morcego.radio.take(stream, mut bytes.items.slice_mut(0, BLOCK_BYTES), mut idle)?
         let fresh = bytes.view_of()[..n]
@@ -82,9 +95,17 @@ fails { morcego.fm.Error, morcego.radio.Error, morcego.speaker.Error, E } {
             if seen > 0 { desk.now.clipped = clipped / seen.to_f64() }
         }
         let count = morcego.iq.decode_cu8(fresh, mut re, mut im)
+        if stale > 0 {
+            // Silence, not a gap: the speakers still need their share.
+            for x in mut re { x = 0.0 }
+            for x in mut im { x = 0.0 }
+            stale -= std.num.min(n, stale)
+        } else if desk.watched() { lines.push(re.view_of()[..count], im.view_of()[..count]) { db => desk.show(db) }? }
         rx.set_speed(pace.speed(morcego.speaker.Speaker.queued(out)))
         sound.clear()
         rx.push(re.view_of()[..count], im.view_of()[..count], mut sound)
+        // Keep feeding the speakers, so the sound comes back at once.
+        if on.muted { for x in mut sound { x = 0.0 } }
         desk.now.frames += morcego.speaker.Speaker.write(out, sound)
         desk.now.gaps = morcego.speaker.Speaker.gaps(out)
         desk.now.lost_samples = morcego.radio.Radio.dropped(stream) / morcego.iq.CU8_BYTES

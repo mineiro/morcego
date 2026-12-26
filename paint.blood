@@ -1,0 +1,212 @@
+/// The window's pictures, as pixels.
+namespace morcego.paint
+
+pub const NIGHT: u32 = 0x0B0B0C
+pub const MOON: u32 = 0xE9E6DF
+pub const DIM: u32 = 0x7D7A75
+/// What you are listening to, and nothing else.
+pub const FRUIT: u32 = 0xFF7A3D
+
+/// RGBA, 8 bits each, alpha not premultiplied.
+pub struct Pix { pub w: u64, pub h: u64, pub px: Vec<u8> }
+
+pub fn Pix.new(w: u64, h: u64) -> Pix { Pix { w, h, px: Vec.filled(w * h * 4, 0) } }
+
+pub fn Pix.clear(mut p: Pix) { for x in mut p.px { x = 0 } }
+
+/// A square dot; big ones lose their corners and look round.
+pub fn Pix.dot(mut p: Pix, x: i64, y: i64, size: i64, rgb: u32, a: f32) {
+    let alpha = (std.f32.clamp(a, 0.0, 1.0) * 255.0).to_u8()
+    for dy in 0..size {
+        for dx in 0..size {
+            let xx = x + dx
+            let yy = y + dy
+            if xx < 0 || yy < 0 || xx >= p.w.to_i64() || yy >= p.h.to_i64() { continue }
+            if size >= 4 && (dx == 0 || dx == size - 1) && (dy == 0 || dy == size - 1) { continue }
+            let at = (yy.to_u64() * p.w + xx.to_u64()) * 4
+            p.px[at] = (rgb >> 16).to_u8()
+            p.px[at + 1] = (rgb >> 8).to_u8()
+            p.px[at + 2] = rgb.to_u8()
+            p.px[at + 3] = alpha
+        }
+    }
+}
+
+priv fn glyph(c: u8) -> [u8; 7] {
+    match c {
+        '0' => [14, 27, 27, 27, 27, 27, 14],
+        '1' => [12, 28, 12, 12, 12, 12, 30],
+        '2' => [30, 3, 3, 14, 24, 24, 31],
+        '3' => [30, 3, 3, 14, 3, 3, 30],
+        '4' => [27, 27, 27, 31, 3, 3, 3],
+        '5' => [31, 24, 24, 30, 3, 3, 30],
+        '6' => [14, 24, 24, 30, 27, 27, 14],
+        '7' => [31, 3, 3, 6, 12, 12, 12],
+        '8' => [14, 27, 27, 14, 27, 27, 14],
+        '9' => [14, 27, 27, 15, 3, 3, 14],
+        '_' => [0, 0, 0, 0, 0, 0, 31],
+        '-' => [0, 0, 0, 31, 0, 0, 0],
+        _ => [0, 0, 0, 0, 0, 12, 12],
+    }
+}
+
+priv const DIGIT_CELL: u64 = 14
+pub const DIGITS_H: f32 = 49.0
+
+/// Big digits made of dots.
+pub fn digits(text: str, rgb: u32) -> Pix {
+    let p = Pix.new(std.num.max(text.len(), 1) * 6 * DIGIT_CELL, 7 * DIGIT_CELL)
+    for i in 0..text.len() {
+        let g = glyph(text.byte(i))
+        for y in 0..7u64 {
+            for x in 0..5u64 {
+                if (g[y] >> (4 - x).to_u8()) & 1 == 0 { continue }
+                p.dot(((i * 6 + x) * DIGIT_CELL).to_i64(), (y * DIGIT_CELL).to_i64(), DIGIT_CELL.to_i64() - 2, rgb, 1.0)
+            }
+        }
+    }
+    p
+}
+
+/// The bat's box in points. Its pictures are twice as fine.
+pub const BAT_W: u64 = 160
+pub const BAT_H: u64 = 100
+priv const BAT_CELL: i64 = 10
+
+/// Right half of each pose, from the middle outwards: `#` bright, `+` dim, `-` a fold, `o` an eye.
+priv const HANG: [str; 19] = [" #", " #", "+++", "++##", "-++##", "-+++##", "-+++##", "-+++##", "-+++##", "-++##", "-++#", "####", "#####", "##o##", "#####", "+###", "  ###", "   ##", "   #"]
+priv const WINGS_UP: [str; 10] = ["            ##", "  #       ####", "  ##    ######", "####  ######+#", "#o#########++#", "#######+++#++#", "+####++++ #+ #", "+###+ ++  #", "+##   +", " #"]
+priv const WINGS_DOWN: [str; 10] = ["  #", "  ##", "####", "#o#####", "##########", "+####++++####", "+###+++++++###", "+##  ++ ++ +##", " #   +   +  ##", "             #"]
+
+@derive(Copy, Eq)
+pub enum Pose { Asleep, Awake, WingsUp, WingsDown }
+
+pub fn bat(mut p: Pix, pose: Pose) {
+    p.clear()
+    let mid = BAT_W.to_i64()
+    let flying = (pose is .WingsUp) || (pose is .WingsDown)
+    let rows: u64 = if flying { 10 } else { 19 }
+    let top: i64 = match pose { .WingsUp => 40, .WingsDown => 26, _ => 0 }
+    for y in 0..rows {
+        let line: str = match pose { .WingsUp => WINGS_UP[y].clone(), .WingsDown => WINGS_DOWN[y].clone(), _ => HANG[y].clone() }
+        for x in 0..line.len() {
+            let c = line.byte(x)
+            if c == ' ' { continue }
+            let rgb = if pose is .Asleep { DIM } else if c == 'o' { FRUIT } else { MOON }
+            let light: f32 = match c { '+' => 0.55, '-' => 0.25, _ => 1.0 }
+            let out = x.to_i64() * BAT_CELL
+            for left in [mid + out, mid - out - BAT_CELL] { p.dot(left, top + y.to_i64() * BAT_CELL, BAT_CELL - 2, rgb, light) }
+        }
+    }
+}
+
+priv fn channel(rgb: u32, shift: u32) -> f32 { ((rgb >> shift) & 255).to_f32() }
+
+/// Two 256-step RGBA ramps out of the dark: moonlight, then fruit. The top fifth glows white.
+pub fn ramps() -> Vec<u8> {
+    let out: Vec<u8> = []
+    for hue in [MOON, FRUIT] {
+        for i in 0..256u32 {
+            let t = i.to_f32() / 255.0
+            for shift in [16u32, 8, 0] {
+                let low = channel(NIGHT, shift)
+                let body = low + (channel(hue, shift) - low) * std.f32.min(t * 1.25, 1.0)
+                let hot = std.f32.max(t - 0.8, 0.0) * 4.0
+                out.push(std.f32.min(body + (255.0 - body) * hot, 255.0).to_u8())
+            }
+            out.push(255)
+        }
+    }
+    out
+}
+
+/// The waterfall. It only draws the lines it hasn't drawn yet, unless the view moved.
+pub struct Fall {
+    pub pix: Pix
+    priv ramp: Vec<u8>
+    priv view: morcego.band.View
+    priv count: u64
+}
+
+pub fn Fall.new() -> Fall { Fall { pix: Pix.new(1, 1), ramp: ramps(), view: morcego.band.View.around(0), count: 0 } }
+
+pub fn Fall.draw(mut f: Fall, heard: morcego.band.Heard, v: morcego.band.View, w: u64, h: u64) {
+    let fresh = heard.count - std.num.min(f.count, heard.count)
+    let all = v != f.view || w != f.pix.w || h != f.pix.h || fresh >= h
+    if w != f.pix.w || h != f.pix.h { f.pix = Pix.new(w, h) }
+    if !all && fresh > 0 { f.pix.px.copy_within(fresh * w * 4, 0, (h - fresh) * w * 4) }
+    for y in 0..(if all { h } else { fresh }) { f.line(heard, v, y) }
+    f.view = v
+    f.count = heard.count
+}
+
+priv fn Fall.line(mut f: Fall, heard: morcego.band.Heard, v: morcego.band.View, y: u64) {
+    let w = f.pix.w
+    let step = v.span / w.to_f64()
+    let line = heard.line(y)
+    for x in 0..w {
+        let shade: u64 = 0
+        if line is .Some(l) {
+            let hz = v.lo + step * x.to_f64()
+            shade = (heard.shade(l, hz, hz + step) ?? 0).to_u64()
+            // Only what was heard at that moment is orange.
+            if l.station_hz != 0 && (hz - l.station_hz.to_f64()).abs() < morcego.fm.HALF_CHANNEL_HZ { shade += 256 }
+        }
+        let at = (y * w + x) * 4
+        for c in 0..4u64 { f.pix.px[at + c] = f.ramp[shade * 4 + c] }
+    }
+}
+
+/// Height of the spectrum in points, and how much of its top belongs to the bat.
+pub const SPECTRUM_H: u64 = 264
+pub const PERCH_H: u64 = 104
+
+priv const PITCH: u64 = 8
+priv const TALLEST_DB: f32 = 50.0
+
+/// What the spectrum marks besides the signals.
+@derive(Copy)
+pub struct Marks {
+    /// The station that is really playing, or `None` for silence.
+    pub playing_hz: Option<u32>
+    /// Asked for, but not confirmed yet.
+    pub wanted_hz: Option<u32>
+    pub pointed_hz: Option<u32>
+}
+
+/// The wire the bat hangs from, the signals as columns of dots, and the marks. `p` is twice as fine
+/// as points.
+pub fn spectrum(mut p: Pix, heard: morcego.band.Heard, v: morcego.band.View, m: Marks) {
+    p.clear()
+    let cols = p.w / PITCH
+    let floor = p.h - PITCH * 2
+    let rows = (floor - PERCH_H * 2) / PITCH
+    for cx in 0..cols {
+        let x = (cx * PITCH).to_i64()
+        p.dot(x, 0, 3, MOON, 0.35)
+        let from = v.hz(cx.to_f64() / cols.to_f64())
+        let to = v.hz((cx + 1).to_f64() / cols.to_f64())
+        let lit = heard.level_between(from, to) / TALLEST_DB * rows.to_f32()
+        let mine = m.playing_hz is .Some(hz) && (from - hz.to_f64()).abs() < morcego.fm.HALF_CHANNEL_HZ
+        for r in 0..rows {
+            if r.to_f32() >= lit { break }
+            let near = 1.0 - (lit - r.to_f32()) / (rows.to_f32() * 0.9)
+            p.dot(x, (floor - (r + 1) * PITCH).to_i64(), if mine { 6 } else { 5 }, if mine { FRUIT } else { MOON }, 0.22 + 0.78 * near * near)
+        }
+    }
+    if m.playing_hz is .Some(hz) {
+        let left = (v.across(hz.to_f64() - morcego.fm.HALF_CHANNEL_HZ) * p.w.to_f64()).to_i64()
+        let right = (v.across(hz.to_f64() + morcego.fm.HALF_CHANNEL_HZ) * p.w.to_f64()).to_i64()
+        for x in left..right { p.dot(x, floor.to_i64() + 4, 3, FRUIT, 1.0) }
+        for x in [left, right - 3] { for y in 0..8i64 { p.dot(x, floor.to_i64() - 4 + y, 3, FRUIT, 1.0) } }
+    }
+    for (hz, rgb, light) in [(m.pointed_hz, MOON, 0.35f32), (m.wanted_hz, FRUIT, 0.9)] {
+        let .Some(at) = hz else { continue }
+        let x = (v.across(at.to_f64()) * p.w.to_f64()).to_i64()
+        let y = (PERCH_H * 2).to_i64()
+        while y < p.h.to_i64() {
+            p.dot(x - 1, y, 3, rgb, light)
+            y += PITCH.to_i64()
+        }
+    }
+}

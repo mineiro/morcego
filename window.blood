@@ -1,0 +1,164 @@
+/// The window itself: moves news from the helper to `screen`, and pictures to the display.
+namespace morcego.window
+
+pub extern service ComfortSys {
+    priv fn reduce_motion() -> i32 = "morcego_reduce_motion";
+}
+
+@derive(Copy, Eq, Show)
+pub enum Error { NoWindow }
+
+pub struct Options {
+    pub station_hz: Option<u32>
+    /// Save a picture here after a few seconds, then close.
+    pub screenshot: Option<str>
+}
+
+priv const SHOT_AFTER_S: f64 = 5.0
+
+bundle Local = { std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Unix }
+
+/// Remembers the last station between runs.
+priv fn memory(place: morcego.helper.Place) -> str { std.path.join(place.dir, "last-station") }
+
+priv fn remembered(place: morcego.helper.Place) -> Option<u32> needs { std.sys.Fs } {
+    let text: Option<str> = try std.sys.Fs.read_text(memory(place))
+    let hz: Option<u64> = try std.num.parse_u64((text ?? "").trim())
+    if hz is .Some(n) && n >= morcego.desk.FM_LOW_HZ.to_u64() && n <= morcego.desk.FM_HIGH_HZ.to_u64() { .Some(n.to_u32()) } else { .None }
+}
+
+/// Sends and receives whatever is ready, without waiting.
+priv fn exchange(mut line: morcego.client.Line, mut app: morcego.screen.App) needs { std.sys.Net, std.sys.Poll } fails { morcego.client.Error, std.sys.IoError } {
+    let out = std.mem.take(mut app.outbox)
+    for r in out { line.send(r)? }
+    while line.next(0)? is .Some(news) { app.hear(news) }
+}
+
+/// Connects if the app has something to say, passes messages both ways, and hangs up when the helper
+/// is gone.
+priv fn keep_in_touch(move line: Option<morcego.client.Line>, place: morcego.helper.Place, mut app: morcego.screen.App) -> Option<morcego.client.Line> needs { Local } {
+    let l = match move line {
+        .Some(l) => move l,
+        .None => {
+            if app.outbox.is_empty() { return .None }
+            let reached = try { morcego.client.connect(place, morcego.screen.NAME, true)? } catch {
+                std.sys.IoError { path, kind } => { app.lose("$path: ${kind.message()}"); .None },
+                e => { app.lose(e.message()); .None },
+            }
+            match move reached {
+                .Some(l) => move l,
+                .None => {
+                    app.outbox.clear()
+                    return .None
+                },
+            }
+        },
+    }
+    let fine: Option<()> = try exchange(mut l, mut app)
+    if fine.is_some() { return .Some(move l) }
+    morcego.client.Line.close(move l)
+    app.outbox.clear()
+    app.lose("the radio stopped unexpectedly")
+    .None
+}
+
+/// The pictures on display, uploaded when they change.
+priv struct Easel {
+    fall: morcego.paint.Fall
+    spectrum: morcego.paint.Pix
+    bat: morcego.paint.Pix
+    pose: Option<morcego.paint.Pose>
+    number: str
+}
+
+priv fn Easel.new() -> Easel {
+    Easel { fall: morcego.paint.Fall.new(), spectrum: morcego.paint.Pix.new(1, 1), bat: morcego.paint.Pix.new(morcego.paint.BAT_W * 2, morcego.paint.BAT_H * 2), pose: .None, number: "" }
+}
+
+priv fn Easel.paint(mut e: Easel, mut app: morcego.screen.App, mut sh: ui.Window, size: ui.Size) needs { ui.WindowHost } {
+    let w = std.f32.max(size.w, 64.0).to_u64()
+    app.art.fall_h = std.f32.max(size.h - morcego.screen.HEAD_H - morcego.screen.FOOT_H - morcego.screen.RULER_H - morcego.paint.SPECTRUM_H.to_f32(), 60.0)
+    e.fall.draw(app.heard, app.view, w, std.num.min(app.art.fall_h.to_u64(), morcego.band.LINES))
+    app.art.fall = sh.replace_image(app.art.fall, e.fall.pix.px, e.fall.pix.w, e.fall.pix.h)
+
+    if e.spectrum.w != w * 2 { e.spectrum = morcego.paint.Pix.new(w * 2, morcego.paint.SPECTRUM_H * 2) }
+    let marks = morcego.paint.Marks { playing_hz: app.playing_hz(), wanted_hz: app.wanted_hz, pointed_hz: app.pointed_hz }
+    morcego.paint.spectrum(mut e.spectrum, app.heard, app.view, marks)
+    app.art.spectrum = sh.replace_image(app.art.spectrum, e.spectrum.px, e.spectrum.w, e.spectrum.h)
+
+    let pose = app.pose()
+    if e.pose != .Some(pose) {
+        morcego.paint.bat(mut e.bat, pose)
+        app.art.bat = sh.replace_image(app.art.bat, e.bat.px, e.bat.w, e.bat.h)
+        e.pose = .Some(pose)
+    }
+    let number = app.number()
+    if number != e.number {
+        let p = morcego.paint.digits(number, if app.typed.is_empty() { morcego.paint.MOON } else { morcego.paint.FRUIT })
+        sh.release_image(app.art.digits)
+        app.art.digits = sh.upload_image(p.px, p.w, p.h)
+        app.art.digits_w = p.w.to_f32() / 2.0
+        e.number = move number
+    }
+}
+
+pub fn run(place: morcego.helper.Place, o: Options) needs { Local, ComfortSys, ui.WindowHost } fails { Error, std.sys.IoError } {
+    let sh = ui.Window.open(1180.0, 760.0, "Morcego", .Dark, ui.SurfaceMode.Standard { unified_toolbar: true, min_w_pt: 760.0, min_h_pt: 560.0 })
+    if !sh.is_open() { fail .NoWindow }
+    defer sh.close()
+    let w = ui.Scene.open<morcego.screen.Msg>(256, 1180.0, 760.0)
+    let last = if o.station_hz.is_some() { o.station_hz } else { remembered(place) }
+    let app = morcego.screen.App.new(last)
+    let easel = Easel.new()
+    let events: buf<ui.engine.HostEvent> = std.buf.filled<ui.engine.HostEvent>(16, ui.engine.HostEvent { kind: 0u32, mods: 0u32, a: 0, b: 0, t_ns: 0u64 })
+    let line: Option<morcego.client.Line> = .None
+    defer { if move line is .Some(l) { morcego.client.Line.close(move l) } }
+
+    let start = std.sys.Clock.now()
+    let before = start
+    let size = ui.Size { w: 0.0, h: 0.0 }
+    let said: u32 = 0
+    let comfort_at: u64 = 0
+    let open = true
+    while open {
+        let now = std.sys.Clock.now()
+        let seconds = std.f64.min((now - before).to_f64() / 1.0e9, 0.05)
+        before = now
+        if now >= comfort_at {
+            app.calm = ComfortSys.reduce_motion() != 0
+            comfort_at = now + 1_000_000_000
+        }
+
+        // The first frame goes up before the radio wakes, which takes a moment.
+        if size.w > 0.0 { line = keep_in_touch(move line, place, mut app) }
+        app.advance(seconds)
+
+        let vp = ui.Size { w: w.slab.v.vw, h: w.slab.v.vh }
+        if vp.w != size.w || vp.h != size.h {
+            size = vp
+            app.dirty = true
+        }
+        if app.dirty {
+            app.dirty = false
+            easel.paint(mut app, mut sh, size)
+            w.invalidate()
+            let kind = w.step_host_with(app, mut sh, morcego.screen.draw)
+            let _ = sh.present(mut w, kind, true)
+        }
+        if app.playing_hz() is .Some(hz) && hz != said {
+            let _ = sh.a11y_announce("${morcego.screen.mhz(hz)} megahertz", true)
+            said = hz
+        }
+        if o.screenshot is .Some(path) && (now - start).to_f64() / 1.0e9 > SHOT_AFTER_S {
+            let _ = sh.screenshot(path)
+            break
+        }
+        // New lines come 62 times a second while playing. Otherwise only the person can bring news.
+        let wait: u64 = if app.radio is .Off { 100 } else { 6 }
+        open = {
+            let into: [ui.engine.HostEvent] = std.buf.slice_mut<ui.engine.HostEvent>(mut events, 0u64, 16u64)
+            sh.poll_inputs_with(wait, mut into, mut w, mut app, ui.OutlineText { advance: 8.0 }, morcego.screen.draw, morcego.screen.on)
+        }
+    }
+    if !app.shy { std.sys.write_text(memory(place), "${app.station_hz}\n")? }
+}

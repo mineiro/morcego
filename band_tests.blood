@@ -1,0 +1,73 @@
+namespace morcego.band
+
+/// A quiet band with a station-wide block of signal around `station_hz`.
+pub fn scenery(centre_hz: u32, station_hz: u32, height: f32) -> Vec<f32> {
+    let db: Vec<f32> = Vec.filled(morcego.play.BINS, -90.0)
+    for i in 0..db.len() {
+        let hz = morcego.spectrum.bin_hz(i, db.len(), centre_hz.to_f64(), 2_048_000.0)
+        if (hz - station_hz.to_f64()).abs() < 80_000.0 { db[i] = -90.0 + height }
+    }
+    db
+}
+
+test "strength is the station's height above the noise, wherever the band is" {
+    let h = Heard.new()
+    for _ in 0..200u64 { h.push(98_000_000, 98_300_000, false, scenery(98_000_000, 98_300_000, 30.0)) }
+    assert (h.strength - 30.0).abs() < 0.5
+    h.push(98_000_000, 97_500_000, false, scenery(98_000_000, 98_300_000, 30.0))
+    assert h.strength.abs() < 0.5
+}
+
+test "signals stay over their frequency when the band moves" {
+    let h = Heard.new()
+    for _ in 0..100u64 { h.push(98_000_000, 98_300_000, false, scenery(98_000_000, 98_300_000, 30.0)) }
+    h.push(98_600_000, 98_300_000, false, scenery(98_600_000, 98_300_000, 30.0))
+    assert h.level_between(98_290_000.0, 98_310_000.0) > 28.0
+    assert h.level_between(98_890_000.0, 98_910_000.0) < 1.0
+    // Older lines too: each remembers where it was heard.
+    for age in [0u64, 1] {
+        let at = h.line(age)
+        assert at is .Some(l) && (h.shade(l, 98_300_000.0, 98_301_000.0) ?? 0) > 100 && h.shade(l, 98_600_000.0, 98_601_000.0) == .Some(0)
+    }
+    // The old line knows nothing of what the band now covers beyond its edge.
+    assert h.line(1) is .Some(l) && h.shade(l, 99_500_000.0, 99_501_000.0).is_none()
+}
+
+test "the past is as long as the ring, and no longer" {
+    let h = Heard.new()
+    assert h.line(0).is_none()
+    let db = scenery(98_000_000, 98_300_000, 30.0)
+    for i in 0..LINES + 5 { h.push(98_000_000, 98_300_000, i < 3, db) }
+    assert h.line(LINES - 1).is_some() && h.line(LINES).is_none()
+}
+
+test "zooming keeps the frequency under the pointer and never leaves the band" {
+    let v = View.around(98_000_000)
+    let under = v.hz(0.3)
+    v.zoom(0.3, 0.25, 98_000_000)
+    assert (v.hz(0.3) - under).abs() < 1.0 && v.span == 512_000.0
+    for _ in 0..50u64 { v.slide(-1.0, 98_000_000) }
+    assert v.lo == 98_000_000.0 - 1_024_000.0
+    v.zoom(0.5, 100.0, 98_000_000)
+    assert v == View.around(98_000_000)
+    v.zoom(0.5, 0.0001, 98_000_000)
+    assert v.span == NARROWEST_HZ
+}
+
+test "a retune brings the station into sight, smoothly" {
+    let v = View.around(98_000_000)
+    v.zoom(0.1, 0.1, 98_000_000)
+    v.follow(98_700_000, 98_000_000)
+    assert v.across(98_700_000.0) > 1.0
+    for _ in 0..200u64 { let _ = v.ease(0.016) }
+    assert v.lo == v.goal && (v.across(98_700_000.0) - 0.5).abs() < 0.01
+}
+
+test "a lone spike is not a station" {
+    let h = Heard.new()
+    let db: Vec<f32> = Vec.filled(morcego.play.BINS, -90.0)
+    // 98.3 MHz, and the bins it leaks into.
+    for i in 2646..2651u64 { db[i] = -50.0 }
+    for _ in 0..50u64 { h.push(98_000_000, 98_300_000, false, db) }
+    assert h.strength.abs() < 0.5
+}

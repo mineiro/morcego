@@ -15,10 +15,14 @@ pub enum Request {
     Hello { protocol: u32, name: str }
     /// Listen to a station. The sound lasts while at least one listener stays connected. Settings
     /// left out keep their current value.
-    Play { station_hz: u32, gain_tenths: Option<i32>, deemphasis_us: Option<u32>, device: Option<u32> }
+    Play { station_hz: u32, gain_tenths: Option<i32>, deemphasis_us: Option<u32>, device: Option<u32>, muted: Option<bool> }
     /// Change the station for everyone, without becoming a listener.
     Tune { station_hz: u32 }
     Status
+    /// Silence the speakers for everyone, but keep receiving.
+    Mute { on: bool }
+    /// Also get a `Reply.Row` for each moment received.
+    Watch { on: bool }
     /// Stop the sound for everyone.
     Stop
     /// Stop the sound and end the helper.
@@ -33,6 +37,7 @@ pub struct State {
     pub centre_hz: u32 = 0
     /// `None` is automatic.
     pub gain_tenths: Option<i32> = .None
+    pub muted: bool = false
     pub listeners: u64 = 0
     /// Who chose the station.
     pub tuned_by: str = ""
@@ -52,6 +57,33 @@ pub enum Reply {
     Welcome { protocol: u32, playing: bool }
     State { state: State }
     Refused { why: str }
+    Row { row: Row }
+}
+
+/// One line of the waterfall. It says where the radio was at that moment, so that a view drawn
+/// from rows stays true when a retune is under way.
+@derive(Eq, Show, std.Json)
+pub struct Row {
+    pub centre_hz: u32
+    pub station_hz: u32
+    pub muted: bool
+    /// Base64 of one byte per bin, lowest frequency first: half-decibels below full scale.
+    pub levels: str
+}
+
+priv const HALF_DB: f32 = 2.0
+
+pub fn Row.new(centre_hz: u32, station_hz: u32, muted: bool, db: [f32]) -> Row {
+    let bytes: Vec<u8> = Vec.with_capacity(db.len())
+    for x in db { bytes.push(std.f32.clamp(-x * HALF_DB, 0.0, 255.0).to_u8()) }
+    Row { centre_hz, station_hz, muted, levels: std.enc.base64_str(bytes, .Standard) }
+}
+
+/// Levels in decibels below full scale, so 0 is the loudest.
+pub fn Row.db(r: Row) -> Vec<f32> fails { std.Malformed } {
+    let out: Vec<f32> = []
+    for b in std.enc.base64_decode_vec(std.bytes.of_str(r.levels), .Standard)? { out.push(-(b.to_f32() / HALF_DB)) }
+    out
 }
 
 pub fn encode<T: std.Json>(x: T) -> str { "${std.json.encode(x)}\n" }

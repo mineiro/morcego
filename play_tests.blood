@@ -54,10 +54,11 @@ priv fn rehearse(fault: morcego.radio.Fault, broken: bool, mut desk: morcego.des
     let scloses = std.cell.Cell.new<u64>(0)
     let ok = false
     provide { morcego.radio.Radio.Fake(fault, opens, closes, sent, running), morcego.speaker.Speaker.Fake(broken, heard, sopens, scloses) } {
-        let first = morcego.desk.Want { device: 0, station_hz: 98_000_000, gain: .Auto, deemphasis_us: 75 }
+        let first = morcego.desk.Want { device: 0, station_hz: 98_000_000, gain: .Auto, deemphasis_us: 75, muted: false }
         desk.want = .Some(first)
         let got = try { play(mut desk, first) { mut d => pump(mut d) }?; true } catch {
             morcego.fm.Error.BadRate | morcego.fm.Error.OutOfBand => false,
+            morcego.spectrum.Error.BadSize | morcego.spectrum.Error.TooShort => false,
             morcego.speaker.Error { .. } => false,
             morcego.radio.Error.Busy { .. } | morcego.radio.Error.Refused { .. } | morcego.radio.Error.Driver { .. } | morcego.radio.Error.Missing { .. } | morcego.radio.Error.Lost => false,
         }
@@ -93,4 +94,25 @@ test "a failure anywhere still closes what was opened" {
     let mute = rehearse(morcego.radio.Fault.None, true, mut desk) { mut _d => () }
     assert !mute.ok && !desk.now.playing
     assert mute.radio == (1, 1)
+}
+test "no line claims to be from a frequency the dongle has only just moved to" {
+    let desk = morcego.desk.Desk.new()
+    let watcher = desk.join()
+    desk.receive(watcher, std.bytes.of_str(morcego.wire.encode(morcego.wire.Request.Hello { protocol: morcego.wire.PROTOCOL, name: "w" })))
+    desk.receive(watcher, std.bytes.of_str(morcego.wire.encode(morcego.wire.Request.Watch { on: true })))
+    let turns = std.cell.Cell.new<u64>(0)
+    let quiet = std.cell.Cell.new<u64>(0)
+    let got = rehearse(morcego.radio.Fault.None, false, mut desk) { mut d =>
+        turns.set(turns.get() + 1)
+        let said = d.clients[0].output.to_str() ?? ""
+        d.clients[0].output.clear()
+        if turns.get() == 20 && d.want is .Some(w) {
+            d.want = .Some(morcego.desk.Want { station_hz: 104_000_000, ..w })
+            d.changed = true
+        }
+        if turns.get() > 21 && quiet.get() == 0 && said.contains(r#""is":"row""#) { quiet.set(turns.get() - 21) }
+        if turns.get() == 80 { d.want = .None }
+    }
+    // The fake radio gives 30,000 bytes a turn, so 80 ms is 11 turns.
+    assert got.ok && quiet.get() >= 11 && quiet.get() < 20
 }

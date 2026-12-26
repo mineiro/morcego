@@ -21,11 +21,11 @@ priv fn heard(mut d: Desk, id: u64) -> str {
     said
 }
 
-priv fn listen(station_hz: u32) -> morcego.wire.Request { .Play { station_hz, gain_tenths: .None, deemphasis_us: .None, device: .None } }
+priv fn listen(station_hz: u32) -> morcego.wire.Request { .Play { station_hz, gain_tenths: .None, deemphasis_us: .None, device: .None, muted: .None } }
 
 /// Does what the radio would.
 priv fn obey(mut d: Desk) {
-    if d.want is .Some(w) { d.applied(w.station_hz, w.station_hz - 300_000, w.gain) } else { d.stopped(.None) }
+    if d.want is .Some(w) { d.applied(w.station_hz, w.station_hz - 300_000, w.gain, w.muted) } else { d.stopped(.None) }
 }
 
 test "messages survive arriving in pieces" {
@@ -73,10 +73,10 @@ test "a new listener keeps the settings it doesn't mention" {
     let d = Desk.new()
     let a = visitor(mut d, "a")
     let b = visitor(mut d, "b")
-    tell(mut d, a, .Play { station_hz: 98_000_000, gain_tenths: .Some(77), deemphasis_us: .Some(50), device: .Some(1) })
+    tell(mut d, a, .Play { station_hz: 98_000_000, gain_tenths: .Some(77), deemphasis_us: .Some(50), device: .Some(1), muted: .None })
     obey(mut d)
     tell(mut d, b, listen(99_000_000))
-    assert d.want == .Some(Want { device: 1, station_hz: 99_000_000, gain: .Tenths(77), deemphasis_us: 50 })
+    assert d.want == .Some(Want { device: 1, station_hz: 99_000_000, gain: .Tenths(77), deemphasis_us: 50, muted: false })
 }
 
 test "impossible requests are refused and change nothing" {
@@ -90,7 +90,7 @@ test "impossible requests are refused and change nothing" {
     tell(mut d, a, listen(98_000_000))
     obey(mut d)
     let _ = heard(mut d, a)
-    tell(mut d, a, .Play { station_hz: 98_000_000, gain_tenths: .None, deemphasis_us: .None, device: .Some(1) })
+    tell(mut d, a, .Play { station_hz: 98_000_000, gain_tenths: .None, deemphasis_us: .None, device: .Some(1), muted: .None })
     assert heard(mut d, a).contains("device 0 is playing")
     assert d.want is .Some(w) && w.device == 0
 }
@@ -131,4 +131,31 @@ test "a client that stops reading is dropped, not remembered forever" {
     let a = visitor(mut d, "a")
     for _ in 0..20_000u64 { tell(mut d, a, .Status) }
     assert d.clients[0].dismissed && d.clients[0].output.len() < 2 * 1024 * 1024
+}
+
+test "muting is shared and survives a retune" {
+    let d = Desk.new()
+    let a = visitor(mut d, "a")
+    let b = visitor(mut d, "b")
+    tell(mut d, a, listen(98_000_000))
+    obey(mut d)
+    let _ = heard(mut d, a)
+    tell(mut d, b, .Mute { on: true })
+    obey(mut d)
+    assert heard(mut d, a).contains(r#""muted":true"#)
+    tell(mut d, a, .Tune { station_hz: 99_000_000 })
+    assert d.want is .Some(w) && w.muted
+}
+
+test "rows go to watchers only, and wait for no one" {
+    let d = Desk.new()
+    let a = visitor(mut d, "a")
+    let b = visitor(mut d, "b")
+    tell(mut d, a, .Watch { on: true })
+    let _ = heard(mut d, a)
+    let db: Vec<f32> = Vec.filled(4096, -60.0)
+    d.show(db)
+    assert heard(mut d, b).is_empty() && heard(mut d, a).contains(r#""is":"row""#)
+    for _ in 0..1000u64 { d.show(db) }
+    assert !d.clients[0].dismissed && d.clients[0].output.len() < 100_000
 }

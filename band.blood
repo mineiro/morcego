@@ -1,0 +1,171 @@
+/// What the radio has heard lately, and which part of it is in view. Pure code, for any front end.
+namespace morcego.band
+
+/// Lines kept, about 16 seconds.
+pub const LINES: u64 = 1024
+priv const BIN_HZ: f64 = 500.0
+priv const HALF_BAND_HZ: f64 = 1_024_000.0
+
+/// Half the width of the part of a channel that always carries power.
+priv const CORE_HZ: f64 = 60_000.0
+/// A lone spike is interference, not a station, so its bins don't count towards strength.
+priv const SPIKE_BINS: u64 = 8
+
+/// Shades start this far above the noise, and gain this much per dB.
+priv const QUIET_DB: f32 = 2.5
+priv const SHADE_PER_DB: f32 = 6.0
+
+pub struct Heard {
+    /// A ring of lines, each a shade per bin.
+    priv shades: Vec<u8>
+    priv centres: Vec<u32>
+    /// The station played during each line, or 0 for silence.
+    priv stations: Vec<u32>
+    /// Lines ever received.
+    pub count: u64 = 0
+    /// Smoothed height above the noise in dB, per bin around `centre_hz`.
+    priv level: Vec<f32>
+    pub centre_hz: u32 = 0
+    /// Smoothed power of the station playing, in dB above the noise around it.
+    pub strength: f32 = 0.0
+    priv measured_hz: u32 = 0
+}
+
+pub fn Heard.new() -> Heard {
+    Heard {
+        shades: Vec.filled(LINES * morcego.play.BINS, 0)
+        centres: Vec.filled(LINES, 0)
+        stations: Vec.filled(LINES, 0)
+        level: Vec.filled(morcego.play.BINS, 0.0)
+    }
+}
+
+/// The bin that holds `hz`, as a fraction; outside `0..BINS` it isn't in the band.
+priv fn bin_at(hz: f64, centre_hz: u32) -> f64 { (hz - centre_hz.to_f64() + HALF_BAND_HZ) / BIN_HZ }
+
+pub fn Heard.push(mut h: Heard, centre_hz: u32, station_hz: u32, muted: bool, db: [f32]) {
+    if db.len() != morcego.play.BINS { return }
+    if centre_hz != h.centre_hz { h.recentre(centre_hz) }
+    let floor = morcego.spectrum.noise_floor(db)
+    let row = h.count % LINES
+    let at = row * morcego.play.BINS
+    for i in 0..db.len() {
+        let over = std.f32.max(db[i] - floor, 0.0)
+        h.shades[at + i] = std.f32.clamp((over - QUIET_DB) * SHADE_PER_DB, 0.0, 255.0).to_u8()
+        // Up fast, down slowly.
+        h.level[i] += (if over > h.level[i] { 0.4 } else { 0.1 }) * (over - h.level[i])
+    }
+    h.centres[row] = centre_hz
+    h.stations[row] = if muted { 0 } else { station_hz }
+    h.count += 1
+
+    let from = std.f64.max(bin_at(station_hz.to_f64() - CORE_HZ, centre_hz), 0.0).to_u64()
+    let to = std.num.min(std.f64.max(bin_at(station_hz.to_f64() + CORE_HZ, centre_hz), 0.0).to_u64(), db.len())
+    if from + SPIKE_BINS >= to { return }
+    let core = db[from..to].to_vec()
+    core.sort_by { a, b => if a < b { .Less } else if a > b { .Greater } else { .Equal } }
+    let power: f64 = 0.0
+    for x in core.view_of()[..core.len() - SPIKE_BINS] { power += std.f64.pow(10.0, (x - floor).to_f64() / 10.0) }
+    let now = (10.0 * std.f64.log10(power / (core.len() - SPIKE_BINS).to_f64())).to_f32()
+    let fresh = station_hz != h.measured_hz
+    h.measured_hz = station_hz
+    h.strength = if fresh { now } else { h.strength + 0.05 * (now - h.strength) }
+}
+
+/// Keeps the levels over their frequencies when the band moves.
+priv fn Heard.recentre(mut h: Heard, centre_hz: u32) {
+    let shift = ((centre_hz.to_f64() - h.centre_hz.to_f64()) / BIN_HZ).round().to_i64()
+    let old = h.level.clone()
+    for i in 0..old.len() {
+        let j = i.to_i64() + shift
+        h.level[i] = if j >= 0 && j < old.len().to_i64() { old[j.to_u64()] } else { 0.0 }
+    }
+    h.centre_hz = centre_hz
+}
+
+/// The highest level between two frequencies, in dB above the noise.
+pub fn Heard.level_between(h: Heard, from_hz: f64, to_hz: f64) -> f32 {
+    let from = bin_at(from_hz, h.centre_hz)
+    let to = std.f64.max(bin_at(to_hz, h.centre_hz), from + 1.0)
+    let top: f32 = 0.0
+    for i in std.f64.clamp(from, 0.0, h.level.len().to_f64()).to_u64()..std.f64.clamp(to, 0.0, h.level.len().to_f64()).to_u64() {
+        top = std.f32.max(top, h.level[i])
+    }
+    top
+}
+
+/// A line of the waterfall, `age` lines back.
+@derive(Copy)
+pub struct Line { priv at: u64, pub centre_hz: u32, pub station_hz: u32 }
+
+pub fn Heard.line(h: Heard, age: u64) -> Option<Line> {
+    if age >= std.num.min(h.count, LINES) { return .None }
+    let row = (h.count - 1 - age) % LINES
+    .Some(Line { at: row * morcego.play.BINS, centre_hz: h.centres[row], station_hz: h.stations[row] })
+}
+
+/// The shade between two frequencies: the brightest bin, or a blend when zoomed in past the bins.
+/// `None` where the radio wasn't listening.
+@inline
+pub fn Heard.shade(h: Heard, l: Line, from_hz: f64, to_hz: f64) -> Option<u8> {
+    let from = bin_at(from_hz, l.centre_hz)
+    let to = bin_at(to_hz, l.centre_hz)
+    if from < 0.0 || to >= (morcego.play.BINS - 1).to_f64() { return .None }
+    let i = from.to_u64()
+    if to - from <= 1.0 {
+        let k = from - i.to_f64()
+        return .Some((h.shades[l.at + i].to_f64() * (1.0 - k) + h.shades[l.at + i + 1].to_f64() * k).to_u8())
+    }
+    let top: u8 = 0
+    for j in i..to.to_u64() { if h.shades[l.at + j] > top { top = h.shades[l.at + j] } }
+    .Some(top)
+}
+
+/// The frequencies on screen. `lo` eases towards `goal`.
+@derive(Copy, Eq)
+pub struct View { pub lo: f64, pub span: f64, pub goal: f64 }
+
+pub const WIDEST_HZ: f64 = 2_048_000.0
+pub const NARROWEST_HZ: f64 = 200_000.0
+
+pub fn View.around(centre_hz: u32) -> View {
+    let lo = centre_hz.to_f64() - HALF_BAND_HZ
+    View { lo, span: WIDEST_HZ, goal: lo }
+}
+
+pub fn View.hz(v: View, across: f64) -> f64 { v.lo + v.span * across }
+pub fn View.across(v: View, hz: f64) -> f64 { (hz - v.lo) / v.span }
+
+/// Zooms around a point, `across` the view from 0 to 1.
+pub fn View.zoom(mut v: View, across: f64, by: f64, centre_hz: u32) {
+    let hz = v.hz(across)
+    v.span = std.f64.clamp(v.span * by, NARROWEST_HZ, WIDEST_HZ)
+    v.lo = v.within(hz - v.span * across, centre_hz)
+    v.goal = v.lo
+}
+
+pub fn View.slide(mut v: View, across: f64, centre_hz: u32) {
+    v.lo = v.within(v.lo + v.span * across, centre_hz)
+    v.goal = v.lo
+}
+
+/// The nearest place to `lo` that shows only what the radio hears.
+priv fn View.within(v: View, lo: f64, centre_hz: u32) -> f64 {
+    let least = centre_hz.to_f64() - HALF_BAND_HZ
+    std.f64.clamp(lo, least, least + WIDEST_HZ - v.span)
+}
+
+/// Heads for the band around `centre_hz`, with `station_hz` in sight.
+pub fn View.follow(mut v: View, station_hz: u32, centre_hz: u32) {
+    let at = (station_hz.to_f64() - v.goal) / v.span
+    let lo = if at < 0.08 || at > 0.92 { station_hz.to_f64() - v.span / 2.0 } else { v.goal }
+    v.goal = v.within(lo, centre_hz)
+}
+
+/// Moves closer to the goal. Returns whether it moved.
+pub fn View.ease(mut v: View, seconds: f64) -> bool {
+    if v.lo == v.goal { return false }
+    v.lo += (v.goal - v.lo) * std.f64.min(seconds * 12.0, 1.0)
+    if (v.goal - v.lo).abs() < v.span / 4000.0 { v.lo = v.goal }
+    true
+}

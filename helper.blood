@@ -167,6 +167,7 @@ needs { morcego.radio.Radio, morcego.speaker.Speaker, std.sys.Net, std.sys.Unix,
     } catch {
         std.sys.IoError { path, kind } => fail std.sys.IoError { path, kind },
         morcego.fm.Error.BadRate | morcego.fm.Error.OutOfBand => .Some("can't receive ${want.station_hz} Hz"),
+        morcego.spectrum.Error.BadSize | morcego.spectrum.Error.TooShort => .Some("could not measure the spectrum"),
         morcego.speaker.Error { code } => .Some(morcego.speaker.Error { code }.message()),
         e => .Some(e.message()),
     }
