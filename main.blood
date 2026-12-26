@@ -92,6 +92,8 @@ pub enum Command {
     }
     /// Stop the sound everywhere.
     Stop
+    /// Let an agent use the radio, as an MCP server on standard input and output.
+    Mcp
     /// Run the background helper that owns the dongle. Other commands start it when they need it.
     Helper
 }
@@ -255,38 +257,14 @@ pub fn tune(station: u32) needs { Local } fails { Invalid, morcego.client.Error,
 }
 
 pub fn scan(json: bool) needs { Local } fails { Invalid, morcego.client.Error, std.sys.IoError } {
-    let place = place()?
-    let .Some(line) = morcego.client.connect(place, "morcego scan", true)? else { return }
-    defer morcego.client.Line.close(move line)
-    if !line.ask(.Status)?.playing {
-        // The radio has to be on, but nobody asked for sound.
-        let _ = line.ask(.Play { station_hz: 98_000_000, gain_tenths: .None, deemphasis_us: .None, device: .None, muted: .Some(true) })?
+    let stations = morcego.client.scan(place()?, "morcego scan")?
+    if json {
+        std.sys.Stdio.write_out(morcego.wire.encode(stations))?
+        return
     }
-    let _ = line.ask(.Scan)?
-    loop {
-        match line.next(SCAN_NS)? {
-            .Some(.Finds { stations, done: true, .. }) => {
-                let book = morcego.book.load(place)
-                book.found = stations.clone()
-                morcego.book.save(place, book)?
-                if json { std.sys.Stdio.write_out(morcego.wire.encode(stations))? } else {
-                    if stations.is_empty() { std.sys.Stdio.eprintln("Nothing answered. Try moving the antenna.") }
-                    for f in stations { std.sys.Stdio.write_out("${morcego.screen.mhz(f.hz)} MHz  ${std.text.fmt_f32_fixed(f.db, 0)} dB above the noise\n")? }
-                }
-                return
-            },
-            .Some(.State { state }) => if !state.scanning {
-                let why: str = (state.trouble ?? "someone chose a station, which ended the scan").clone()
-                fail morcego.client.Error.Refused { why }
-            },
-            .None => fail morcego.client.Error.Gone,
-            _ => {},
-        }
-    }
+    if stations.is_empty() { std.sys.Stdio.eprintln("Nothing answered. Try moving the antenna.") }
+    for f in stations { std.sys.Stdio.write_out("${morcego.screen.mhz(f.hz)} MHz  ${std.text.fmt_f32_fixed(f.db, 0)} dB above the noise\n")? }
 }
-
-/// Longer than this without news, a scan has failed.
-priv const SCAN_NS: u64 = 5_000_000_000
 
 priv fn current() -> morcego.wire.State needs { Local } fails { Invalid, morcego.client.Error, std.sys.IoError } {
     let .Some(line) = morcego.client.connect(place()?, "morcego status", false)? else { return morcego.wire.State {} }
@@ -346,6 +324,11 @@ priv fn run(c: Command) needs { morcego.radio.Radio, morcego.speaker.Speaker, mo
         .Scan { json } => scan(json)?,
         .Status { json } => status(json)?,
         .Stop => stop()?,
+        .Mcp => try { morcego.agent.run(place()?)? } catch {
+            mcp.Error { message, .. } => fail Invalid { why: message.clone() },
+            mcp.stdio.Error { message, .. } => fail Invalid { why: message.clone() },
+            _ => ?,
+        },
         .Helper => morcego.helper.run(place()?)?,
     }
 }

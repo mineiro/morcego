@@ -57,13 +57,25 @@ heard. The first time, it stays silent, finds stations and waits by the stronges
 
 The wire at the top is the whole band, 76 to 108 MHz. Each station that answered
 the last scan stands on it, as tall as it is strong. A scan takes about 4 seconds,
-and the sound pauses meanwhile. It keeps what rises 6 dB above the noise, so a
-better antenna finds more.
+and the sound pauses meanwhile. It keeps what rises 6 dB above the noise and
+holds steady, as FM does and interference doesn't. A better antenna finds more.
 
 Morcego keeps everything the dongle heard in the last 8 seconds, not just the
 station you were on. While you hold R, move the pointer to go to another moment
 or another station. Away from the waterfall, R repeats the last 4 seconds. The
 sound is shared, so everyone hears the replay.
+
+## Agents
+
+`./morcego mcp` is an MCP server on standard input and output. To add it to
+Claude Code:
+
+    claude mcp add morcego -- /path/to/morcego mcp
+
+It has six tools: `status`, `scan`, `play`, `replay`, `mute` and `stop`. An agent
+gives orders but never keeps the sound going. If the radio is off, `play` opens
+the window, so there is always something you can close. Everyone listening sees
+which agent chose the station.
 
 ## The helper
 
@@ -89,6 +101,7 @@ dongle itself, so it can't run while something is playing.
 - `helper.blood`, `client.blood`: the two ends of the socket.
 - `band.blood`: what was heard lately and which part is in view, for any front end.
 - `past.blood`: the last seconds of raw samples, for replays.
+- `agent.blood`: the MCP server.
 - `find.blood`, `book.blood`: finding stations, and remembering them.
 - `paint.blood`, `screen.blood`: the window's pictures, contents and input, testable without a window.
 - `window.blood`, `native/comfort_macos.c`: the window itself.
@@ -101,7 +114,7 @@ dongle itself, so it can't run while something is playing.
 3. A helper that owns the dongle, so every front end can share it.
 4. The window: spectrum and waterfall, click to tune, scroll to zoom, type a
    frequency to jump. Finding stations, and playing back the waterfall.
-5. The terminal interface, and an MCP server for agents.
+5. An MCP server for agents, and the terminal interface.
 6. Later: AM and airband, bookmarks, ADS-B.
 
 macOS comes first, then Linux.

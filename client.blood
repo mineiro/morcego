@@ -164,3 +164,60 @@ needs { std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Process, s
     }
     fail .NoStart { log: place.log() }
 }
+
+/// Longer than this without news, a scan has failed.
+priv const SCAN_NS: u64 = 5_000_000_000
+
+/// Finds the stations on the air and puts them in the book. Turns the radio on, silent, if it is off.
+pub fn scan(place: morcego.helper.Place, name: str) -> Vec<morcego.find.Found>
+needs { std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Unix } fails { Error, std.sys.IoError } {
+    let .Some(line) = connect(place, name, true)? else { fail .Gone }
+    defer Line.close(move line)
+    if !line.ask(.Status)?.playing {
+        let _ = line.ask(.Play { station_hz: 98_000_000, gain_tenths: .None, deemphasis_us: .None, device: .None, muted: .Some(true) })?
+    }
+    let _ = line.ask(.Scan)?
+    loop {
+        match line.next(SCAN_NS)? {
+            .Some(.Finds { stations, done: true, .. }) => {
+                let book = morcego.book.load(place)
+                book.found = stations.clone()
+                morcego.book.save(place, book)?
+                return stations.clone()
+            },
+            .Some(.State { state }) => if !state.scanning {
+                let why: str = (state.trouble ?? "someone chose a station, which ended the scan").clone()
+                fail .Refused { why }
+            },
+            .None => fail .Gone,
+            _ => {},
+        }
+    }
+}
+
+/// Rows to average for a steady measurement: a quarter of a second.
+priv const MEASURE_ROWS: u64 = 16
+
+/// How far the station that is playing rises above the noise, in dB, or `None` if the radio can't
+/// tell now.
+pub fn Line.measure(mut l: Line) -> Option<f32> needs { std.sys.Net, std.sys.Poll } fails { Error, std.sys.IoError } {
+    l.send(.Watch { on: true })?
+    let sum: f32 = 0.0
+    let rows: u64 = 0
+    // Rows pause while the dongle settles, so give up only after a real silence.
+    while rows < MEASURE_ROWS {
+        match l.next(1_000_000_000)? {
+            .Some(.Row { row }) => {
+                let db = row.db() catch { std.Malformed { .. } => fail .Gone }
+                let floor = morcego.spectrum.noise_floor(db)
+                let up = morcego.find.height(db, floor, row.station_hz.to_f64(), row.centre_hz.to_f64(), morcego.play.RATE.to_f64())
+                sum += up ?? 0.0
+                rows += 1
+            },
+            .None => break,
+            _ => {},
+        }
+    }
+    l.send(.Watch { on: false })?
+    if rows == 0 { .None } else { .Some(sum / rows.to_f32()) }
+}

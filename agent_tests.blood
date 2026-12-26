@@ -1,0 +1,77 @@
+/// The real server against a real helper, with a fake radio.
+namespace morcego.agent
+
+priv fn call(session: str, args: str) -> str { "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"$session\",\"arguments\":$args}}" }
+
+/// Calls a tool the way an agent does and returns the answer as text.
+priv fn use_tool(place: morcego.helper.Place, tool: str, args: str) -> str needs { Local } fails { mcp.Error } {
+    let s = mcp.Session.new(mcp.Session.Config.new("t", "1"), catalog()?)?
+    let _ = s.feed(std.bytes.of_str("{\"jsonrpc\":\"2.0\",\"id\":0,\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2025-11-25\",\"capabilities\":{},\"clientInfo\":{\"name\":\"robin\",\"version\":\"1\"}}}"))
+    let _ = s.take_outbound()
+    if s.feed(std.bytes.of_str(call(tool, args))) is .Some(.CallTool { call: c }) { let _ = s.reply_tool(c.id, answer(place, "robin", c)) }
+    let said = ""
+    for o in s.take_outbound() { said.push(o.bytes.to_str() ?? "") }
+    said
+}
+
+test "agents see a radio that is off as off, and bad requests as errors" {
+    provide { std.sys.Host } {
+        let place = morcego.helper.Place { dir: "/tmp/morcego-agent-${std.sys.Process.pid()}" }
+        assert use_tool(place, "status", "{}")?.contains(r#""playing":false"#)
+        assert use_tool(place, "mute", r#"{"on":true}"#)?.contains("the radio is off")
+        assert use_tool(place, "play", r#"{"mhz":889}"#)?.contains("64 to 108")
+        assert use_tool(place, "play", r#"{"station":88.9}"#)?.contains("don't fit")
+        assert use_tool(place, "sing", "{}")?.contains("unknown tool")
+    }
+}
+
+/// Connects once the helper is up.
+priv fn arrive(place: morcego.helper.Place) -> Option<morcego.client.Line> needs { Local } fails { morcego.client.Error, std.sys.IoError } {
+    for _ in 0..200u64 {
+        if morcego.client.connect(place, "listener", false)? is .Some(line) { return .Some(move line) }
+        std.sys.Clock.sleep(std.time.millis(10))
+    }
+    .None
+}
+
+/// Uses a radio that someone is listening to. Returns how many answers were right.
+priv fn work(place: morcego.helper.Place) -> u64 needs { Local } fails { mcp.Error, morcego.client.Error, std.sys.IoError } {
+    let .Some(line) = arrive(place)? else { return 0 }
+    defer morcego.client.Line.close(move line)
+    let _ = line.ask(.Play { station_hz: 98_000_000, gain_tenths: .None, deemphasis_us: .None, device: .None, muted: .Some(true) })?
+    let good: u64 = 0
+    let tuned = use_tool(place, "play", r#"{"mhz":99.1}"#)?
+    if tuned.contains(r#""mhz":99.1"#) && tuned.contains(r#""chosen_by":"robin""#) && tuned.contains(r#""muted":false"#) && tuned.contains("signal_db") { good += 1 }
+    if use_tool(place, "replay", r#"{"seconds_ago":0.1}"#)?.contains(r#""replaying":false"#) { good += 1 }
+    if use_tool(place, "replay", r#"{"seconds_ago":1,"mhz":90}"#)?.contains("out of reach") { good += 1 }
+    if use_tool(place, "scan", "{}")?.contains(r#""stations":["#) { good += 1 }
+    if use_tool(place, "stop", "{}")?.contains(r#""playing":false"#) { good += 1 }
+    good
+}
+
+test "an agent tunes, replays, scans and stops a radio someone else listens to" {
+    let count = std.cell.Cell.new<u64>(0)
+    let closes = std.cell.Cell.new<u64>(0)
+    let sent = std.cell.Cell.new<u64>(0)
+    let running = std.cell.Cell.new<bool>(false)
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let dir = "/tmp/morcego-agent-b${std.sys.Process.pid()}"
+        std.sys.Fs.make_dir_all(dir)?
+        defer std.sys.Fs.remove_tree(dir)?
+        let good: u64 = 0
+        let ended: Option<()> = .None
+        scope {
+            let guest = fork {
+                provide { std.sys.Unix.Live } {
+                    let n: Option<u64> = try work(morcego.helper.Place { dir: dir.clone() })
+                    n ?? 100
+                }
+            }
+            provide { morcego.radio.Radio.Fake(morcego.radio.Fault.None, count, closes, sent, running), morcego.speaker.Speaker.Fake(false, count, count, closes) } {
+                ended = try morcego.helper.run(morcego.helper.Place { dir: dir.clone() }, 500_000_000)
+            }
+            good = std.tasks.Task.join_ok(move guest)
+        }
+        assert good == 5 && ended.is_some()
+    }
+}

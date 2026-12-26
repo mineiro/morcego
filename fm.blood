@@ -145,12 +145,36 @@ pub fn Receiver.new(rate: u32, offset_hz: f64, deemphasis_us: f64) -> Receiver f
     }
 }
 
+/// How much the strength of a channel wavers, relative to its mean. FM keeps a steady strength, so a
+/// clear station is near 0, and noise is near 0.52. Needs a few thousand samples.
+pub fn wavering(rate: u32, offset_hz: f64, re: [f32], im: [f32]) -> f32 fails { Error } {
+    let rx = Receiver.new(rate, offset_hz, 75.0)?
+    let chan_re: Vec<f32> = []
+    let chan_im: Vec<f32> = []
+    rx.channel(re, im, mut chan_re, mut chan_im)
+    let sum: f64 = 0.0
+    let squares: f64 = 0.0
+    let n: u64 = 0
+    // The first outputs come from a filter that is still filling.
+    for i in SETTLE..chan_re.len() {
+        let p = (chan_re[i] * chan_re[i] + chan_im[i] * chan_im[i]).to_f64()
+        sum += p.sqrt()
+        squares += p
+        n += 1
+    }
+    if n == 0 || sum == 0.0 { return 1.0 }
+    let mean = sum / n.to_f64()
+    std.f64.max(squares / n.to_f64() / (mean * mean) - 1.0, 0.0).sqrt().to_f32()
+}
+
+priv const SETTLE: u64 = 32
+
 /// Makes the audio play this many times faster from the next `push` on: 1.001 gives 0.1% less of it.
 /// Live playback uses this to keep the dongle's clock and the sound card's in step.
 pub fn Receiver.set_speed(mut r: Receiver, speed: f64) { r.speed = std.f64.clamp(speed, 0.5, 2.0) }
 
-/// Takes the next samples, in blocks of any size, and appends the audio they complete to `out`.
-pub fn Receiver.push(mut r: Receiver, re: [f32], im: [f32], mut out: Vec<f32>) {
+/// Brings the station to 0 Hz and removes everything else.
+priv fn Receiver.channel(mut r: Receiver, re: [f32], im: [f32], mut chan_re: Vec<f32>, mut chan_im: Vec<f32>) {
     let n = std.num.min(re.len(), im.len())
     let mixed_re: Vec<f32> = Vec.with_capacity(n)
     let mixed_im: Vec<f32> = Vec.with_capacity(n)
@@ -162,10 +186,15 @@ pub fn Receiver.push(mut r: Receiver, re: [f32], im: [f32], mut out: Vec<f32>) {
         mixed_im.push(re[i] * sin + im[i] * cos)
         r.turns = (r.turns + r.step).fract()
     }
-    let chan_re: Vec<f32> = []
-    let chan_im: Vec<f32> = []
     r.re.push(mixed_re, mut chan_re)
     r.im.push(mixed_im, mut chan_im)
+}
+
+/// Takes the next samples, in blocks of any size, and appends the audio they complete to `out`.
+pub fn Receiver.push(mut r: Receiver, re: [f32], im: [f32], mut out: Vec<f32>) {
+    let chan_re: Vec<f32> = []
+    let chan_im: Vec<f32> = []
+    r.channel(re, im, mut chan_re, mut chan_im)
 
     // The turn between neighbouring samples is the frequency, which is the audio.
     let wide: Vec<f32> = Vec.with_capacity(chan_re.len())

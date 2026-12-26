@@ -1,0 +1,249 @@
+/// Morcego for agents: an MCP server on standard input and output. It only gives orders to the
+/// helper, so the sound never depends on it. Whoever listens sees which agent did what.
+namespace morcego.agent
+
+bundle Local = { std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Unix }
+
+priv const GUIDE: str = "Morcego is an FM radio on the user's computer, with a real antenna. The user hears what it plays; you can't. Start with `status`. `scan` finds what is on the air. Changing the station or replaying is heard by everyone listening, and the window shows that it was you. Frequencies are in MHz, like 88.9."
+
+/// How long the window gets to start the radio.
+priv const START_NS: u64 = 12_000_000_000
+
+@derive(Eq, Show, std.Json)
+pub struct Station {
+    pub mhz: f64
+    /// Height above the noise.
+    pub signal_db: f64
+    pub signal: str
+}
+
+@derive(Eq, Show, std.Json)
+pub struct Report {
+    pub playing: bool
+    @std.Json(omit_empty: true)
+    pub mhz: Option<f64> = .None
+    /// How well the station comes in: strong, fair, faint or nothing.
+    @std.Json(omit_empty: true)
+    pub signal: Option<str> = .None
+    @std.Json(omit_empty: true)
+    pub signal_db: Option<f64> = .None
+    pub muted: bool = false
+    pub scanning: bool = false
+    pub replaying: bool = false
+    /// Who chose the station.
+    @std.Json(omit_empty: true)
+    pub chosen_by: Option<str> = .None
+    pub listeners: u64 = 0
+    /// What the last scan found.
+    pub stations: Vec<Station> = []
+    /// Frequencies the user marked as favourites.
+    pub favourites: Vec<f64> = []
+}
+
+@derive(Eq, Show, std.Json)
+pub struct Finds { pub stations: Vec<Station> }
+
+@derive(Copy, std.Json)
+@std.Json(deny_unknown_fields)
+priv struct Nothing {}
+
+@derive(Copy, std.Json)
+@std.Json(deny_unknown_fields)
+priv struct PlayArgs { mhz: f64 }
+
+@derive(Copy, std.Json)
+@std.Json(deny_unknown_fields)
+priv struct MuteArgs { on: bool }
+
+@derive(Copy, std.Json)
+@std.Json(deny_unknown_fields)
+priv struct ReplayArgs { seconds_ago: f64, seconds: Option<f64> = .None, mhz: Option<f64> = .None }
+
+/// What a tool looks like to an agent. `properties` and `required` are the insides of its JSON schema.
+priv struct Sign { name: str, title: str, about: str, properties: str = "", required: str = "", reads: bool = false }
+
+priv fn tool(s: Sign) -> mcp.Tool fails { mcp.Error } {
+    let schema = mcp.Schema.parse("{\"type\":\"object\",\"properties\":{${s.properties}},\"required\":[${s.required}],\"additionalProperties\":false}")?
+    mcp.Tool.new(s.name.clone(), s.about.clone(), move schema)
+        .with_title(s.title.clone())
+        .with_annotations(mcp.Tool.Annotations { read_only_hint: .Some(s.reads), destructive_hint: .Some(false), idempotent_hint: .Some(true), open_world_hint: .Some(false) })
+}
+
+priv const MHZ: str = "{\"type\":\"number\",\"minimum\":64,\"maximum\":108,\"description\":\"Station frequency in MHz, like 88.9\"}"
+
+pub fn catalog() -> mcp.Catalog fails { mcp.Error } {
+    mcp.Catalog.new(mcp.Catalog.Spec { tools: [
+        tool(Sign { name: "status", title: "Radio status", about: "What is playing, how well it comes in, who chose it, the stations found by the last scan, and the user's favourites.", reads: true })?,
+        tool(Sign { name: "scan", title: "Find stations", about: "Sweep the whole FM band and list the stations that can be received here, with their strength. Takes about 5 seconds, and the sound pauses meanwhile." })?,
+        tool(Sign { name: "play", title: "Play a station", about: "Tune to a station. If the radio is off, this opens Morcego's window, which plays it until the user closes it. The answer says how well the station comes in.", properties: "\"mhz\":$MHZ", required: "\"mhz\"" })?,
+        tool(Sign { name: "replay", title: "Hear again", about: "Play again what was on the air up to 8 seconds ago, for the user to hear, then return to live. `mhz` can be another station within about 1 MHz of the one playing. Answers when the replay is over.", properties: "\"seconds_ago\":{\"type\":\"number\",\"exclusiveMinimum\":0,\"maximum\":8},\"seconds\":{\"type\":\"number\",\"exclusiveMinimum\":0,\"maximum\":30,\"description\":\"How long to replay; as long as seconds_ago if left out\"},\"mhz\":$MHZ", required: "\"seconds_ago\"" })?,
+        tool(Sign { name: "mute", title: "Mute", about: "Silence the radio, or bring the sound back, without changing the station.", properties: "\"on\":{\"type\":\"boolean\",\"description\":\"true for silence\"}", required: "\"on\"" })?,
+        tool(Sign { name: "stop", title: "Stop the radio", about: "Turn the radio off for everyone listening. To be quiet for a while, mute instead." })?,
+    ] })?
+}
+
+priv fn to_mhz(hz: u32) -> f64 { (hz.to_f64() / 1.0e4).round() / 100.0 }
+priv fn tenth(x: f32) -> f64 { (x.to_f64() * 10.0).round() / 10.0 }
+
+/// The station's frequency in Hz, on the 0.01 MHz grid.
+priv fn to_hz(mhz: f64) -> u32 fails { morcego.client.Error } {
+    if !(mhz >= 64.0 && mhz <= 108.0) { fail morcego.client.Error.Refused { why: "FM stations are from 64 to 108 MHz" } }
+    ((mhz * 100.0).round() * 1.0e4).to_u32()
+}
+
+priv fn list(found: Vec<morcego.find.Found>) -> Vec<Station> {
+    let out: Vec<Station> = []
+    for f in found { out.push(Station { mhz: to_mhz(f.hz), signal_db: tenth(f.db), signal: morcego.find.word(f.db) }) }
+    out
+}
+
+/// Describes the radio, measuring the signal if there is one.
+priv fn report(place: morcego.helper.Place, name: str) -> Report needs { Local } fails { morcego.client.Error, std.sys.IoError } {
+    let book = morcego.book.load(place)
+    let favourites: Vec<f64> = []
+    for k in book.knots { favourites.push(to_mhz(k)) }
+    let out = Report { playing: false, stations: list(book.found), favourites }
+    let .Some(line) = morcego.client.connect(place, name, false)? else { return out }
+    defer morcego.client.Line.close(move line)
+    let s = line.ask(.Status)?
+    if !s.playing { return out }
+    out.playing = true
+    out.mhz = .Some(to_mhz(s.station_hz))
+    out.muted = s.muted
+    out.scanning = s.scanning
+    out.replaying = s.echo.is_some()
+    out.chosen_by = .Some(s.tuned_by.clone())
+    out.listeners = s.listeners
+    if !s.scanning && line.measure()? is .Some(db) {
+        out.signal = .Some(morcego.find.word(db))
+        out.signal_db = .Some(tenth(db))
+    }
+    out
+}
+
+/// Connects to a radio that is on, or explains that it is off.
+priv fn reach(place: morcego.helper.Place, name: str) -> morcego.client.Line needs { Local } fails { morcego.client.Error, std.sys.IoError } {
+    match morcego.client.connect(place, name, false)? {
+        .Some(line) => move line,
+        .None => fail morcego.client.Error.Refused { why: "the radio is off; `play` turns it on" },
+    }
+}
+
+priv fn open_window(station_hz: u32) needs { std.sys.Process } fails { std.sys.IoError } {
+    let cmd = std.sys.command(std.sys.Process.self_path()?)
+    std.sys.arg(mut cmd, "window")
+    std.sys.arg(mut cmd, "--tune")
+    std.sys.arg(mut cmd, "$station_hz")
+    std.sys.in_dir(mut cmd, "/")
+    let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions { stdin: .Null, stdout: .Null, stderr: .Null, own_group: true, reset_sigpipe: true, detached: true })?
+    match std.sys.IoChild.detach(move child) {
+        .Ok(_) => {},
+        .Err(e) => {
+            let std.sys.IoDetachError { child: stuck, .. } = e
+            std.sys.IoChild.abort(move stuck)
+        },
+    }
+}
+
+priv fn play(place: morcego.helper.Place, name: str, station_hz: u32) -> Report needs { Local } fails { morcego.client.Error, std.sys.IoError } {
+    if morcego.client.connect(place, name, false)? is .Some(line) {
+        defer morcego.client.Line.close(move line)
+        if line.ask(.Status)?.playing {
+            let s = line.ask(.Tune { station_hz })?
+            // Asked for by name, so it should be heard.
+            if s.muted { let _ = line.ask(.Mute { on: false })? }
+            return report(place, name)?
+        }
+    }
+    open_window(station_hz)?
+    let until = std.sys.Clock.now() + START_NS
+    while std.sys.Clock.now() < until {
+        std.sys.Clock.sleep(std.time.millis(200))
+        let now = report(place, name)?
+        if now.playing { return now }
+    }
+    fail morcego.client.Error.Refused { why: "the window was opened, but the radio did not start; the window says why" }
+}
+
+priv fn replay(place: morcego.helper.Place, name: str, a: ReplayArgs) -> Report needs { Local } fails { morcego.client.Error, std.sys.IoError } {
+    let length = a.seconds ?? a.seconds_ago
+    if !(a.seconds_ago > 0.0 && a.seconds_ago <= 8.0 && length > 0.0 && length <= 30.0) {
+        fail morcego.client.Error.Refused { why: "seconds_ago goes up to 8, and seconds up to 30" }
+    }
+    {
+        let line = reach(place, name)?
+        // Hanging up ends the replay, whatever happens.
+        defer morcego.client.Line.close(move line)
+        let s = line.ask(.Status)?
+        let station_hz = if a.mhz is .Some(m) { to_hz(m)? } else { s.station_hz }
+        let half: i64 = morcego.play.RATE.to_i64() / 2 - 100_000
+        if s.playing && (station_hz.to_i64() - s.centre_hz.to_i64()).abs() > half {
+            fail morcego.client.Error.Refused { why: "${to_mhz(station_hz)} MHz was out of reach; the radio heard about ${to_mhz(s.centre_hz - half.to_u32())} to ${to_mhz(s.centre_hz + half.to_u32())} MHz" }
+        }
+        let _ = line.ask(.Replay { station_hz, behind: (a.seconds_ago * morcego.play.RATE.to_f64()).to_u64() })?
+        std.sys.Clock.sleep(std.time.millis((length * 1000.0).to_i64()))
+        let _ = line.ask(.Live)?
+    }
+    report(place, name)?
+}
+
+/// Does what a tool call asks. `name` is the agent's, for others to see.
+pub fn answer(place: morcego.helper.Place, name: str, call: mcp.Tool.Call) -> mcp.Tool.Result needs { Local } {
+    try {
+        match call.name {
+            "status" => {
+                let _ = call.decode<Nothing>()?
+                mcp.Tool.Result.structured(report(place, name)?)?
+            },
+            "scan" => {
+                let _ = call.decode<Nothing>()?
+                mcp.Tool.Result.structured(Finds { stations: list(morcego.client.scan(place, name)?) })?
+            },
+            "play" => {
+                let a = call.decode<PlayArgs>()?
+                mcp.Tool.Result.structured(play(place, name, to_hz(a.mhz)?)?)?
+            },
+            "replay" => mcp.Tool.Result.structured(replay(place, name, call.decode<ReplayArgs>()?)?)?,
+            "mute" => {
+                let a = call.decode<MuteArgs>()?
+                {
+                    let line = reach(place, name)?
+                    defer morcego.client.Line.close(move line)
+                    let _ = line.ask(.Mute { on: a.on })?
+                }
+                mcp.Tool.Result.structured(report(place, name)?)?
+            },
+            "stop" => {
+                let _ = call.decode<Nothing>()?
+                if morcego.client.connect(place, name, false)? is .Some(line) {
+                    defer morcego.client.Line.close(move line)
+                    let _ = line.ask(.Stop)?
+                }
+                mcp.Tool.Result.structured(report(place, name)?)?
+            },
+            _ => mcp.Tool.Result.error("there is no tool ${call.name}"),
+        }
+    } catch {
+        std.json.Bad { .. } => mcp.Tool.Result.error("those arguments don't fit the tool's schema"),
+        mcp.Error { message, .. } => mcp.Tool.Result.error(message.clone()),
+        std.sys.IoError { path, kind } => mcp.Tool.Result.error("$path: ${kind.message()}"),
+        e => mcp.Tool.Result.error(e.message()),
+    }
+}
+
+/// Serves one agent until it hangs up.
+pub fn run(place: morcego.helper.Place) needs { Local, std.sys.Stdio } fails { mcp.Error, mcp.stdio.Error } {
+    let session = mcp.Session.new(mcp.Session.Config { instructions: .Some(GUIDE), ..mcp.Session.Config.new("morcego", "0.1.0") }, catalog()?)?
+    let runner = mcp.stdio.Runner.new()
+    let name = "an agent"
+    while runner.next(mut session)? is .Some(event) {
+        match event {
+            .Initialized { client, .. } => name = client.name.clone(),
+            .CallTool { call } => {
+                if call.meta.client_info is .Some(who) { name = who.name.clone() }
+                let _ = session.reply_tool(call.id, answer(place, name, call))
+            },
+            _ => {},
+        }
+    }
+}

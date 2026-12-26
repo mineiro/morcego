@@ -14,8 +14,11 @@ priv const STOP_HZ: u32 = 1_600_000
 /// FFTs averaged at each stop: 64 ms.
 priv const STOP_FFTS: u64 = 32
 
-/// Household interference makes bumps of up to about 5 dB.
 priv const LEAST_DB: f32 = 6.0
+/// Household interference can rise higher than that, but it wavers like noise, about 0.45 and up.
+priv const MOST_WAVERING: f32 = 0.38
+/// Samples that show it: 16 ms.
+priv const WAVER_SAMPLES: u64 = 32_768
 /// Two channels away from a station this much stronger, it is only spill.
 priv const SPILL_DB: f32 = 25.0
 
@@ -45,10 +48,21 @@ pub fn height(db: [f32], floor: f32, station_hz: f64, centre_hz: f64, rate_hz: f
     .Some((10.0 * std.f64.log10(power / kept.to_f64())).to_f32())
 }
 
+/// What a height above the noise sounds like.
+pub fn word(db: f32) -> str {
+    if db >= STRONG_DB { "strong" } else if db >= FAIR_DB { "fair" } else if db >= FAINT_DB { "faint" } else { "nothing" }
+}
+
+pub const FAINT_DB: f32 = 4.0
+priv const FAIR_DB: f32 = 12.0
+priv const STRONG_DB: f32 = 25.0
+
 pub struct Sweep {
     priv flow: morcego.spectrum.Flow
     /// One per channel measured so far, from `LOW_HZ` up.
     priv heights: Vec<f32> = []
+    /// Which of them could be a station, going by how steady they are.
+    priv steady: Vec<bool> = []
 }
 
 pub fn Sweep.new() -> Sweep fails { morcego.spectrum.Error } {
@@ -77,22 +91,34 @@ pub fn Sweep.push(mut s: Sweep, re: [f32], im: [f32]) -> bool fails { morcego.sp
         }
     }?
     if heights.is_empty() { return false }
-    for h in heights { s.heights.push(h) }
+    let n = std.num.min(std.num.min(re.len(), im.len()), WAVER_SAMPLES)
+    for i in 0..heights.len() {
+        let h = heights[i]
+        // A slope of its neighbour can't be a station anyway.
+        let slope = (i > 0 && heights[i - 1] > h) || (i + 1 < heights.len() && heights[i + 1] > h)
+        let steady = if h < LEAST_DB || slope { true } else {
+            let offset = (first + i.to_u32() * GRID_HZ).to_f64() - centre
+            let wavers: Option<f32> = try morcego.fm.wavering(morcego.play.RATE, offset, re[..n], im[..n])
+            (wavers ?? 1.0) < MOST_WAVERING
+        }
+        s.heights.push(h)
+        s.steady.push(steady)
+    }
     // What is left over belongs to this stop.
     s.flow = morcego.spectrum.Flow.new(morcego.play.BINS, STOP_FFTS)?
     true
 }
 
-pub fn Sweep.found(s: Sweep) -> Vec<Found> { stations(s.heights, s.done()) }
+pub fn Sweep.found(s: Sweep) -> Vec<Found> { stations(s.heights, s.steady, s.done()) }
 
-/// Picks the stations from the heights of neighbouring channels. Unless `whole`, the last two wait
+/// Picks the stations from the heights of neighbouring channels: the tops that are steady. Unless `whole`, the last two wait
 /// until their neighbours are known.
-pub fn stations(heights: [f32], whole: bool) -> Vec<Found> {
+pub fn stations(heights: [f32], steady: [bool], whole: bool) -> Vec<Found> {
     let out: Vec<Found> = []
     let n = heights.len()
     for i in 0..n {
         let h = heights[i]
-        if h < LEAST_DB || (!whole && i + 2 >= n) { continue }
+        if h < LEAST_DB || !steady[i] || (!whole && i + 2 >= n) { continue }
         // A station spills into the channels beside it.
         let tops = (i < 1 || h > heights[i - 1]) && (i + 1 >= n || h >= heights[i + 1])
         let clear = (i < 2 || h > heights[i - 2] - SPILL_DB) && (i + 2 >= n || h > heights[i + 2] - SPILL_DB)

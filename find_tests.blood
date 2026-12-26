@@ -6,22 +6,24 @@ priv fn channels(at: [(u32, f32)]) -> Vec<f32> {
     out
 }
 
+priv fn all() -> Vec<bool> { Vec.filled(((HIGH_HZ - LOW_HZ) / GRID_HZ).to_u64(), true) }
+
 test "only the middle of a station counts, and interference doesn't" {
     // Heights measured with a real antenna: a strong station, a weak one, and a bump of noise.
     let heights = channels([(87_800_000, 8.9f32), (87_900_000, 13.4), (88_000_000, 8.6), (88_800_000, 32.1), (88_900_000, 41.8), (89_000_000, 28.9), (100_700_000, 4.3), (100_800_000, 5.1)])
-    let got = stations(heights, true)
+    let got = stations(heights, all(), true)
     assert got.len() == 2 && got[0].hz == 87_900_000 && got[1] == Found { hz: 88_900_000, db: 41.8 }
 }
 
 test "close neighbours are both stations, unless one is only spill" {
-    assert stations(channels([(98_000_000, 30.0f32), (98_200_000, 20.0)]), true).len() == 2
-    assert stations(channels([(98_000_000, 50.0f32), (98_200_000, 12.0)]), true).len() == 1
+    assert stations(channels([(98_000_000, 30.0f32), (98_200_000, 20.0)]), all(), true).len() == 2
+    assert stations(channels([(98_000_000, 50.0f32), (98_200_000, 12.0)]), all(), true).len() == 1
 }
 
 test "a station waits for its neighbours to be measured" {
     let heights = channels([(76_500_000, 30.0f32)])
-    assert stations(heights.view_of()[..7], false).is_empty()
-    assert stations(heights.view_of()[..8], false).len() == 1
+    assert stations(heights.view_of()[..7], all(), false).is_empty()
+    assert stations(heights.view_of()[..8], all(), false).len() == 1
 }
 
 /// Sweeps a made-up band with an FM-wide hum at each frequency.
@@ -40,6 +42,20 @@ test "a sweep covers the band once and finds what is there, even where two stops
             seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407)
             re.push(((seed >> 40) & 0xFFFF).to_f32() / 6.0e6)
             im.push(((seed >> 20) & 0xFFFF).to_f32() / 6.0e6)
+        }
+        // Noise as wide and as loud as a station, at 90 MHz.
+        let hush: (f64, f64) = (0.0, 0.0)
+        let turn = std.f64.TAU * (90_000_000.0 - centre.to_f64()) / 2_048_000.0
+        if turn.abs() < 2.7 {
+            for i in 0..n {
+                seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407)
+                let a = ((seed >> 40) & 0xFFFF).to_f64() / 32_768.0 - 1.0
+                let b = ((seed >> 20) & 0xFFFF).to_f64() / 32_768.0 - 1.0
+                hush = (hush.0 + 0.2 * (a - hush.0), hush.1 + 0.2 * (b - hush.1))
+                let (sin, cos) = (turn * i.to_f64()).sin_cos()
+                re[i] += (0.05 * (hush.0 * cos - hush.1 * sin)).to_f32()
+                im[i] += (0.05 * (hush.0 * sin + hush.1 * cos)).to_f32()
+            }
         }
         for hz in real {
             let off = hz.to_f64() - centre.to_f64()

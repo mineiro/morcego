@@ -114,3 +114,24 @@ test "speed changes how much audio comes out, not how it sounds" {
     assert frames[0] - frames[1] >= 46 && frames[0] - frames[1] <= 50
     assert frames[1] - frames[2] >= 46 && frames[1] - frames[2] <= 50
 }
+
+test "a station is steady and noise is not" {
+    let n: u64 = 32_768
+    let re: Vec<f32> = []
+    let im: Vec<f32> = []
+    let seed: u64 = 7
+    for _ in 0..n {
+        seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407)
+        re.push(((seed >> 40) & 0xFFFF).to_f32() / 32_768.0 - 1.0)
+        im.push(((seed >> 20) & 0xFFFF).to_f32() / 32_768.0 - 1.0)
+    }
+    let noise = wavering(2_048_000, 300_000.0, re, im)?
+    assert noise > 0.48 && noise < 0.56
+    for i in 0..n {
+        let t = i.to_f64() / 2_048_000.0
+        let (s, c) = (std.f64.TAU * 300_000.0 * t + 50.0 * (std.f64.TAU * 1_000.0 * t).sin()).sin_cos()
+        re[i] = re[i] * 0.05 + c.to_f32()
+        im[i] = im[i] * 0.05 + s.to_f32()
+    }
+    assert wavering(2_048_000, 300_000.0, re, im)? < 0.1
+}

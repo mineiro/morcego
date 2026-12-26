@@ -247,7 +247,7 @@ pub fn App.pose(a: App) -> morcego.paint.Pose {
     if a.flying { return if a.flap.sin() > 0.0 { .WingsUp } else { .WingsDown } }
     if a.state.scanning { return .Awake }
     if a.state.echo.is_some() { return .Awake }
-    if a.playing_hz().is_none() || a.strength < FAINT_DB { .Asleep } else { .Awake }
+    if a.playing_hz().is_none() || a.strength < morcego.find.FAINT_DB { .Asleep } else { .Awake }
 }
 
 /// Moves what is moving.
@@ -407,10 +407,6 @@ pub fn mhz(hz: u32) -> str { std.text.fmt_f64_fixed(hz.to_f64() / 1.0e6, 1) }
 /// The big number: what is typed, or the station the radio says it is on.
 pub fn App.number(a: App) -> str { if a.typed.is_empty() { mhz(a.here_hz()) } else { "${a.typed}_" } }
 
-priv const FAINT_DB: f32 = 4.0
-priv const FAIR_DB: f32 = 12.0
-priv const STRONG_DB: f32 = 25.0
-
 /// One line that says what is going on, and what to do about it.
 pub fn App.caption(a: App) -> str {
     if !a.typed.is_empty() { return "return to fly there. esc to stay." }
@@ -428,9 +424,8 @@ pub fn App.caption(a: App) -> str {
     if a.shy { return "click a peak to listen." }
     if a.state.muted { return "muted. space to listen." }
     if a.flying { return "on the wing." }
-    if a.strength < FAINT_DB { return "nothing here but the dark." }
-    let word = if a.strength >= STRONG_DB { "strong" } else if a.strength >= FAIR_DB { "fair" } else { "faint" }
-    "$word. ${std.text.fmt_f32_fixed(a.strength, 0)} dB above the noise."
+    if a.strength < morcego.find.FAINT_DB { return "nothing here but the dark." }
+    "${morcego.find.word(a.strength)}. ${std.text.fmt_f32_fixed(a.strength, 0)} dB above the noise."
 }
 
 priv fn ago(e: morcego.wire.Echo) -> str { "${std.text.fmt_f64_fixed(e.behind.to_f64() / morcego.play.RATE.to_f64(), 1)} s ago" }

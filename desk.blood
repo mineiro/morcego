@@ -119,7 +119,7 @@ priv fn Desk.handle(mut d: Desk, i: u64, r: morcego.wire.Request) {
     if r is .Hello { protocol, name } {
         // Another version may still ask to quit, but nothing else.
         d.clients[i].greeted = protocol == morcego.wire.PROTOCOL
-        d.clients[i].name = name.clone()
+        d.clients[i].name = tidy(name)
         let playing = d.now.playing
         d.say(i, .Welcome { protocol: morcego.wire.PROTOCOL, playing })
         return
@@ -192,6 +192,21 @@ priv fn Desk.handle(mut d: Desk, i: u64, r: morcego.wire.Request) {
             if d.choose(i, w) { d.clients[i].listening = true }
         },
     }
+}
+
+priv const LONGEST_NAME: u64 = 40
+
+/// A name that is safe to show anywhere, even in a terminal.
+priv fn tidy(name: str) -> str {
+    let out = std.bytes.Bytes.new()
+    let n: u64 = 0
+    for c in name.chars() {
+        if n == LONGEST_NAME { break }
+        if c < 32 || (c >= 127 && c < 160) { continue }
+        let _ = out.push_scalar(c)
+        n += 1
+    }
+    std.bytes.Bytes.into_str_lossy(move out)
 }
 
 /// Asks the radio for `w`. Returns whether it makes sense.

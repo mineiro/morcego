@@ -219,3 +219,12 @@ test "a replay ends when its client lets go, leaves, or someone chooses a statio
     tell(mut d, window, .Replay { station_hz: 98_300_000, behind: 99_000_000 })
     assert d.echo.is_none() && heard(mut d, window).contains("last 8 seconds")
 }
+
+test "a name can't smuggle in terminal codes" {
+    let d = Desk.new()
+    let a = visitor(mut d, "\u{1b}]0;gotcha\u{7}Zoé ${"x".repeat(100)}")
+    tell(mut d, a, listen(98_000_000))
+    obey(mut d)
+    let who = d.state().tuned_by
+    assert who.starts_with("]0;gotchaZoé xxx") && who.len() == 41
+}
