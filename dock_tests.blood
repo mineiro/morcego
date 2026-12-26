@@ -1,0 +1,12 @@
+namespace morcego.dock
+
+test "the menu bar is off until switched on, and remembered" {
+    provide { std.sys.MemFs } {
+        let place = morcego.helper.Place { dir: "/m" }
+        assert !in_bar(place)
+        set_in_bar(place, true)?
+        assert in_bar(place)
+        set_in_bar(place, false)?
+        assert !in_bar(place)
+    }
+}

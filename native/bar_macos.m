@@ -7,7 +7,7 @@ static const char *const AWAKE = "<svg xmlns='http://www.w3.org/2000/svg' width=
 static const char *const ASLEEP = "<svg xmlns='http://www.w3.org/2000/svg' width='20' height='20' viewBox='0 0 22 22'><path fill-rule='evenodd' d='M.7 3.9C4.3 3.6 7.5 4.9 8.9 7.4Q11 6.9 13.1 7.4C14.5 4.9 17.7 3.6 21.3 3.9 21.4 7.6 20.2 10.7 18 12.3 17.7 16.5 15 19 11 19S4.3 16.5 4 12.3C1.8 10.7.6 7.6.7 3.9zM5.9 13.2Q8 15.2 10.1 13.2L9.3 12.2Q8 13.4 6.7 12.2zM11.9 13.2Q14 15.2 16.1 13.2L15.3 12.2Q14 13.4 12.7 12.2z'/></svg>";
 
 // What was asked for since the last look. The same numbers as in bar.blood.
-enum { NOTHING = 0, TOGGLE = 1, WINDOW = 2, QUIT = 3 };
+enum { NOTHING = 0, TOGGLE = 1, WINDOW = 2, QUIT = 3, REMOVE = 4 };
 
 @interface MorcegoBar : NSObject
 @property(strong) NSStatusItem *item;
@@ -25,6 +25,7 @@ enum { NOTHING = 0, TOGGLE = 1, WINDOW = 2, QUIT = 3 };
     }
     NSMenu *menu = [[NSMenu alloc] init];
     [menu addItemWithTitle:@"Open Window" action:@selector(window:) keyEquivalent:@""].target = self;
+    [menu addItemWithTitle:@"Remove from Menu Bar" action:@selector(remove:) keyEquivalent:@""].target = self;
     [menu addItem:NSMenuItem.separatorItem];
     [menu addItemWithTitle:@"Quit Morcego" action:@selector(quit:) keyEquivalent:@"q"].target = self;
     // Lent for one click, or the panel could never open.
@@ -33,6 +34,7 @@ enum { NOTHING = 0, TOGGLE = 1, WINDOW = 2, QUIT = 3 };
     self.item.menu = nil;
 }
 - (void)window:(id)sender { self.asked = WINDOW; }
+- (void)remove:(id)sender { self.asked = REMOVE; }
 - (void)quit:(id)sender { self.asked = QUIT; }
 @end
 

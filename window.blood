@@ -71,12 +71,24 @@ priv fn Easel.paint(mut e: Easel, mut p: morcego.screen.Pane, mut sh: ui.Window,
     }
 }
 
-pub fn run(place: morcego.helper.Place, o: Options) needs { Local, morcego.comfort.ComfortSys, ui.WindowHost } fails { Error, std.sys.IoError } {
+/// Puts the bat in the menu bar, with its panel closed.
+priv fn to_bar(mut app: morcego.app.App) needs { std.sys.Process } {
+    try { morcego.dock.launch(["bar", "--quiet"])? } catch {
+        std.sys.IoError { kind, .. } => {
+            app.trouble = "could not get into the menu bar: ${kind.message()}"
+            app.dirty = true
+        },
+    }
+}
+
+pub fn run(place: morcego.helper.Place, o: Options) needs { Local, morcego.dock.DockSys, morcego.comfort.ComfortSys, ui.WindowHost } fails { Error, std.sys.IoError } {
     let p = morcego.screen.Pane { app: morcego.seat.open(place, morcego.screen.NAME, o.station_hz) }
     p.app.dress(morcego.comfort.day(), morcego.comfort.accent())
     let sh = ui.Window.open(1180.0, 760.0, "Morcego", theme(p.app.look), ui.SurfaceMode.Standard { unified_toolbar: true, min_w_pt: 760.0, min_h_pt: 560.0 })
     if !sh.is_open() { fail .NoWindow }
     defer sh.close()
+    morcego.dock.DockSys.open()
+    if o.screenshot.is_none() && morcego.dock.in_bar(place) { to_bar(mut p.app) }
     let w = ui.Scene.open<morcego.app.Msg>(256, 1180.0, 760.0)
     let easel = Easel.new(p.app.look)
     let events: buf<ui.engine.HostEvent> = std.buf.filled<ui.engine.HostEvent>(16, ui.engine.HostEvent { kind: 0u32, mods: 0u32, a: 0, b: 0, t_ns: 0u64 })
@@ -97,7 +109,15 @@ pub fn run(place: morcego.helper.Place, o: Options) needs { Local, morcego.comfo
             p.app.calm = morcego.comfort.calm()
             p.app.dress(morcego.comfort.day(), morcego.comfort.accent())
             comfort_at = now + 1_000_000_000
+            morcego.dock.tick(morcego.dock.in_bar(place))
         }
+        if morcego.dock.switched() {
+            let on = !morcego.dock.in_bar(place)
+            morcego.dock.set_in_bar(place, on)?
+            if on { to_bar(mut p.app) }
+            comfort_at = now
+        }
+        morcego.dock.show(if p.app.playing_hz().is_none() { .Out } else if p.app.calm { .Steady } else { .Pulsing })
 
         // The first frame goes up before the radio wakes, which takes a moment.
         if size.w > 0.0 { line = morcego.seat.keep_in_touch(move line, place, mut p.app) }
@@ -131,6 +151,8 @@ pub fn run(place: morcego.helper.Place, o: Options) needs { Local, morcego.comfo
         let n = sh.poll_window(wait, mut into, mut w, ui.OutlineText { advance: 8.0 })
         for i in 0..n {
             let e = into[i]
+            // Quitting ends the whole app, but closing the window leaves the menu bar.
+            if e.kind == ui.engine.EV_QUIT && e.mods & ui.QUIT_APP != 0 { morcego.dock.DockSys.quit_others() }
             // Another app gets the key's release if the window loses the keyboard first.
             if (e.kind == ui.engine.EV_KEY_UP && (e.a == 'r' || e.a == 'R')) || e.kind == ui.engine.EV_BLUR { p.app.let_go() }
             if open { open = sh.route_event_with(e, mut w, mut p, morcego.screen.draw, morcego.screen.on) }

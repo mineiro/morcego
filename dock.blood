@@ -1,0 +1,63 @@
+/// What makes Morcego an app on the Mac: its Dock icon, and its two halves, the window and the menu bar.
+namespace morcego.dock
+
+pub extern service DockSys {
+    /// Once a window is open.
+    pub fn open() = "morcego_dock_open";
+    priv fn show(listening: i32, still: i32) = "morcego_dock_show";
+    priv fn tick(on: i32) = "morcego_dock_tick";
+    priv fn switched() -> i32 = "morcego_dock_switched";
+    pub fn quit_others() = "morcego_dock_quit_others";
+    priv fn front() -> i32 = "morcego_dock_front";
+}
+
+/// The light in the Dock.
+@derive(Copy)
+pub enum Light { Out, Steady, Pulsing }
+
+pub fn show(light: Light) needs { DockSys } {
+    match light {
+        .Out => DockSys.show(0, 0),
+        .Steady => DockSys.show(1, 1),
+        .Pulsing => DockSys.show(1, 0),
+    }
+}
+
+/// Shows in the app's menu whether it is also in the menu bar.
+pub fn tick(on: bool) needs { DockSys } { DockSys.tick(if on { 1 } else { 0 }) }
+
+/// Whether the user just used that menu item.
+pub fn switched() -> bool needs { DockSys } { DockSys.switched() != 0 }
+
+/// Runs this program again as something else, in a process of its own.
+pub fn launch(words: [str]) needs { std.sys.Process } fails { std.sys.IoError } {
+    let cmd = std.sys.command(std.sys.Process.self_path()?)
+    for w in words { std.sys.arg(mut cmd, w) }
+    std.sys.in_dir(mut cmd, "/")
+    let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions { stdin: .Null, stdout: .Null, stderr: .Null, own_group: true, reset_sigpipe: true, detached: true })?
+    match std.sys.IoChild.detach(move child) {
+        .Ok(_) => {},
+        .Err(e) => {
+            let std.sys.IoDetachError { child: stuck, .. } = e
+            std.sys.IoChild.abort(move stuck)
+        },
+    }
+}
+
+/// Brings the window forward, or opens one.
+pub fn window(station_hz: u32) needs { DockSys, std.sys.Process } fails { std.sys.IoError } {
+    if DockSys.front() == 0 { launch(["window", "--tune", "$station_hz"])? }
+}
+
+priv fn memory(place: morcego.helper.Place) -> str { std.path.join(place.dir, "menu-bar") }
+
+/// Whether the user wants the bat in the menu bar.
+pub fn in_bar(place: morcego.helper.Place) -> bool needs { std.sys.Fs } {
+    let text: Option<str> = try std.sys.Fs.read_text(memory(place))
+    (text ?? "").trim() == "on"
+}
+
+pub fn set_in_bar(place: morcego.helper.Place, on: bool) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all(place.dir)?
+    std.sys.write_text(memory(place), if on { "on\n" } else { "off\n" })?
+}

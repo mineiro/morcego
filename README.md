@@ -34,6 +34,17 @@ blood build
 Sharp peaks that move or vanish when you change the rate come from the dongle
 itself, not from the air.
 
+## The Mac app
+
+`./app.sh` builds `Morcego.app` here, which opens the window. It needs Xcode, for the
+icon, and `librtlsdr` where it was when you built it, so it isn't ready to give to
+someone else. While you listen, the light in the Dock icon pulses, or stays lit with
+Reduce Motion or Low Power Mode.
+
+*Show in Menu Bar*, in the Morcego menu, also puts the bat in the menu bar, and brings
+him back whenever the app opens. Closing the window then leaves him there, still
+playing. Quitting ends both.
+
 ## The window
 
 The bat hangs above the station you hear, and orange always means what you are
@@ -80,10 +91,10 @@ sound is shared, so everyone hears the replay.
 
 ## The menu bar
 
-`./morcego bar` puts the bat's head in the menu bar: ears up while it plays, asleep
+Turned on in the app's menu, or with `./morcego bar`, the bat's head sits in the menu bar: ears up while it plays, asleep
 otherwise. Click it for a small panel with the air around the station, its last 8
 seconds and the whole band. Closing the panel keeps the sound going. Right-click the
-bat for the window, or to quit. If the menu bar is full, macOS hides the bat behind
+bat for the window, to remove him from the menu bar, or to quit. If the menu bar is full, macOS hides the bat behind
 its arrows; hold Command and drag it to a better place.
 
 | Do | To |
@@ -172,6 +183,7 @@ dongle itself, so it can't run while something is playing.
 - `paint.blood`, `screen.blood`: the window's pictures, contents and input, testable without a window.
 - `panel.blood`: the menu bar panel's contents and input, testable without a menu bar.
 - `bar.blood`, `native/bar_macos.m`: the bat in the menu bar, and its panel.
+- `dock.blood`, `native/dock_macos.m`, `app.sh`: the Mac app, its Dock icon and the menu bar switch.
 - `term.blood`: the terminal interface.
 - `window.blood`: the window itself.
 - `comfort.blood`, `native/comfort_macos.c`: light or dark, the accent colour and Reduce Motion.
@@ -187,8 +199,8 @@ dongle itself, so it can't run while something is playing.
 5. An MCP server for agents, and the terminal interface.
 6. Aircraft voices.
 7. Stereo, station names and messages.
-8. The menu bar.
-9. Later: a proper Mac app, recording, 8.33 kHz channels, ADS-B.
+8. The menu bar, and a Mac app.
+9. Later: media keys, opening at login, recording, 8.33 kHz channels, ADS-B.
 
 macOS comes first, then Linux.
 

@@ -12,12 +12,13 @@ pub extern service BarSys {
 }
 
 @derive(Copy, Eq, Show)
-pub enum Error { NoBar }
+pub enum Error { NoBar, AlreadyThere }
 
 /// What `BarSys.asked` answers. The same numbers as in bar_macos.m.
 priv const TOGGLE: i32 = 1
 priv const WINDOW: i32 = 2
 priv const QUIT: i32 = 3
+priv const REMOVE: i32 = 4
 
 /// A click on the bat takes the keyboard from an open panel, which closes it. That click is not also
 /// one to open it again.
@@ -41,6 +42,15 @@ priv fn Easel.new(look: morcego.paint.Look) -> Easel {
 }
 
 priv fn theme(k: morcego.paint.Look) -> ui.tokens.Theme { if k.day { .Light } else { .Dark } }
+
+priv fn to_window(mut app: morcego.app.App) needs { morcego.dock.DockSys, std.sys.Process } {
+    try { morcego.dock.window(app.station_hz)? } catch {
+        std.sys.IoError { kind, .. } => {
+            app.trouble = "could not open the window: ${kind.message()}"
+            app.dirty = true
+        },
+    }
+}
 
 /// Only for its round corners: the panel's own ground covers the glass.
 priv fn glass(k: morcego.paint.Look) -> ui.GlassKnobs {
@@ -77,12 +87,22 @@ priv fn Easel.paint(mut e: Easel, mut p: morcego.panel.Panel, mut sh: ui.Window)
 }
 
 pub struct Options {
+    /// Start with the panel closed.
+    pub quiet: bool
     /// Save a picture of the panel here after `after_s` seconds, then quit.
     pub screenshot: Option<str>
     pub after_s: u32
 }
 
-pub fn run(place: morcego.helper.Place, o: Options) needs { Local, BarSys, morcego.comfort.ComfortSys, ui.WindowHost } fails { Error, std.sys.IoError } {
+pub fn run(place: morcego.helper.Place, o: Options) needs { Local, BarSys, morcego.dock.DockSys, morcego.comfort.ComfortSys, ui.WindowHost } fails { Error, std.sys.IoError } {
+    // One bat is enough. One just switched off may take a second to go.
+    std.sys.Fs.make_dir_all(place.dir)?
+    let lock = std.sys.Fs.lock_path_within(std.path.join(place.dir, "menu-bar.lock"), std.time.seconds(2)) catch {
+        std.sys.IoError { kind: .TimedOut, .. } => fail .AlreadyThere,
+        _ => ?,
+    }
+    defer std.sys.Fs.Lock.release(move lock)
+    if o.screenshot.is_none() { morcego.dock.set_in_bar(place, true)? }
     let p = morcego.panel.Panel.new(morcego.seat.open(place, morcego.panel.NAME, .None))
     p.app.dress(morcego.comfort.day(), morcego.comfort.accent())
     let (wide, tall) = (morcego.panel.W, morcego.panel.H)
@@ -104,9 +124,9 @@ pub fn run(place: morcego.helper.Place, o: Options) needs { Local, BarSys, morce
     let before = start
     let said: u32 = 0
     let comfort_at: u64 = 0
-    // The first time, show where it lives.
     let shown = false
-    let show = true
+    // Show where it lives.
+    let show = !o.quiet
     let corner: (f64, f64) = (0.0, 0.0)
     let hidden_at: u64 = 0
     let face: Option<(bool, bool)> = .None
@@ -119,6 +139,8 @@ pub fn run(place: morcego.helper.Place, o: Options) needs { Local, BarSys, morce
             p.app.calm = morcego.comfort.calm()
             p.app.dress(morcego.comfort.day(), morcego.comfort.accent())
             comfort_at = now + 1_000_000_000
+            // Switched off, here or in the window.
+            if o.screenshot.is_none() && !morcego.dock.in_bar(place) { break }
         }
         line = morcego.seat.keep_in_touch(move line, place, mut p.app)
         p.advance(seconds)
@@ -127,9 +149,16 @@ pub fn run(place: morcego.helper.Place, o: Options) needs { Local, BarSys, morce
             TOGGLE => show = !shown && now - hidden_at > SAME_CLICK_NS,
             WINDOW => {
                 show = false
-                try { morcego.agent.open_window(p.app.station_hz)? } catch { std.sys.IoError { kind, .. } => p.app.trouble = "could not open the window: ${kind.message()}" }
+                to_window(mut p.app)
             },
-            QUIT => break,
+            QUIT => {
+                morcego.dock.DockSys.quit_others()
+                break
+            },
+            REMOVE => {
+                morcego.dock.set_in_bar(place, false)?
+                break
+            },
             _ => {},
         }
         if p.hide {
@@ -184,6 +213,9 @@ pub fn run(place: morcego.helper.Place, o: Options) needs { Local, BarSys, morce
         let n = sh.poll_window(wait, mut into, mut w, ui.OutlineText { advance: 8.0 })
         for i in 0..n {
             let e = into[i]
+            if e.kind == ui.engine.EV_QUIT && e.mods & ui.QUIT_APP != 0 { morcego.dock.DockSys.quit_others() }
+            // The app was opened again, but only this half was running.
+            if e.kind == ui.EV_REOPEN { to_window(mut p.app) }
             // The person clicked somewhere else.
             if e.kind == ui.engine.EV_BLUR && shown && o.screenshot.is_none() { p.hide = true }
             if running { running = sh.route_event_with(e, mut w, mut p, morcego.panel.draw, morcego.panel.on) }

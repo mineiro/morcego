@@ -154,23 +154,6 @@ priv fn reach(place: morcego.helper.Place, name: str) -> morcego.client.Line nee
     }
 }
 
-/// Opens the window in a process of its own.
-pub fn open_window(station_hz: u32) needs { std.sys.Process } fails { std.sys.IoError } {
-    let cmd = std.sys.command(std.sys.Process.self_path()?)
-    std.sys.arg(mut cmd, "window")
-    std.sys.arg(mut cmd, "--tune")
-    std.sys.arg(mut cmd, "$station_hz")
-    std.sys.in_dir(mut cmd, "/")
-    let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions { stdin: .Null, stdout: .Null, stderr: .Null, own_group: true, reset_sigpipe: true, detached: true })?
-    match std.sys.IoChild.detach(move child) {
-        .Ok(_) => {},
-        .Err(e) => {
-            let std.sys.IoDetachError { child: stuck, .. } = e
-            std.sys.IoChild.abort(move stuck)
-        },
-    }
-}
-
 priv fn play(place: morcego.helper.Place, name: str, station_hz: u32) -> Report needs { Local } fails { morcego.client.Error, std.sys.IoError } {
     if morcego.client.connect(place, name, false)? is .Some(line) {
         defer morcego.client.Line.close(move line)
@@ -181,7 +164,7 @@ priv fn play(place: morcego.helper.Place, name: str, station_hz: u32) -> Report 
             return report(place, name)?
         }
     }
-    open_window(station_hz)?
+    morcego.dock.launch(["window", "--tune", "$station_hz"])?
     let until = std.sys.Clock.now() + START_NS
     while std.sys.Clock.now() < until {
         std.sys.Clock.sleep(std.time.millis(200))

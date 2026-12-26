@@ -15,6 +15,8 @@ pub enum Command {
     }
     /// Live in the menu bar: click the bat for the radio.
     Bar {
+        @cli.Command(help: "Start with the panel closed")
+        quiet: bool
         @cli.Command(help: "Save a picture of the panel to this PNG file, then quit")
         screenshot: Option<str>
         @cli.Command(help: "Seconds to wait before the picture", default: "5")
@@ -354,7 +356,7 @@ pub fn stop() needs { Local } fails { Invalid, morcego.client.Error, std.sys.IoE
     let _ = line.ask(.Stop)?
 }
 
-priv fn run(c: Command) needs { morcego.radio.Radio, morcego.speaker.Speaker, morcego.bar.BarSys, morcego.comfort.ComfortSys, ui.WindowHost, terminal.HostSys, std.os.Libc, std.os.ExitCleanup, std.sys.Env, Local } fails { Invalid, morcego.client.Error, morcego.radio.Error, std.sys.IoError } {
+priv fn run(c: Command) needs { morcego.radio.Radio, morcego.speaker.Speaker, morcego.bar.BarSys, morcego.dock.DockSys, morcego.comfort.ComfortSys, ui.WindowHost, terminal.HostSys, std.os.Libc, std.os.ExitCleanup, std.sys.Env, Local } fails { Invalid, morcego.client.Error, morcego.radio.Error, std.sys.IoError } {
     match c {
         .Window { tune: station, screenshot, after } => {
             try { morcego.window.run(place()?, morcego.window.Options { station_hz: station, screenshot: screenshot.clone(), after_s: after })? } catch {
@@ -362,9 +364,10 @@ priv fn run(c: Command) needs { morcego.radio.Radio, morcego.speaker.Speaker, mo
                 _ => ?,
             }
         },
-        .Bar { screenshot, after } => {
-            try { morcego.bar.run(place()?, morcego.bar.Options { screenshot: screenshot.clone(), after_s: after })? } catch {
+        .Bar { quiet, screenshot, after } => {
+            try { morcego.bar.run(place()?, morcego.bar.Options { quiet, screenshot: screenshot.clone(), after_s: after })? } catch {
                 morcego.bar.Error.NoBar => fail Invalid { why: "could not reach the menu bar" },
+                morcego.bar.Error.AlreadyThere => fail Invalid { why: "Morcego is already in the menu bar" },
                 _ => ?,
             }
         },
@@ -413,7 +416,7 @@ pub fn main() -> u8 needs { Local, std.os.Libc, std.os.ExitCleanup, std.sys.Env 
     if args.is_empty() { args.push("window") }
     let c = try { cli.parse<Command>(args)? } catch { u => return cli.report(u) }
     try {
-        provide { morcego.radio.RtlSys, morcego.radio.Radio.RtlSdr, morcego.speaker.SpeakerSys, morcego.speaker.Speaker.Native, morcego.bar.BarSys, morcego.comfort.ComfortSys, ui.WindowHost, terminal.HostSys } { run(c)? }
+        provide { morcego.radio.RtlSys, morcego.radio.Radio.RtlSdr, morcego.speaker.SpeakerSys, morcego.speaker.Speaker.Native, morcego.bar.BarSys, morcego.dock.DockSys, morcego.comfort.ComfortSys, ui.WindowHost, terminal.HostSys } { run(c)? }
         0
     } catch {
         Invalid { why } => complain(why),
