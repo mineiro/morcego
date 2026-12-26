@@ -1,0 +1,106 @@
+/// RTL-SDR dongles through librtlsdr (`rtl-sdr.h`). The only file that touches C.
+namespace morcego.radio
+
+pub extern service RtlSys {
+    priv fn device_count() -> u32 = "rtlsdr_get_device_count";
+    priv fn device_name(index: u32) -> std.ffi.CStr = "rtlsdr_get_device_name";
+    priv fn usb_strings(index: u32, @ptr mut maker: [u8], @ptr mut product: [u8], @ptr mut serial: [u8]) -> i32 = "rtlsdr_get_device_usb_strings";
+    priv fn open(mut handle: u64, index: u32) -> i32 = "rtlsdr_open";
+    priv fn close(handle: u64) -> i32 = "rtlsdr_close";
+    priv fn set_freq(handle: u64, hz: u32) -> i32 = "rtlsdr_set_center_freq";
+    priv fn get_freq(handle: u64) -> u32 = "rtlsdr_get_center_freq";
+    priv fn set_rate(handle: u64, hz: u32) -> i32 = "rtlsdr_set_sample_rate";
+    priv fn get_rate(handle: u64) -> u32 = "rtlsdr_get_sample_rate";
+    priv fn set_gain_mode(handle: u64, manual: i32) -> i32 = "rtlsdr_set_tuner_gain_mode";
+    priv fn get_gains(handle: u64, @ptr mut gains: [i32]) -> i32 = "rtlsdr_get_tuner_gains";
+    priv fn set_gain(handle: u64, tenths: i32) -> i32 = "rtlsdr_set_tuner_gain";
+    priv fn reset(handle: u64) -> i32 = "rtlsdr_reset_buffer";
+    priv fn read(handle: u64, @ptr mut into: [u8], len: i32, mut got: i32) -> i32 = "rtlsdr_read_sync";
+}
+
+/// librtlsdr writes at most 256 bytes per USB string.
+priv const USB_STRING: u64 = 256
+/// `rtlsdr_get_tuner_gains` takes no length. The longest table in librtlsdr has 29 entries.
+priv const MAX_GAINS: u64 = 256
+
+priv const LIBUSB_ACCESS: i32 = -3
+priv const LIBUSB_BUSY: i32 = -6
+
+priv fn c_text(bytes: [u8]) -> str {
+    let end: u64 = 0
+    while end < bytes.len() && bytes[end] != 0 { end += 1 }
+    std.text.from_utf8_lossy(bytes[..end])
+}
+
+priv fn accepted(code: i32, setting: str, value: str) fails { Error } {
+    if code < 0 { fail .Refused { setting: setting.clone(), value: value.clone() } }
+}
+
+pub layer Radio.RtlSdr: Radio needs { RtlSys } {
+    fn list() -> Vec<Info> {
+        let out: Vec<Info> = []
+        for index in 0..RtlSys.device_count() {
+            let maker: Vec<u8> = Vec.filled(USB_STRING, 0)
+            let product: Vec<u8> = Vec.filled(USB_STRING, 0)
+            let serial: Vec<u8> = Vec.filled(USB_STRING, 0)
+            // Leaves them empty if the device can't be read.
+            let _ = RtlSys.usb_strings(index, mut maker, mut product, mut serial)
+            out.push(Info {
+                index
+                name: RtlSys.device_name(index).to_str() ?? "unknown"
+                product: c_text(product)
+                serial: c_text(serial)
+            })
+        }
+        out
+    }
+
+    fn open(index: u32) -> Device fails { Error } {
+        let found = RtlSys.device_count()
+        if index >= found { fail .Missing { index, found } }
+        let handle: u64 = 0
+        let code = RtlSys.open(mut handle, index)
+        if code == LIBUSB_BUSY || code == LIBUSB_ACCESS { fail .Busy { index } }
+        if code < 0 || handle == 0 { fail .Driver { step: "open the dongle", code } }
+        Device { handle }
+    }
+
+    fn configure(dev: Device, want: Settings) -> Tuned fails { Error } {
+        let h = dev.handle
+        accepted(RtlSys.set_rate(h, want.rate_hz), "sample rate", "${want.rate_hz} Hz")?
+        accepted(RtlSys.set_freq(h, want.freq_hz), "frequency", "${want.freq_hz} Hz")?
+        let gain = match want.gain {
+            .Auto => {
+                accepted(RtlSys.set_gain_mode(h, 0), "gain", "auto")?
+                Gain.Auto
+            },
+            .Tenths(tenths) => {
+                accepted(RtlSys.set_gain_mode(h, 1), "gain", "manual")?
+                let steps: Vec<i32> = Vec.filled(MAX_GAINS, 0)
+                let count = std.num.clamp(RtlSys.get_gains(h, mut steps), 0, MAX_GAINS.to_i32()).to_u64()
+                let step = nearest_gain(steps.view_of()[..count], tenths)
+                accepted(RtlSys.set_gain(h, step), "gain", "$step tenths of a dB")?
+                Gain.Tenths(step)
+            },
+        }
+        Tuned { freq_hz: RtlSys.get_freq(h), rate_hz: RtlSys.get_rate(h), gain }
+    }
+
+    fn reset(dev: Device) fails { Error } {
+        let code = RtlSys.reset(dev.handle)
+        if code < 0 { fail .Driver { step: "reset the sample buffer", code } }
+    }
+
+    fn read(dev: Device, mut into: [u8]) fails { Error } {
+        let wanted = into.len()
+        let got: i32 = 0
+        let code = RtlSys.read(dev.handle, mut into, wanted.to_i32(), mut got)
+        if code < 0 { fail .Driver { step: "read samples; was the dongle unplugged?", code } }
+        if got.to_i64() != wanted.to_i64() { fail .Lost { got: got.to_u64(), wanted } }
+    }
+
+    fn close(move dev: Device) {
+        let Device { handle } = dev
+        let _ = RtlSys.close(handle)
+    }
+}

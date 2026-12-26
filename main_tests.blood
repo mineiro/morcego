@@ -1,0 +1,17 @@
+namespace morcego
+
+test "record needs a frequency and has defaults for the rest" {
+    let c = cli.parse<Command>(["record", "--freq", "98000000", "out.cu8"])?
+    assert c is .Record { rate: 2_048_000, samples: 2_048_000, gain: .None, device: 0, .. }
+    let bad = try cli.parse<Command>(["record", "out.cu8"])
+    assert bad.is_err()
+}
+
+test "peaks reports what is wrong with its input" {
+    provide { std.sys.MemFs, std.sys.Stdio.Capture } {
+        std.sys.Fs.write("/short.cu8", Vec.filled<u8>(100, 127))?
+        let s = Search { freq: 98_000_000, rate: 2_048_000, count: 5, fft: 4096, spacing: 100_000, above: 6.0 }
+        let why = try { peaks("/short.cu8", s)?; "" } catch { Invalid { why } => why, std.sys.IoError { .. } => "io" }
+        assert why.contains("shorter than one FFT")
+    }
+}

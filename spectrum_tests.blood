@@ -1,0 +1,85 @@
+namespace morcego.spectrum
+
+/// Adds a complex tone `cycles` per `size` samples to `re` and `im`. Negative turns clockwise.
+priv fn add_tone(mut re: Vec<f32>, mut im: Vec<f32>, size: u64, cycles: f64, level: f64) {
+    for i in 0..re.len() {
+        let (s, c) = (std.f64.TAU * cycles * i.to_f64() / size.to_f64()).sin_cos()
+        re[i] += (level * c).to_f32()
+        im[i] += (level * s).to_f32()
+    }
+}
+
+priv fn to_cu8(re: [f32], im: [f32]) -> Vec<u8> {
+    let out: Vec<u8> = Vec.with_capacity(re.len() * 2)
+    for i in 0..re.len() {
+        out.push((re[i] * 127.5 + 127.5).round().to_u8())
+        out.push((im[i] * 127.5 + 127.5).round().to_u8())
+    }
+    out
+}
+
+priv fn strongest(db: [f32]) -> Peak { peaks(db, 1, 1, FLOOR_DB)[0] }
+
+test "a full-scale tone reads 0 dB in its own bin at positive, zero and negative offsets" {
+    let size: u64 = 1024
+    for cycles in [-511i64, -300, -1, 0, 1, 77, 511] {
+        let re: Vec<f32> = Vec.filled(size, 0.0)
+        let im: Vec<f32> = Vec.filled(size, 0.0)
+        add_tone(mut re, mut im, size, cycles.to_f64(), 1.0)
+        let avg = Averager.new(size)?
+        avg.add(re, im)?
+        let db = avg.to_db()
+        let top = strongest(db)
+        assert top.bin.to_i64() == 512 + cycles
+        assert top.db.abs() < 0.01
+        // Hann spreads a tone over three bins, so its mirror image must stay empty.
+        if cycles.abs() > 2 && cycles.abs() < 509 { assert db[(512 - cycles).to_u64()] < -90.0 }
+    }
+}
+
+test "tones in a cu8 capture come out at their absolute frequencies" {
+    let size: u64 = 1024
+    let re: Vec<f32> = Vec.filled(size * 8, 0.0)
+    let im: Vec<f32> = Vec.filled(size * 8, 0.0)
+    add_tone(mut re, mut im, size, -200.0, 0.5)
+    add_tone(mut re, mut im, size, 100.0, 0.25)
+    let db = of_cu8(to_cu8(re, im), size)?
+    // A repeating tone turns 8-bit rounding into small spurs, all far below -40 dB.
+    let found = peaks(db, 5, 10, -40.0)
+    assert found.len() == 2
+    // 1 kHz bins around 98 MHz.
+    assert bin_hz(found[0].bin, size, 98.0e6, 1.024e6) == 97.8e6
+    assert bin_hz(found[1].bin, size, 98.0e6, 1.024e6) == 98.1e6
+    assert (found[0].db + 6.02).abs() < 0.1
+    assert (found[1].db + 12.04).abs() < 0.1
+}
+
+test "averaging doesn't change the level" {
+    let size: u64 = 256
+    let re: Vec<f32> = Vec.filled(size, 0.0)
+    let im: Vec<f32> = Vec.filled(size, 0.0)
+    add_tone(mut re, mut im, size, 20.0, 0.5)
+    let avg = Averager.new(size)?
+    for _ in 0..10 { avg.add(re, im)? }
+    assert (strongest(avg.to_db()).db + 6.02).abs() < 0.01
+}
+
+test "bad sizes and short captures are refused, and silence stays finite" {
+    let size = try Averager.new(1000)
+    assert size.is_err()
+    let bytes: Vec<u8> = Vec.filled(100, 128)
+    let short = try of_cu8(bytes, 64)
+    assert short is .Err(Error.TooShort)
+    let avg = Averager.new(8)?
+    avg.add(Vec.filled<f32>(8, 0.0), Vec.filled<f32>(8, 0.0))?
+    assert avg.to_db() == Vec.filled<f32>(8, FLOOR_DB)
+}
+
+test "peaks are strongest first, spaced apart and above the threshold" {
+    let db: Vec<f32> = [-50.0, -10.0, -40.0, -12.0, -50.0, -50.0, -5.0, -50.0, -30.0]
+    let found = peaks(db, 10, 3, -20.0)
+    assert found == [Peak { bin: 6, db: -5.0 }, Peak { bin: 1, db: -10.0 }]
+    assert peaks(db, 1, 3, -20.0).len() == 1
+    assert peaks([], 5, 1, -20.0).is_empty()
+    assert noise_floor(db) == -40.0
+}

@@ -1,0 +1,125 @@
+/// The command line.
+namespace morcego
+
+/// A receiver for RTL-SDR dongles.
+@derive(cli.Command)
+pub enum Command {
+    /// List connected dongles.
+    Devices
+    /// Record raw samples to a .cu8 file.
+    Record {
+        @cli.Command(short: "f", help: "Centre frequency in Hz")
+        freq: u32
+        @cli.Command(short: "r", help: "Samples per second", default: "2048000")
+        rate: u32
+        @cli.Command(short: "n", help: "Samples to record", default: "2048000")
+        samples: u64
+        @cli.Command(short: "g", help: "Tuner gain in dB; automatic if left out")
+        gain: Option<f64>
+        @cli.Command(short: "d", help: "Device index", default: "0")
+        device: u32
+        @cli.Command(positional: true, help: "File to write")
+        file: str
+    }
+    /// Print the strongest signals in a .cu8 file.
+    Peaks {
+        @cli.Command(short: "f", help: "Centre frequency of the capture in Hz")
+        freq: u32
+        @cli.Command(short: "r", help: "Samples per second of the capture", default: "2048000")
+        rate: u32
+        @cli.Command(short: "c", help: "How many peaks to print", default: "10")
+        count: u64
+        @cli.Command(help: "FFT size, a power of two", default: "4096")
+        fft: u64
+        @cli.Command(help: "Least distance between peaks in Hz", default: "100000")
+        spacing: u32
+        @cli.Command(help: "Least height above the noise floor in dB", default: "6")
+        above: f64
+        @cli.Command(positional: true, help: "File to read")
+        file: str
+    }
+}
+
+/// Recordings are held in memory until the end, so cap them at 1 GiB.
+priv const MAX_SAMPLES: u64 = 512 * 1024 * 1024
+
+@derive(Eq, Show)
+pub struct Invalid { why: str }
+
+priv fn mhz(hz: f64) -> str { std.text.fmt_f64_fixed(hz / 1.0e6, 4) }
+
+pub fn devices() needs { morcego.radio.Radio, std.sys.Stdio } fails { morcego.radio.Error, std.sys.IoError } {
+    let found = morcego.radio.Radio.list()
+    if found.is_empty() { fail morcego.radio.Error.Missing { index: 0, found: 0 } }
+    for d in found {
+        std.sys.Stdio.write_out("${d.index}: ${d.name}, ${d.product}, serial ${d.serial}\n")?
+    }
+}
+
+pub fn record(file: str, device: u32, want: morcego.radio.Settings, samples: u64) needs { morcego.radio.Radio, std.sys.Fs, std.sys.Stdio } fails { Invalid, morcego.radio.Error, std.sys.IoError } {
+    if samples == 0 || samples > MAX_SAMPLES { fail Invalid { why: "samples must be from 1 to $MAX_SAMPLES" } }
+    // Find a bad path now, not after a long recording.
+    let dir = std.path.parent(file) ?? ""
+    if !dir.is_empty() && !std.sys.Fs.exists(dir)? { fail Invalid { why: "there is no folder $dir" } }
+    let got = morcego.radio.record(device, want, samples)?
+    let gain = match got.tuned.gain {
+        .Auto => "automatic gain",
+        .Tenths(t) => "${std.text.fmt_f64_fixed(t.to_f64() / 10.0, 1)} dB gain",
+    }
+    std.sys.Fs.write(file, got.bytes)?
+    std.sys.Stdio.write_out("$file: $samples samples at ${mhz(got.tuned.freq_hz.to_f64())} MHz, ${got.tuned.rate_hz} S/s, $gain\n")?
+}
+
+@derive(Copy)
+pub struct Search { freq: u32, rate: u32, count: u64, fft: u64, spacing: u32, above: f64 }
+
+pub fn peaks(file: str, s: Search) needs { std.sys.Fs, std.sys.Stdio } fails { Invalid, std.sys.IoError } {
+    if s.rate == 0 { fail Invalid { why: "the rate must be above 0" } }
+    let bytes = std.sys.Fs.read(file)?
+    let db = try { morcego.spectrum.of_cu8(bytes, s.fft)? } catch {
+        morcego.spectrum.Error.BadSize => fail Invalid { why: "the FFT size must be a power of two of at least 8" },
+        morcego.spectrum.Error.TooShort => fail Invalid { why: "$file is shorter than one FFT of ${s.fft} samples" },
+    }
+    let floor = morcego.spectrum.noise_floor(db)
+    let bins = (s.spacing.to_f64() * s.fft.to_f64() / s.rate.to_f64()).ceil().to_u64()
+    let found = morcego.spectrum.peaks(db, s.count, bins, floor + s.above.to_f32())
+    std.sys.Stdio.write_out("noise floor ${std.text.fmt_f32_fixed(floor, 1)} dBFS per bin\n")?
+    if found.is_empty() { std.sys.Stdio.write_out("no peaks\n")? }
+    for p in found {
+        let hz = morcego.spectrum.bin_hz(p.bin, s.fft, s.freq.to_f64(), s.rate.to_f64())
+        std.sys.Stdio.write_out("${mhz(hz)} MHz  ${std.text.fmt_f32_fixed(p.db, 1)} dBFS  ${std.text.fmt_f32_fixed(p.db - floor, 1)} dB above the floor\n")?
+    }
+}
+
+priv fn run(c: Command) needs { morcego.radio.Radio, std.sys.Fs, std.sys.Stdio } fails { Invalid, morcego.radio.Error, std.sys.IoError } {
+    match c {
+        .Devices => devices()?,
+        .Record { freq, rate, samples, gain, device, file } => {
+            let g = match gain {
+                .Some(db) => morcego.radio.Gain.Tenths((db * 10.0).round().to_i32()),
+                .None => morcego.radio.Gain.Auto,
+            }
+            record(file, device, morcego.radio.Settings { freq_hz: freq, rate_hz: rate, gain: g }, samples)?
+        },
+        .Peaks { freq, rate, count, fft, spacing, above, file } => {
+            peaks(file, Search { freq, rate, count, fft, spacing, above })?
+        },
+    }
+}
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+    let c = try { cli.parse<Command>(std.os.args())? } catch { u => return cli.report(u) }
+    try {
+        provide { morcego.radio.RtlSys, morcego.radio.Radio.RtlSdr } { run(c)? }
+        0
+    } catch {
+        Invalid { why } => complain(why),
+        std.sys.IoError { path, kind } => complain("$path: ${kind.message()}"),
+        e => complain(e.message()),
+    }
+}
+
+priv fn complain(why: str) -> u8 needs { std.sys.Stdio } {
+    std.sys.Stdio.eprintln("morcego: $why")
+    1
+}

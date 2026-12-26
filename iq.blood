@@ -1,0 +1,20 @@
+/// Raw IQ samples: conversion from the dongle's bytes to floating point.
+namespace morcego.iq
+
+/// Bytes per sample in a `.cu8` file: one for I, one for Q.
+pub const CU8_BYTES: u64 = 2
+
+/// Maps an unsigned byte to `[-1, 1]`: 0 is -1, 255 is 1, and zero sits between 127 and 128.
+@inline
+pub fn from_cu8(b: u8) -> f32 { (b.to_f32() - 127.5) / 127.5 }
+
+/// Decodes interleaved unsigned 8-bit I/Q into `re` and `im`, filling as many samples as all three
+/// hold. Returns how many it wrote; a trailing odd byte is ignored.
+pub fn decode_cu8(bytes: [u8], mut re: Vec<f32>, mut im: Vec<f32>) -> u64 {
+    let n = std.num.min(bytes.len() / CU8_BYTES, std.num.min(re.len(), im.len()))
+    for i in 0..n {
+        re[i] = from_cu8(bytes[i * CU8_BYTES])
+        im[i] = from_cu8(bytes[i * CU8_BYTES + 1])
+    }
+    n
+}

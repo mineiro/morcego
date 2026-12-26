@@ -1,0 +1,123 @@
+/// Averaged power spectra and peak finding. Pure code: samples in, numbers out.
+namespace morcego.spectrum
+
+/// Power reported for an empty bin, so silence has a finite level.
+pub const FLOOR_DB: f32 = -200.0
+
+@derive(Copy, Eq, Show)
+pub enum Error {
+    /// The FFT size isn't a power of two of at least 8.
+    BadSize
+    /// There are fewer samples than one FFT needs.
+    TooShort
+}
+
+/// Averages Hann-windowed power spectra (Welch's method), one frame at a time.
+pub struct Averager {
+    priv size: u64
+    priv window: Vec<f32>
+    priv re: Vec<f32>
+    priv im: Vec<f32>
+    priv power: Vec<f64>
+    priv frames: u64
+}
+
+pub fn Averager.new(size: u64) -> Averager fails { Error } {
+    if size < 8 || !audio.fft_radix2_shape_ok(size, size, size) { fail .BadSize }
+    Averager {
+        size
+        window: audio.hann_window(size)
+        re: Vec.filled(size, 0.0)
+        im: Vec.filled(size, 0.0)
+        power: Vec.filled(size, 0.0)
+        frames: 0
+    }
+}
+
+/// Adds one frame: the first `size` samples of `re` and `im`.
+pub fn Averager.add(mut a: Averager, re: [f32], im: [f32]) fails { Error } {
+    if re.len() < a.size || im.len() < a.size { fail .TooShort }
+    for i in 0..a.size {
+        a.re[i] = re[i] * a.window[i]
+        a.im[i] = im[i] * a.window[i]
+    }
+    audio.fft_radix2_inplace(mut a.re, mut a.im, a.size)
+    for i in 0..a.size {
+        let x = a.re[i].to_f64()
+        let y = a.im[i].to_f64()
+        a.power[i] += x * x + y * y
+    }
+    a.frames += 1
+}
+
+/// The average so far in dBFS, lowest frequency first, with the centre frequency at `size / 2`.
+/// A full-scale complex tone in the middle of a bin reads 0 dB.
+pub fn Averager.to_db(a: Averager) -> Vec<f32> {
+    let gain: f64 = 0.0
+    for w in a.window { gain += w.to_f64() }
+    let scale = gain * gain * std.num.max(a.frames, 1).to_f64()
+    let half = a.size / 2
+    let out: Vec<f32> = Vec.with_capacity(a.size)
+    for i in 0..a.size {
+        let p = a.power[(i + half) % a.size] / scale
+        out.push(if p > 1.0e-20 { (10.0 * std.f64.log10(p)).to_f32() } else { FLOOR_DB })
+    }
+    out
+}
+
+/// Averaged spectrum of a whole `.cu8` capture, in half-overlapping frames of `size` samples.
+pub fn of_cu8(bytes: [u8], size: u64) -> Vec<f32> fails { Error } {
+    let avg = Averager.new(size)?
+    let samples = bytes.len() / morcego.iq.CU8_BYTES
+    if samples < size { fail .TooShort }
+    let re: Vec<f32> = Vec.filled(size, 0.0)
+    let im: Vec<f32> = Vec.filled(size, 0.0)
+    let at: u64 = 0
+    while at + size <= samples {
+        let _ = morcego.iq.decode_cu8(bytes[at * morcego.iq.CU8_BYTES..], mut re, mut im)
+        avg.add(re, im)?
+        at += size / 2
+    }
+    avg.to_db()
+}
+
+/// Absolute frequency in Hz of `bin` in a spectrum of `size` bins.
+pub fn bin_hz(bin: u64, size: u64, centre_hz: f64, rate_hz: f64) -> f64 {
+    centre_hz + (bin.to_f64() - (size / 2).to_f64()) * rate_hz / size.to_f64()
+}
+
+/// The median level: a noise floor estimate that a few strong signals barely move.
+pub fn noise_floor(db: [f32]) -> f32 {
+    if db.len() == 0 { return FLOOR_DB }
+    let sorted: Vec<f32> = Vec.with_capacity(db.len())
+    for x in db { sorted.push(x) }
+    sorted.sort_by { a, b => if a < b { .Less } else if a > b { .Greater } else { .Equal } }
+    sorted[sorted.len() / 2]
+}
+
+@derive(Copy, Eq, Show)
+pub struct Peak { pub bin: u64, pub db: f32 }
+
+/// Up to `count` strongest local maxima of at least `min_db`, strongest first, no two closer than
+/// `spacing` bins.
+pub fn peaks(db: [f32], count: u64, spacing: u64, min_db: f32) -> Vec<Peak> {
+    let found: Vec<Peak> = []
+    for i in 0..db.len() {
+        let x = db[i]
+        let rises = i == 0 || x > db[i - 1]
+        let falls = i + 1 == db.len() || x >= db[i + 1]
+        if x >= min_db && rises && falls { found.push(Peak { bin: i, db: x }) }
+    }
+    found.sort_by { a, b => if a.db > b.db { .Less } else if a.db < b.db { .Greater } else { a.bin.cmp(b.bin) } }
+    let kept: Vec<Peak> = []
+    for p in found {
+        if kept.len() == count { break }
+        let clear = true
+        for k in kept {
+            let gap = if p.bin > k.bin { p.bin - k.bin } else { k.bin - p.bin }
+            if gap < spacing { clear = false }
+        }
+        if clear { kept.push(p) }
+    }
+    kept
+}

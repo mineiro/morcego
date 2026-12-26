@@ -1,0 +1,19 @@
+namespace morcego.iq
+
+test "cu8 extremes map to exactly -1 and 1, around a centre of 127.5" {
+    assert from_cu8(0) == -1.0
+    assert from_cu8(255) == 1.0
+    assert from_cu8(127) == -from_cu8(128)
+    assert from_cu8(128) > 0.0 && from_cu8(128) < 0.004
+}
+
+test "decoding splits I from Q, ignores an odd byte and stops at the shortest buffer" {
+    let re: Vec<f32> = [9.0, 9.0, 9.0]
+    let im: Vec<f32> = [9.0, 9.0, 9.0]
+    assert decode_cu8([0, 255, 255, 0, 7], mut re, mut im) == 2
+    assert re == [-1.0, 1.0, 9.0]
+    assert im == [1.0, -1.0, 9.0]
+    let short: Vec<f32> = [9.0]
+    assert decode_cu8([255, 255, 0, 0], mut short, mut im) == 1
+    assert decode_cu8([], mut re, mut im) == 0
+}

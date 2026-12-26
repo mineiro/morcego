@@ -1,0 +1,77 @@
+namespace morcego.radio
+
+@derive(Copy)
+priv enum Fault { None, Open, Configure, Reset, Read }
+
+/// A radio with no hardware: byte `i` of a recording is `i % 251`. It counts opens and closes.
+priv layer Radio.Fake(fault: view Fault, opens: view std.cell.Cell<u64>, closes: view std.cell.Cell<u64>, sent: view std.cell.Cell<u64>): Radio {
+    fn list() -> Vec<Info> { [] }
+    fn open(index: u32) -> Device fails { Error } {
+        if fault is .Open { fail .Busy { index } }
+        opens.set(opens.get() + 1)
+        Device { handle: 1 }
+    }
+    fn configure(_dev: Device, want: Settings) -> Tuned fails { Error } {
+        if fault is .Configure { fail .Refused { setting: "sample rate", value: "1 Hz" } }
+        Tuned { freq_hz: want.freq_hz, rate_hz: want.rate_hz, gain: want.gain }
+    }
+    fn reset(_dev: Device) fails { Error } {
+        if fault is .Reset { fail .Driver { step: "reset", code: -1 } }
+    }
+    fn read(_dev: Device, mut into: [u8]) fails { Error } {
+        assert into.len() % BLOCK == 0 && into.len() <= READ_BYTES
+        let from = sent.replace(sent.get() + into.len())
+        // Fails on the second read, once some samples have arrived.
+        if fault is .Read && from > 0 { fail .Lost { got: 0, wanted: into.len() } }
+        for i in 0..into.len() { into[i] = ((from + i) % 251).to_u8() }
+    }
+    fn close(move dev: Device) {
+        let Device { .. } = dev
+        closes.set(closes.get() + 1)
+    }
+}
+
+priv const WANT: Settings = Settings { freq_hz: 98_000_000, rate_hz: 2_048_000, gain: .Auto }
+
+test "a recording is exact in length and joins its reads in order" {
+    let opens = std.cell.Cell.new<u64>(0)
+    let closes = std.cell.Cell.new<u64>(0)
+    let sent = std.cell.Cell.new<u64>(0)
+    let samples = READ_BYTES / 2 + 1000
+    provide { Radio.Fake(Fault.None, opens, closes, sent) } {
+        let got = record(0, WANT, samples)?
+        assert got.bytes.len() == samples * 2
+        assert got.tuned.freq_hz == 98_000_000
+        let wrong: u64 = 0
+        for i in 0..got.bytes.len() { if got.bytes[i].to_u64() != i % 251 { wrong += 1 } }
+        assert wrong == 0
+    }
+    assert opens.get() == 1 && closes.get() == 1
+}
+
+test "the device is closed after every kind of failure" {
+    for fault in [Fault.Open, Fault.Configure, Fault.Reset, Fault.Read] {
+        let opens = std.cell.Cell.new<u64>(0)
+        let closes = std.cell.Cell.new<u64>(0)
+        let sent = std.cell.Cell.new<u64>(0)
+        provide { Radio.Fake(fault, opens, closes, sent) } {
+            let got = try record(0, WANT, READ_BYTES)
+            assert got.is_err()
+        }
+        assert opens.get() == (if fault is .Open { 0 } else { 1 })
+        assert closes.get() == opens.get()
+    }
+}
+
+test "messages tell a missing dongle from a busy one" {
+    assert Error.Missing { index: 0, found: 0 }.message().contains("plugged in")
+    assert Error.Missing { index: 3, found: 1 }.message().contains("no device 3")
+    assert Error.Busy { index: 0 }.message().contains("in use")
+}
+
+test "gain snaps to the nearest step" {
+    assert nearest_gain([0, 9, 14, 496], 12) == 14
+    assert nearest_gain([0, 9, 14, 496], 9999) == 496
+    assert nearest_gain([0, 9, 14, 496], -50) == 0
+    assert nearest_gain([], 70) == 70
+}

@@ -1,0 +1,100 @@
+/// Receivers as a service, so commands and tests don't depend on one driver.
+namespace morcego.radio
+
+@derive(Eq, Show)
+pub enum Error {
+    /// No receiver has this index; `found` are plugged in.
+    Missing { index: u32, found: u32 }
+    /// Another program has it open, or the system refused access.
+    Busy { index: u32 }
+    /// The receiver refused a setting.
+    Refused { setting: str, value: str }
+    /// It stopped sending samples, usually because it was unplugged.
+    Lost { got: u64, wanted: u64 }
+    /// Any other driver error.
+    Driver { step: str, code: i32 }
+}
+
+pub fn Error.message(e: Error) -> str {
+    match e {
+        .Missing { index, found } => if found == 0 {
+            "no RTL-SDR dongle found; check that it is plugged in"
+        } else {
+            "there is no device $index; `morcego devices` lists the $found connected"
+        },
+        .Busy { index } => "device $index is in use by another program, or access was denied; close other radio apps and try again",
+        .Refused { setting, value } => "the dongle refused $setting $value",
+        .Lost { got, wanted } => "the dongle stopped after $got of $wanted bytes; was it unplugged?",
+        .Driver { step, code } => "could not $step (librtlsdr error $code)",
+    }
+}
+
+pub struct Info { pub index: u32, pub name: str, pub product: str, pub serial: str }
+
+/// An open receiver. It is `linear`: code that opens one and doesn't close it doesn't compile.
+pub linear struct Device { priv handle: u64 }
+
+@derive(Copy, Eq, Show)
+pub enum Gain {
+    Auto
+    /// Tenths of a dB. The nearest step the tuner has is used.
+    Tenths(i32)
+}
+
+@derive(Copy)
+pub struct Settings { pub freq_hz: u32, pub rate_hz: u32, pub gain: Gain }
+
+/// What the receiver actually chose.
+@derive(Copy, Eq, Show)
+pub struct Tuned { pub freq_hz: u32, pub rate_hz: u32, pub gain: Gain }
+
+pub service Radio {
+    fn list() -> Vec<Info>;
+    fn open(index: u32) -> Device from {} fails { Error };
+    fn configure(dev: Device, want: Settings) -> Tuned fails { Error };
+    /// Drops samples queued before now. Call it before the first `read`.
+    fn reset(dev: Device) fails { Error };
+    /// Fills all of `into` with interleaved cu8 samples. Its length must be a multiple of `BLOCK`.
+    fn read(dev: Device, mut into: [u8]) fails { Error };
+    fn close(move dev: Device);
+}
+
+/// USB packet size: reads must be a multiple of this.
+pub const BLOCK: u64 = 512
+/// Samples can be lost between reads, so each read is as long as is practical (about 1 s at 2 MS/s).
+pub const READ_BYTES: u64 = 4 * 1024 * 1024
+
+pub struct Recording { pub tuned: Tuned, pub bytes: Vec<u8> }
+
+/// Records `samples` samples into memory. The device is closed however this ends.
+pub fn record(index: u32, want: Settings, samples: u64) -> Recording needs { Radio } fails { Error } {
+    let dev = Radio.open(index)?
+    defer Radio.close(move dev)
+    let tuned = Radio.configure(dev, want)?
+    let wanted = samples * morcego.iq.CU8_BYTES
+    let padded = (wanted + BLOCK - 1) / BLOCK * BLOCK
+    let bytes: Vec<u8> = Vec.filled(padded, 0)
+    Radio.reset(dev)?
+    let at: u64 = 0
+    while at < padded {
+        let end = std.num.min(at + READ_BYTES, padded)
+        Radio.read(dev, mut bytes.items.slice_mut(at, end))?
+        at = end
+    }
+    bytes.truncate(wanted)
+    Recording { tuned, bytes }
+}
+
+/// The step closest to `tenths`, or `tenths` itself if there are none.
+pub fn nearest_gain(steps: [i32], tenths: i32) -> i32 {
+    let best = tenths
+    let best_gap = std.i64.MAX
+    for s in steps {
+        let gap = (s.to_i64() - tenths.to_i64()).abs()
+        if gap < best_gap {
+            best = s
+            best_gap = gap
+        }
+    }
+    best
+}

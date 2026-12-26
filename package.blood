@@ -1,0 +1,11 @@
+Package {
+    name: "morcego"
+    version: "0.1.0"
+    entry: "morcego.main"
+    deps: [Dep { name: "audio", source: .Blood, caps: [.Fs] }]
+    ffi: Ffi {
+        symbols: ["rtlsdr_*"]
+        common: Link { libs: ["rtlsdr"] }
+        macos: Link { ld_flags: ["-L/opt/homebrew/lib"] }
+    }
+}
