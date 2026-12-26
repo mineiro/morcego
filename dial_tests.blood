@@ -22,3 +22,16 @@ test "every band starts on one of its channels, and they go round" {
     assert (b is .Fm) && named("ham-uhf") == .Some(Band.HamHigh) && named("ham") == .Some(Band.Ham) && named("x").is_none()
     assert Band.Walkie.snap(462_563_000.0) == 462_562_500 && mhz(462_562_500) == "462.5625" && mhz(146_520_000) == "146.52"
 }
+
+test "a frequency can be written the way people do" {
+    for text in ["88.9", "88,9", " 88.9 MHz", "88.9mhz", "88.9M", "889", "88900", "88900000", "88_900_000", "88,900,000", "88900 kHz", "88900000 Hz"] {
+        assert read(text) == .Some(88_900_000)
+    }
+    assert read("1008") == .Some(100_800_000) && read("118025") == .Some(118_025_000) && read("146.52") == .Some(146_520_000) && read("462.5625") == .Some(462_562_500)
+    for text in ["", "x", "-88.9", "0", "110", "88.9 GHz", "nan", "inf", "8.8.9", "1e99"] { assert read(text).is_none() }
+}
+
+test "any frequency can be read, also where there is nothing to hear" {
+    assert hertz("88.6") == .Some(88_600_000) && hertz("1090") == .Some(1_090_000_000) && hertz("88600000") == .Some(88_600_000) && hertz("88600") == .Some(88_600_000)
+    assert hertz("433.92MHz") == .Some(433_920_000) && hertz("5000").is_none() && hertz("x").is_none()
+}

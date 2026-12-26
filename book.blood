@@ -79,6 +79,20 @@ pub fn Book.voice(mut b: Book, hz: u32, db: f32) -> bool {
     true
 }
 
+/// The station with this name, or the only one whose name has this in it.
+pub fn Book.named(b: Book, text: str) -> Option<u32> {
+    let want = text.trim().lower()
+    let some: Vec<u32> = []
+    for n in b.called { if n.name.lower() == want { return .Some(n.hz) } }
+    for list in [b.called.clone(), b.names.clone()] {
+        for n in list {
+            if n.name.trim().lower() == want { return .Some(n.hz) }
+            if !want.is_empty() && n.name.lower().contains(want) && !some.any({ s => s == n.hz }) { some.push(n.hz) }
+        }
+    }
+    if some.len() == 1 { .Some(some[0]) } else { .None }
+}
+
 /// What was heard in a band, besides the knots.
 pub fn Book.heard(b: Book, band: morcego.dial.Band) -> Vec<morcego.find.Found> {
     let out = if band.speaks() { b.voices.clone() } else { b.found.clone() }

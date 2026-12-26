@@ -6,8 +6,8 @@ namespace morcego
 pub enum Command {
     /// Open the window. This is also what plain `morcego` does.
     Window {
-        @cli.Command(short: "t", help: "Station frequency in Hz; the last one heard if left out")
-        tune: Option<u32>
+        @cli.Command(short: "t", help: "Station, like 88.9; the last one heard if left out")
+        tune: Option<str>
         @cli.Command(help: "Save a picture to this PNG file, then close")
         screenshot: Option<str>
         @cli.Command(help: "Seconds to wait before the picture", default: "5")
@@ -24,15 +24,15 @@ pub enum Command {
     }
     /// Open the radio in this terminal.
     Tui {
-        @cli.Command(short: "t", help: "Station frequency in Hz; the last one heard if left out")
-        tune: Option<u32>
+        @cli.Command(short: "t", help: "Station, like 88.9; the last one heard if left out")
+        tune: Option<str>
     }
     /// List connected dongles.
     Devices
     /// Record raw samples to a .cu8 file.
     Record {
-        @cli.Command(short: "f", help: "Centre frequency in Hz")
-        freq: u32
+        @cli.Command(short: "f", help: "Centre frequency, like 88.6")
+        freq: str
         @cli.Command(short: "r", help: "Samples per second", default: "2048000")
         rate: u32
         @cli.Command(short: "n", help: "Samples to record", default: "2048000")
@@ -46,8 +46,8 @@ pub enum Command {
     }
     /// Print the strongest signals in a .cu8 file.
     Peaks {
-        @cli.Command(short: "f", help: "Centre frequency of the capture in Hz")
-        freq: u32
+        @cli.Command(short: "f", help: "Centre frequency of the capture, like 88.6")
+        freq: str
         @cli.Command(short: "r", help: "Samples per second of the capture", default: "2048000")
         rate: u32
         @cli.Command(short: "c", help: "How many peaks to print", default: "10")
@@ -63,10 +63,10 @@ pub enum Command {
     }
     /// Turn a station in a .cu8 file into a WAV file.
     Demod {
-        @cli.Command(short: "f", help: "Centre frequency of the capture in Hz")
-        freq: u32
-        @cli.Command(short: "t", help: "Station frequency in Hz")
-        tune: u32
+        @cli.Command(short: "f", help: "Centre frequency of the capture, like 88.6")
+        freq: str
+        @cli.Command(short: "t", help: "Station, like 88.9")
+        tune: str
         @cli.Command(short: "r", help: "Samples per second of the capture", default: "2048000")
         rate: u32
         @cli.Command(help: "De-emphasis in microseconds: 75 in the Americas, 50 in Europe", default: "75")
@@ -78,8 +78,8 @@ pub enum Command {
     }
     /// Play a station until Ctrl-C. If Morcego is already playing, join in and change the station.
     Play {
-        @cli.Command(positional: true, help: "Station frequency in Hz")
-        station: u32
+        @cli.Command(positional: true, help: "A frequency, like 88.9, or a station's name")
+        station: str
         @cli.Command(short: "g", help: "Tuner gain in dB; 30 for FM stations and 40 for voices unless you pick one")
         gain: Option<f64>
         @cli.Command(short: "s", help: "Stop after this many seconds")
@@ -91,13 +91,27 @@ pub enum Command {
     }
     /// Change the station that is playing.
     Tune {
-        @cli.Command(positional: true, help: "Station frequency in Hz")
-        station: u32
+        @cli.Command(positional: true, help: "A frequency, like 88.9, or a station's name")
+        station: str
     }
     /// Save the last 8 seconds of what is playing to a WAV file in Music/Morcego, and go on recording if you like.
     Save {
         @cli.Command(short: "s", help: "Also record this many seconds from now on; Ctrl-C ends it early", default: "0")
         seconds: u32
+    }
+    /// Save the last 8 seconds of everything the dongle hears, about 2 MHz of air, to tune around in later.
+    Raw {
+        @cli.Command(short: "s", help: "Also this many seconds from now on, at 250 MB a minute; Ctrl-C ends it early", default: "0")
+        seconds: u32
+    }
+    /// Play a raw recording until Ctrl-C, over and over. Without one, list them.
+    Open {
+        @cli.Command(positional: true, help: "A .sigmf-data file, or any raw cu8 file at 2.048 MS/s with --freq", default: "")
+        file: str
+        @cli.Command(short: "f", help: "Where it was tuned, like 88.6, if the file doesn't say")
+        freq: Option<str>
+        @cli.Command(short: "s", help: "Stop after this many seconds")
+        seconds: Option<u32>
     }
     /// Hunt for voices until Ctrl-C: sweep a band, stop where someone speaks, and go on.
     Hunt {
@@ -116,8 +130,8 @@ pub enum Command {
     }
     /// Give a station a name, which also ties a knot there. Without one, list those you have.
     Name {
-        @cli.Command(positional: true, help: "Station frequency in Hz", default: "0")
-        station: u32
+        @cli.Command(positional: true, help: "A frequency, like 88.9", default: "")
+        station: str
         @cli.Command(positional: true, help: "What to call it", default: "")
         to: str
         @cli.Command(help: "Take the name back")
@@ -260,22 +274,59 @@ priv fn describe(s: morcego.wire.State) -> str {
 @derive(Copy)
 pub struct Listen { station: u32, gain: Option<f64>, seconds: Option<u32>, deemphasis: Option<u32>, device: Option<u32> }
 
+/// Reads a frequency, or the name of a station in the book, or a band.
+priv fn find(text: str) -> u32 needs { std.sys.Env, std.sys.Fs } fails { Invalid } {
+    if morcego.dial.read(text) is .Some(hz) { return hz }
+    if morcego.dial.hertz(text).is_some() { fail Invalid { why: "$text is out of reach. ${morcego.dial.WHERE}" } }
+    let book = morcego.book.load(place()?)
+    if book.named(text) is .Some(hz) { return hz }
+    if morcego.dial.named(text) is .Some(band) { return band.home() }
+    fail Invalid { why: "$text is neither a frequency nor a station you know; try 88.9, or `morcego name` for a list" }
+}
+
+/// Reads any frequency.
+priv fn hertz(text: str) -> u32 fails { Invalid } {
+    let .Some(hz) = morcego.dial.hertz(text) else { fail Invalid { why: "$text is not a frequency; try 88.6" } }
+    hz
+}
+
 pub fn play(o: Listen) needs { Local } fails { Invalid, morcego.client.Error, std.sys.IoError } {
-    let interrupt = std.sys.Signals.open([.Int, .Term])?
-    defer std.sys.Signals.close(move interrupt)?
-    let .Some(line) = morcego.client.connect(place()?, "morcego play", true)? else { return }
-    defer morcego.client.Line.close(move line)
-    let first = line.ask(.Play {
+    listen(.Play {
         station_hz: o.station
         gain_tenths: match o.gain { .Some(db) => .Some((db * 10.0).round().to_i32()), .None => .None }
         deemphasis_us: o.deemphasis
         device: o.device
         muted: .Some(false)
-    })?
+    }, o.seconds)?
+}
+
+/// Plays a raw recording, or lists them.
+pub fn open_raw(file: str, freq: Option<str>, seconds: Option<u32>) needs { Local } fails { Invalid, morcego.client.Error, std.sys.IoError } {
+    if file.is_empty() {
+        let folder = place()?.recordings()
+        let all = morcego.raw.list(folder)
+        if all.is_empty() { std.sys.Stdio.eprintln("No raw recordings yet. `morcego raw` makes one.") }
+        for r in all { std.sys.Stdio.write_out("${r.path}  ${morcego.tape.clock(r.seconds())}  ${morcego.raw.size(r.bytes)}\n")? }
+        return
+    }
+    let at: Option<u32> = if freq is .Some(f) { .Some(hertz(f)?) } else { .None }
+    // The helper lives in another folder.
+    let whole = std.sys.Fs.resolve(file) catch { std.sys.IoError { .. } => fail Invalid { why: "there is no file $file" } }
+    let reel = morcego.raw.look(whole, at) catch { morcego.raw.Unplayable { why } => fail Invalid { why: "can't play $file: $why" } }
+    listen(.Open { reel }, seconds)?
+}
+
+/// Listens until Ctrl-C, or for some seconds.
+priv fn listen(what: morcego.wire.Request, seconds: Option<u32>) needs { Local } fails { Invalid, morcego.client.Error, std.sys.IoError } {
+    let interrupt = std.sys.Signals.open([.Int, .Term])?
+    defer std.sys.Signals.close(move interrupt)?
+    let .Some(line) = morcego.client.connect(place()?, "morcego play", true)? else { return }
+    defer morcego.client.Line.close(move line)
+    let first = line.ask(what)?
     std.sys.Stdio.eprintln("Playing ${describe(first)}. Press Ctrl-C to stop.")
 
     let start = std.sys.Clock.now()
-    let until = match o.seconds { .Some(n) => start + n.to_u64() * 1_000_000_000, .None => std.u64.MAX }
+    let until = match seconds { .Some(n) => start + n.to_u64() * 1_000_000_000, .None => std.u64.MAX }
     let now = start
     let station = first.station_hz
     while now < until {
@@ -293,8 +344,8 @@ pub fn play(o: Listen) needs { Local } fails { Invalid, morcego.client.Error, st
         now = std.sys.Clock.now()
     }
     let last = line.ask(.Status)?
-    let seconds = (last.frames - first.frames).to_f64() / morcego.fm.AUDIO_RATE.to_f64()
-    std.sys.Stdio.eprintln("Played ${std.text.fmt_f64_fixed(seconds, 1)} s with ${last.gaps - first.gaps} gaps and ${last.lost_samples - first.lost_samples} samples lost.")
+    let heard = (last.frames - std.num.min(first.frames, last.frames)).to_f64() / morcego.fm.AUDIO_RATE.to_f64()
+    std.sys.Stdio.eprintln("Played ${std.text.fmt_f64_fixed(heard, 1)} s with ${last.gaps - std.num.min(first.gaps, last.gaps)} gaps and ${last.lost_samples - std.num.min(first.lost_samples, last.lost_samples)} samples lost.")
     if last.listeners > 1 { std.sys.Stdio.eprintln("Still playing for ${last.listeners - 1} other listener(s); `morcego stop` ends it.") }
     warn_if_clipped(last.clipped)
 }
@@ -344,6 +395,30 @@ pub fn tune(station: u32) needs { Local } fails { Invalid, morcego.client.Error,
     defer morcego.client.Line.close(move line)
     let s = line.ask(.Tune { station_hz: station })?
     std.sys.Stdio.write_out("Now playing ${describe(s)}.\n")?
+}
+
+/// Keeps the air, and prints where it is.
+pub fn keep(seconds: u32) needs { Local } fails { Invalid, morcego.client.Error, std.sys.IoError } {
+    let interrupt = std.sys.Signals.open([.Int, .Term])?
+    defer std.sys.Signals.close(move interrupt)?
+    let .Some(line) = morcego.client.connect(place()?, "morcego raw", false)? else { fail Invalid { why: "nothing is playing; start with `morcego play`" } }
+    defer morcego.client.Line.close(move line)
+    let _ = line.ask(.Keep { on: true })?
+    if seconds > 0 { std.sys.Stdio.eprintln("Keeping the air for $seconds s, about ${morcego.raw.size((seconds.to_u64() + 8) * morcego.raw.SECOND_BYTES)}. Press Ctrl-C to end it early.") }
+    let until = std.sys.Clock.now() + seconds.to_u64() * 1_000_000_000
+    let s = morcego.wire.State {}
+    while std.sys.Clock.now() < until {
+        std.sys.Clock.sleep(std.time.millis(100))
+        if std.sys.Signals.try_recv(interrupt)? is .Some(_) { break }
+        s = line.ask(.Status)?
+        // A station far away ends it too, and so does a full disk.
+        if s.keeping.is_none() { break }
+    }
+    if s.kept.is_none() || s.keeping.is_some() { s = line.ask(.Keep { on: false })? }
+    let .Some(kept) = s.kept else { fail Invalid { why: "the recording was lost" } }
+    if kept.path.is_empty() { fail Invalid { why: "could not keep the air: ${kept.trouble}" } }
+    if !kept.trouble.is_empty() { std.sys.Stdio.eprintln("morcego: it ended early: ${kept.trouble}") }
+    std.sys.Stdio.write_out("${kept.path}\n")?
 }
 
 /// Turns a knob, if there is a place to turn it to, and prints where they stand.
@@ -424,7 +499,7 @@ pub fn status(json: bool) needs { Local } fails { Invalid, morcego.client.Error,
     if json {
         std.sys.Stdio.write_out(morcego.wire.encode(s))?
     } else if s.playing {
-        let what = if s.hunting && s.scanning { "Hunting for voices" } else { "Playing ${describe(s)}" }
+        let what = if s.showing is .Some(x) { "Playing ${x.reel.name()}, ${describe(s)}" } else if s.hunting && s.scanning { "Hunting for voices" } else { "Playing ${describe(s)}" }
         std.sys.Stdio.write_out("$what, chosen by ${s.tuned_by}. ${s.listeners} listening.\n")?
     } else {
         std.sys.Stdio.write_out("Nothing is playing.\n")?
@@ -440,10 +515,10 @@ pub fn stop() needs { Local } fails { Invalid, morcego.client.Error, std.sys.IoE
     let _ = line.ask(.Stop)?
 }
 
-priv fn run(c: Command) needs { morcego.radio.Radio, morcego.speaker.Speaker, morcego.bar.BarSys, morcego.dock.DockSys, morcego.comfort.ComfortSys, ui.WindowHost, terminal.HostSys, std.os.Libc, std.os.ExitCleanup, std.sys.Env, Local } fails { Invalid, morcego.client.Error, morcego.radio.Error, std.sys.IoError } {
+priv fn run(c: Command) needs { morcego.radio.Radio, morcego.raw.DiskSys, morcego.speaker.Speaker, morcego.bar.BarSys, morcego.dock.DockSys, morcego.comfort.ComfortSys, ui.WindowHost, terminal.HostSys, std.os.Libc, std.os.ExitCleanup, std.sys.Env, Local } fails { Invalid, morcego.client.Error, morcego.radio.Error, std.sys.IoError } {
     match c {
         .Window { tune: station, screenshot, after } => {
-            try { morcego.window.run(place()?, morcego.window.Options { station_hz: station, screenshot: screenshot.clone(), after_s: after })? } catch {
+            try { morcego.window.run(place()?, morcego.window.Options { station_hz: if station is .Some(t) { .Some(find(t)?) } else { .None }, screenshot: screenshot.clone(), after_s: after })? } catch {
                 morcego.window.Error.NoWindow => fail Invalid { why: "could not open a window" },
                 _ => ?,
             }
@@ -456,7 +531,7 @@ priv fn run(c: Command) needs { morcego.radio.Radio, morcego.speaker.Speaker, mo
             }
         },
         .Tui { tune: station } => {
-            try { morcego.term.run(place()?, station)? } catch {
+            try { morcego.term.run(place()?, if station is .Some(t) { .Some(find(t)?) } else { .None })? } catch {
                 morcego.term.Error.NoTerminal => fail Invalid { why: "this needs a terminal; try `morcego window`" },
                 _ => ?,
             }
@@ -467,7 +542,7 @@ priv fn run(c: Command) needs { morcego.radio.Radio, morcego.speaker.Speaker, mo
                 .Some(db) => tenths(db),
                 .None => morcego.radio.Gain.Auto,
             }
-            try { record(file, device, morcego.radio.Settings { freq_hz: freq, rate_hz: rate, gain: g }, samples)? } catch {
+            try { record(file, device, morcego.radio.Settings { freq_hz: hertz(freq)?, rate_hz: rate, gain: g }, samples)? } catch {
                 morcego.radio.Error.Busy { index } => {
                     let s = current()?
                     if s.playing { fail Invalid { why: "Morcego is playing ${describe(s)}; run `morcego stop` first" } }
@@ -477,15 +552,17 @@ priv fn run(c: Command) needs { morcego.radio.Radio, morcego.speaker.Speaker, mo
             }
         },
         .Peaks { freq, rate, count, fft, spacing, above, file } => {
-            peaks(file, Search { freq, rate, count, fft, spacing, above })?
+            peaks(file, Search { freq: hertz(freq)?, rate, count, fft, spacing, above })?
         },
-        .Demod { freq, tune, rate, deemphasis, file, wav } => demod(file, wav, Station { freq, tune, rate, deemphasis })?,
-        .Play { station, gain, seconds, deemphasis, device } => play(Listen { station, gain, seconds, deemphasis, device })?,
-        .Tune { station } => tune(station)?,
+        .Demod { freq, tune, rate, deemphasis, file, wav } => demod(file, wav, Station { freq: hertz(freq)?, tune: find(tune)?, rate, deemphasis })?,
+        .Play { station, gain, seconds, deemphasis, device } => play(Listen { station: find(station)?, gain, seconds, deemphasis, device })?,
+        .Tune { station } => tune(find(station)?)?,
+        .Raw { seconds } => keep(seconds)?,
+        .Open { file, freq, seconds } => open_raw(file, freq, seconds)?,
         .Save { seconds } => save(seconds)?,
         .Hunt { band, seconds } => hunt(band, seconds)?,
         .Knob { name, to } => knob(name, to)?,
-        .Name { station, to, forget } => name_station(station, to, forget)?,
+        .Name { station, to, forget } => name_station(if station.is_empty() { 0 } else { find(station)? }, to, forget)?,
         .Scan { json } => scan(json)?,
         .Status { json } => status(json)?,
         .Stop => stop()?,
@@ -501,9 +578,15 @@ priv fn run(c: Command) needs { morcego.radio.Radio, morcego.speaker.Speaker, mo
 pub fn main() -> u8 needs { Local, std.os.Libc, std.os.ExitCleanup, std.sys.Env } {
     let args = std.os.args()
     if args.is_empty() { args.push("window") }
+    // `morcego 88.9` is what anyone would try first.
+    if morcego.dial.read(args[0]).is_some() {
+        let rest = args.clone()
+        args = ["play"]
+        args.append_cloned(rest)
+    }
     let c = try { cli.parse<Command>(args)? } catch { u => return cli.report(u) }
     try {
-        provide { morcego.radio.RtlSys, morcego.radio.Radio.RtlSdr, morcego.speaker.SpeakerSys, morcego.speaker.Speaker.Native, morcego.bar.BarSys, morcego.dock.DockSys, morcego.comfort.ComfortSys, ui.WindowHost, terminal.HostSys } { run(c)? }
+        provide { morcego.raw.DiskSys, morcego.radio.RtlSys, morcego.radio.Radio.RtlSdr, morcego.speaker.SpeakerSys, morcego.speaker.Speaker.Native, morcego.bar.BarSys, morcego.dock.DockSys, morcego.comfort.ComfortSys, ui.WindowHost, terminal.HostSys } { run(c)? }
         0
     } catch {
         Invalid { why } => complain(why),

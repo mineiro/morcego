@@ -52,6 +52,9 @@ pub struct Report {
     pub replaying: bool = false
     /// The user is recording. Another station would end that.
     pub recording: bool = false
+    /// A raw recording made earlier is playing, not the air.
+    @std.Json(omit_empty: true)
+    pub playing_file: Option<str> = .None
     /// Where the knobs stand for this band, like "40.2 dB". FM stations have no squelch.
     @std.Json(omit_empty: true)
     pub gain: Option<str> = .None
@@ -163,7 +166,8 @@ priv fn report(place: morcego.helper.Place, name: str) -> Report needs { Local }
     out.message = some(s.card.message)
     out.stereo = s.card.stereo
     out.replaying = s.echo.is_some()
-    out.recording = s.taping.is_some()
+    out.recording = s.taping.is_some() || s.keeping.is_some()
+    if s.showing is .Some(x) { out.playing_file = .Some(x.reel.name()) }
     out.gain = .Some(morcego.knobs.Knob.Gain.text(s.at(.Gain)))
     if morcego.dial.of(s.station_hz).speaks() { out.squelch = .Some(morcego.knobs.Knob.Squelch.text(s.at(.Squelch))) }
     out.width = .Some(morcego.knobs.Knob.Width.text(s.at(.Width)))

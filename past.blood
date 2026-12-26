@@ -34,6 +34,15 @@ pub fn Past.push(mut p: Past, bytes: [u8], centre_hz: u32) {
     if p.moves.len() > 1 && p.moves[1].from + size <= p.written { p.moves = p.moves.view_of()[1..].to_vec() }
 }
 
+/// The first byte since when the dongle has been at `centre_hz` without a break, at most 8 seconds ago.
+pub fn Past.since(p: Past, centre_hz: u32) -> u64 {
+    let n = p.moves.len()
+    if n == 0 || p.moves[n - 1].centre_hz != centre_hz { return p.written }
+    // Past the oldest byte, if the ring is smaller.
+    let reach = std.num.min(LONGEST * 2, p.ring.len())
+    std.num.max(p.moves[n - 1].from, p.written - std.num.min(p.written, reach))
+}
+
 /// Copies what was recorded from byte `from` on. Returns where the dongle was, or 0 if some of it is
 /// gone, not there yet, useless, or from two different places.
 pub fn Past.read(p: Past, from: u64, mut into: [u8]) -> u32 {

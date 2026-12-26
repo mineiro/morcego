@@ -59,6 +59,12 @@ pub enum Msg {
     Mute
     /// Start a recording, or save it.
     Tape
+    /// The same for everything the dongle hears.
+    Keep
+    /// Look through the raw recordings, or stop looking.
+    Browse
+    /// Go to the next one, or the one before.
+    Flip { up: bool }
     /// Show the knobs, or put them away.
     Knobs
     /// Choose the next knob, or the one before.
@@ -71,6 +77,10 @@ pub enum Msg {
     Dress
     Quit
 }
+
+/// The raw recordings to choose from, and which one is up. With one playing, the first is the air.
+@derive(Eq)
+pub struct Rack { pub reels: Vec<morcego.raw.Reel>, pub at: u64 = 0 }
 
 /// A station that is getting a name.
 @derive(Eq)
@@ -101,6 +111,12 @@ pub struct App {
     pub shelf: morcego.book.Book = morcego.book.Book {}
     pub shelf_age: f64 = 0.0
     pub naming: Option<Naming> = .None
+    pub rack: Option<Rack> = .None
+    /// The rack should be filled, from the folder with the recordings.
+    pub fetching: bool = false
+    /// How far the raw recording that is playing has got, in seconds, and the size of the one being made.
+    pub reel_at: f64 = 0.0
+    pub kept: f64 = 0.0
     /// The station on the band map under the pointer.
     pub surveyed_hz: Option<u32> = .None
     /// How far the scan has got, while there is one.
@@ -229,11 +245,25 @@ pub fn App.hear(mut a: App, r: morcego.wire.Reply) {
             let was = a.state.playing
             let called = a.state.scanning
             let taping = a.state.taping.is_some()
+            let keeping = a.state.keeping.is_some()
+            let shown = a.state.showing.is_some()
             if a.turned is .Some((k, at)) && (state.at(k) == at || morcego.dial.of(state.station_hz) != morcego.dial.of(a.station_hz)) { a.turned = .None }
             a.state = state.clone()
             if state.taping is .Some(t) {
                 a.taped = t.seconds
                 if !taping { a.tell(if t.seconds < 1.0 { "recording. s to save it." } else { "recording, from ${std.text.fmt_f64_fixed(t.seconds, 0)} s ago. s to save it." }) }
+            }
+            if state.showing is .Some(s) {
+                a.reel_at = s.seconds
+                if !shown { a.tell("playing a raw recording. esc for the air.") }
+            } else if shown { a.tell("back on the air.") }
+            if state.keeping is .Some(k) {
+                a.kept = k.bytes.to_f64()
+                if !keeping { a.tell("keeping all the air, 250 MB a minute. shift s to save it.") }
+            }
+            if keeping && state.keeping.is_none() && state.kept is .Some(s) {
+                let got = "saved ${morcego.tape.clock(s.seconds)} of air, ${morcego.raw.size((s.seconds * morcego.raw.SECOND_BYTES.to_f64()).to_u64())}"
+                a.tell(if s.trouble.is_empty() { "$got. o to open it." } else if s.seconds > 0.0 { "$got. ${s.trouble}." } else { "could not keep the air. ${s.trouble}." })
             }
             if taping && state.taping.is_none() && state.saved is .Some(s) { a.tell(if s.trouble.is_empty() { "saved ${morcego.tape.clock(s.seconds)} in ${folder(s.path)}." } else { "the recording failed. ${s.trouble}." }) }
             if !state.playing {
@@ -357,6 +387,16 @@ pub fn App.advance(mut a: App, seconds: f64) {
         a.calling += seconds
         if !a.calm { a.dirty = true }
     }
+    if a.state.keeping.is_some() {
+        let more = a.kept + seconds * morcego.raw.SECOND_BYTES.to_f64()
+        if (more / 1.0e6).to_u64() != (a.kept / 1.0e6).to_u64() { a.dirty = true }
+        a.kept = more
+    }
+    if a.state.showing is .Some(s) && a.state.echo.is_none() {
+        a.reel_at += seconds
+        if a.reel_at >= s.reel.seconds() { a.reel_at = 0.0 }
+        a.dirty = true
+    }
     if a.state.taping.is_some() && !a.state.scanning && !a.state.quiet {
         if (a.taped + seconds).to_u64() != a.taped.to_u64() { a.dirty = true }
         a.taped += seconds
@@ -410,25 +450,21 @@ priv fn App.on_map(a: App, across: f64, near: f64) -> u32 {
     best
 }
 
-/// Accepts `88.9`, and also `889`, `1008` and `118025` for people in a hurry.
-priv fn typed_hz(typed: str) -> Option<f64> {
-    let mhz = std.num.parse_f64(typed) catch { std.Malformed { .. } => return .None }
-    let hz = mhz * 1.0e6
-    for _ in 0..(if typed.contains(".") { 1u64 } else { 5 }) {
-        if hz < 1.0e9 && morcego.dial.covers(hz.round().to_u32()) { return .Some(hz) }
-        hz /= 10.0
-    }
-    .None
-}
-
 /// Does what the user asked. Returns false when that was to quit.
 pub fn App.act(mut a: App, m: Msg) -> bool {
     a.dirty = true
     // Doing something else means never mind.
     match m {
-        .Call { .. } | .Go | .Point { .. } | .Survey { .. } | .Release | .Away | .Zoom { .. } | .Slide { .. } => {},
+        .Call { .. } | .Go | .Flip { .. } | .Point { .. } | .Survey { .. } | .Release | .Away | .Zoom { .. } | .Slide { .. } => {},
         _ => if a.naming.is_some() {
             a.naming = .None
+            if m is .Forget { return true }
+        },
+    }
+    match m {
+        .Browse | .Go | .Flip { .. } | .Point { .. } | .Survey { .. } | .Release | .Away | .Zoom { .. } | .Slide { .. } => {},
+        _ => if a.rack.is_some() {
+            a.rack = .None
             if m is .Forget { return true }
         },
     }
@@ -455,8 +491,8 @@ pub fn App.act(mut a: App, m: Msg) -> bool {
             a.spot = .None
         },
         .Again => if a.state.playing && !a.state.scanning && a.echo.is_none() { a.again() },
-        .Pick { x, w, near } => a.ask(a.on_map((x / w).to_f64(), (near / w).to_f64()).to_f64()),
-        .Survey { x, w, near } => a.surveyed_hz = .Some(a.on_map((x / w).to_f64(), (near / w).to_f64())),
+        .Pick { x, w, near } => if a.state.showing is .Some(s) { a.outbox.push(.Seek { seconds: std.f64.clamp((x / w).to_f64(), 0.0, 1.0) * s.reel.seconds() }) } else { a.ask(a.on_map((x / w).to_f64(), (near / w).to_f64()).to_f64()) },
+        .Survey { x, w, near } => if a.state.showing.is_none() { a.surveyed_hz = .Some(a.on_map((x / w).to_f64(), (near / w).to_f64())) },
         .Leap { up } => if a.book.next(a.wanted_hz ?? a.station_hz, up) is .Some(hz) { a.ask(hz.to_f64()) } else {
             a.notice = if morcego.dial.of(a.station_hz).speaks() { "no voices yet. f to hunt for them." } else { "no stations yet. f to find them." }
             a.notice_left = NOTICE_S
@@ -509,6 +545,22 @@ pub fn App.act(mut a: App, m: Msg) -> bool {
             a.typed = move kept
         },
         .Go => {
+            if a.rack is .Some(r) {
+                let live = a.state.showing.is_some()
+                let i = r.at
+                let reels = r.reels.clone()
+                a.rack = .None
+                a.trouble = ""
+                a.shy = false
+                if live && i == 0 { a.outbox.push(.Shut) } else {
+                    if a.radio is .Off {
+                        a.radio = .Waking
+                        a.outbox.push(.Watch { on: true })
+                    }
+                    a.outbox.push(.Open { reel: reels[if live { i - 1 } else { i }].clone() })
+                }
+                return true
+            }
             if a.naming is .Some(n) {
                 let (hz, asked) = (n.hz, n.name.clone())
                 a.naming = .None
@@ -522,16 +574,26 @@ pub fn App.act(mut a: App, m: Msg) -> bool {
             }
             if a.typed.is_empty() {
                 if a.radio is .Off { a.wake() }
-            } else if typed_hz(a.typed) is .Some(hz) { a.ask(hz) } else { a.trouble = "nothing there. try 88.9, 121.5, 146.52, 156.8 or 462.5625." }
+            } else if morcego.dial.read(a.typed) is .Some(hz) { a.ask(hz.to_f64()) } else { a.trouble = "nothing there. try 88.9, 121.5, 146.52, 156.8 or 462.5625." }
             a.typed = ""
         },
-        .Forget => if a.typed.is_empty() && a.knob.is_some() { a.knob = .None } else if a.typed.is_empty() && a.state.hunting { a.outbox.push(.Hunt { on: false }) } else if a.typed.is_empty() && a.state.scanning { a.ask(a.station_hz.to_f64()) } else { a.typed = "" },
+        .Forget => if a.typed.is_empty() && a.knob.is_some() { a.knob = .None } else if a.typed.is_empty() && a.state.hunting { a.outbox.push(.Hunt { on: false }) } else if a.typed.is_empty() && a.state.scanning { a.ask(a.station_hz.to_f64()) } else if a.typed.is_empty() && a.state.showing.is_some() { a.outbox.push(.Shut) } else { a.typed = "" },
         .Mute => if a.radio is .Off { a.wake() } else if a.state.playing {
             a.shy = false
             a.outbox.push(.Mute { on: !a.state.muted })
         },
         .Tape => if a.state.playing { a.outbox.push(.Record { on: a.state.taping.is_none() }) },
-        .Knobs => a.knob = if a.knob.is_some() { .None } else { .Some(.Gain) },
+        .Keep => if a.state.playing { a.outbox.push(.Keep { on: a.state.keeping.is_none() }) },
+        .Browse => if a.rack.is_some() { a.rack = .None } else {
+            a.typed = ""
+            a.knob = .None
+            a.fetching = true
+        },
+        .Flip { up } => if a.rack is .Some(r) {
+            let n = a.choices(r)
+            a.rack = .Some(Rack { reels: r.reels.clone(), at: (r.at + (if up { 1 } else { n - 1 })) % n })
+        },
+        .Knobs => a.knob = if a.knob.is_some() { .None } else { .Some(a.knobs()[0]) },
         .Reach { down } => {
             let all = a.knobs()
             for i in 0..all.len() { if a.chosen() == .Some(all[i]) {
@@ -564,13 +626,49 @@ pub fn App.act(mut a: App, m: Msg) -> bool {
 }
 
 /// The knobs there are for this band.
-pub fn App.knobs(a: App) -> Vec<morcego.knobs.Knob> { morcego.knobs.of(morcego.dial.of(a.station_hz)) }
+pub fn App.knobs(a: App) -> Vec<morcego.knobs.Knob> {
+    let all = morcego.knobs.of(morcego.dial.of(a.station_hz))
+    // What is recorded has the gain it had.
+    if a.state.showing.is_some() { all.retain { k => k != .Gain } }
+    all
+}
+
+/// How many there are to choose from.
+priv fn App.choices(a: App, r: Rack) -> u64 { r.reels.len() + (if a.state.showing.is_some() { 1 } else { 0 }) }
+
+/// Takes the raw recordings that were asked for, the latest first.
+pub fn App.stock(mut a: App, all: Vec<morcego.raw.Reel>) {
+    let reels: Vec<morcego.raw.Reel> = []
+    // While one is being made, it is the latest.
+    for i in 0..all.len() { if i > 0 || a.state.keeping.is_none() { reels.push(all[i].clone()) } }
+    a.fetching = false
+    a.dirty = true
+    if reels.is_empty() && a.state.showing.is_none() {
+        a.notice = "no raw recordings yet. shift s makes one."
+        a.notice_left = NOTICE_S
+        return
+    }
+    a.rack = .Some(Rack { reels: reels.clone() })
+}
+
+/// The choice that is up: which of how many, its name, and how long and big it is.
+pub fn App.offer(a: App) -> Option<(str, str, str)> {
+    let .Some(r) = a.rack else { return .None }
+    let count = "${r.at + 1} of ${a.choices(r)}"
+    let live = a.state.showing.is_some()
+    if live && r.at == 0 { return .Some((count, "back to the air", "")) }
+    let reel = r.reels[if live { r.at - 1 } else { r.at }]
+    .Some((count, reel.name(), "${morcego.tape.clock(reel.seconds())}, ${morcego.raw.size(reel.bytes)}"))
+}
+
+/// How far the raw recording has got, from 0 to 1.
+pub fn App.played(a: App) -> Option<f64> { if a.state.showing is .Some(s) { .Some(std.f64.clamp(a.reel_at / s.reel.seconds(), 0.0, 1.0)) } else { .None } }
 
 /// The knob that the keys turn, if they are out.
 pub fn App.chosen(a: App) -> Option<morcego.knobs.Knob> {
     let .Some(k) = a.knob else { return .None }
-    // FM stations have no squelch.
-    .Some(if a.knobs().any({ x => x == k }) { k } else { .Gain })
+    // FM stations have no squelch, and recordings no gain.
+    .Some(if a.knobs().any({ x => x == k }) { k } else { a.knobs()[0] })
 }
 
 /// Where a knob stands, or is about to.
@@ -676,8 +774,13 @@ pub fn ago(e: morcego.wire.Echo) -> str { "${std.text.fmt_f64_fixed(e.behind.to_
 
 pub fn App.aside(a: App) -> str {
     if !a.state.playing { return "" }
-    if a.state.taping.is_some() { return "recording ${morcego.tape.clock(a.taped)}" }
+    if a.state.taping.is_some() || a.state.keeping.is_some() {
+        let tape = if a.state.taping.is_some() { "recording ${morcego.tape.clock(a.taped)}" } else { "" }
+        let can = if a.state.keeping.is_some() { "raw ${morcego.raw.size(a.kept.to_u64())}" } else { "" }
+        return if tape.is_empty() { can } else if can.is_empty() { tape } else { "$tape, $can" }
+    }
     if a.state.echo.is_some() { return "replay" }
+    if a.state.showing is .Some(s) { return "${morcego.tape.clock(a.reel_at)} of ${morcego.tape.clock(s.reel.seconds())}" }
     if !a.state.tuned_by.is_empty() && a.state.tuned_by != a.name { return "tuned by ${a.state.tuned_by}" }
     if a.state.listeners > 1 { "${a.state.listeners} listening" } else if a.playing_hz().is_some() { if a.state.card.stereo { "live, stereo" } else { "live" } } else { "" }
 }
@@ -702,6 +805,12 @@ pub fn App.label(a: App, hz: u32, free: (str) -> bool) -> Option<str> {
     if !name.is_empty() && free("${mhz(hz)} $name") { return .Some("${mhz(hz)} $name") }
     if free(mhz(hz)) { .Some(mhz(hz)) } else { .None }
 }
+
+/// Whether to show this key. A raw recording has no other bands and nothing more to find, but a way back.
+pub fn App.hints(a: App, key: str) -> bool { if a.state.showing.is_some() { key != "f" && key != "b" && key != "⇧s" } else { key != "esc" } }
+
+/// What Shift-S does.
+pub fn App.keep_word(a: App) -> str { if a.state.keeping.is_some() { "save raw" } else { "raw" } }
 
 /// What S does.
 pub fn App.tape_word(a: App) -> str { if a.state.taping.is_some() { "save it" } else { "record" } }

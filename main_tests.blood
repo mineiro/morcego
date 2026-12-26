@@ -25,3 +25,13 @@ test "demod writes a WAV as long as the capture" {
         assert sound.samples.len() > 4_700 && sound.samples.len() <= 4_800
     }
 }
+
+test "frequencies are read however they are written, and stations by name" {
+    provide { std.sys.MemFs, std.sys.Env.Fixed(std.sys.EnvMap.from_in(.Exact, [("MORCEGO_DIR", "/m")])?) } {
+        assert find("88.9")? == 88_900_000 && find("88900000")? == 88_900_000 && find("marine")? == morcego.dial.Band.Sea.home()
+        let far = try { find("300")?; "" } catch { Invalid { why } => why }
+        assert far.contains("out of reach")
+        let odd = try { find("nowhere")?; "" } catch { Invalid { why } => why }
+        assert odd.contains("neither")
+    }
+}

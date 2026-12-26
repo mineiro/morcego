@@ -5,7 +5,7 @@ Package {
     deps: [Dep { name: "mcp", source: .Blood }, Dep { name: "mcp.stdio", source: .Blood, caps: [.Stdio] }, Dep { name: "audio", source: .Blood, caps: [.Fs] }, Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] }, Dep { name: "ui.tokens", source: .Blood }, Dep { name: "terminal", source: .Blood, caps: [.Env], allow_ffi: true }]
     ffi: Ffi {
         symbols: ["rtlsdr_*", "morcego_*"]
-        common: Link { libs: ["rtlsdr"], c_sources: ["native/stream.c"] }
+        common: Link { libs: ["rtlsdr"], c_sources: ["native/stream.c", "native/disk.c"] }
         macos: Link {
             c_sources: ["native/speaker_macos.c", "native/comfort_macos.c", "native/bar_macos.m", "native/dock_macos.m"]
             c_flags: ["-I/opt/homebrew/include", "-fobjc-arc"]

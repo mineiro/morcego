@@ -51,6 +51,7 @@ priv linear struct Hub {
     links: Vec<Link>
     events: Vec<std.sys.PollEvent>
     reel: morcego.tape.Reel
+    canner: morcego.raw.Canner
     recordings: str
     /// Where the dongle's mistake is remembered, and what is written there.
     memory: str
@@ -70,7 +71,7 @@ priv fn Hub.open(place: Place, desk: morcego.desk.Desk) -> Hub needs { std.sys.U
     let poller = std.sys.Poll.open()?
     std.sys.Poll.register_fd(mut poller, listener.borrow(), token(LISTENER), std.sys.Interest.of(.Readable))?
     let signals = std.sys.Signals.open([.Int, .Term])?
-    Hub { listener, signals, poller, links: Vec.new_linear<Link>(), events: [], reel: morcego.tape.Reel {}, recordings: place.recordings(), memory: place.crystal(), ppm: desk.ppm, drawer: place.knobs(), kept: desk.kept.clone() }
+    Hub { listener, signals, poller, links: Vec.new_linear<Link>(), events: [], reel: morcego.tape.Reel {}, canner: morcego.raw.Canner {}, recordings: place.recordings(), memory: place.crystal(), ppm: desk.ppm, drawer: place.knobs(), kept: desk.kept.clone() }
 }
 
 priv fn Hub.close(move h: Hub) needs { std.sys.Net, std.sys.Poll, std.sys.Signals } fails { std.sys.IoError } {
@@ -155,9 +156,10 @@ priv fn Hub.flush(mut h: Hub, mut desk: morcego.desk.Desk) needs { std.sys.Net, 
 }
 
 /// Writes what was recorded and learned.
-priv fn Hub.wind(mut h: Hub, mut desk: morcego.desk.Desk) needs { std.sys.Clock, std.sys.Fs } {
+priv fn Hub.wind(mut h: Hub, mut desk: morcego.desk.Desk) needs { morcego.raw.DiskSys, std.sys.Clock, std.sys.Fs } {
     let folder = h.recordings.clone()
     if h.reel.wind(mut desk.tape, folder) is .Some(saved) { desk.filed(saved) }
+    if h.canner.wind(mut desk.can, folder, { path => morcego.raw.room(path) }) is .Some(saved) { desk.canned(saved) }
     if desk.ppm != h.ppm {
         h.ppm = desk.ppm
         let memory = h.memory.clone()
@@ -172,7 +174,7 @@ priv fn Hub.wind(mut h: Hub, mut desk: morcego.desk.Desk) needs { std.sys.Clock,
 }
 
 /// Moves messages both ways, first waiting up to `wait_ns` for something to happen.
-priv fn Hub.pump(mut h: Hub, mut desk: morcego.desk.Desk, wait_ns: u64) needs { std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Unix, std.sys.Poll, std.sys.Signals } fails { std.sys.IoError } {
+priv fn Hub.pump(mut h: Hub, mut desk: morcego.desk.Desk, wait_ns: u64) needs { morcego.raw.DiskSys, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Unix, std.sys.Poll, std.sys.Signals } fails { std.sys.IoError } {
     h.wind(mut desk)
     h.flush(mut desk)?
     let behind = desk.clients.any { c => !c.output.is_empty() }
@@ -193,13 +195,17 @@ priv fn Hub.pump(mut h: Hub, mut desk: morcego.desk.Desk, wait_ns: u64) needs { 
 
 /// Plays until the desk wants silence. Returns what went wrong, if anything did.
 priv fn session(mut h: Hub, mut desk: morcego.desk.Desk, want: morcego.desk.Want) -> Option<str>
-needs { morcego.radio.Radio, morcego.speaker.Speaker, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Unix, std.sys.Poll, std.sys.Signals } fails { std.sys.IoError } {
+needs { morcego.radio.Radio, morcego.raw.DiskSys, morcego.speaker.Speaker, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Unix, std.sys.Poll, std.sys.Signals } fails { std.sys.IoError } {
     try {
-        morcego.play.play(mut desk, want) { mut d => h.pump(mut d, 0)? }?
+        if desk.reel is .Some(r) {
+            let reel = r.clone()
+            let spool = morcego.raw.Spool.new()
+            provide { morcego.radio.Radio.Canned(reel, spool) } { morcego.play.play(mut desk, want) { mut d => h.pump(mut d, 0)? }? }
+        } else { morcego.play.play(mut desk, want) { mut d => h.pump(mut d, 0)? }? }
         .None
     } catch {
         std.sys.IoError { path, kind } => fail std.sys.IoError { path, kind },
-        morcego.fm.Error.BadRate | morcego.fm.Error.OutOfBand => .Some("can't receive ${want.station_hz} Hz"),
+        morcego.fm.Error.BadRate | morcego.fm.Error.OutOfBand => .Some("can't receive ${morcego.dial.mhz(want.station_hz)} MHz"),
         morcego.spectrum.Error.BadSize | morcego.spectrum.Error.TooShort => .Some("could not measure the spectrum"),
         morcego.speaker.Error { code } => .Some(morcego.speaker.Error { code }.message()),
         e => .Some(e.message()),
@@ -209,7 +215,7 @@ needs { morcego.radio.Radio, morcego.speaker.Speaker, std.sys.Clock, std.sys.Fs,
 /// Runs the helper until it is asked to quit or nobody has been connected for a while. Returns at
 /// once if another one is already running.
 pub fn run(place: Place, linger_ns: u64 = LINGER_NS)
-needs { morcego.radio.Radio, morcego.speaker.Speaker, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Unix, std.sys.Poll, std.sys.Signals } fails { std.sys.IoError } {
+needs { morcego.radio.Radio, morcego.raw.DiskSys, morcego.speaker.Speaker, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Unix, std.sys.Poll, std.sys.Signals } fails { std.sys.IoError } {
     std.sys.Fs.make_dir_all(place.dir)?
     // The system frees the lock even after a crash, so holding it proves any socket file is stale.
     let lock = std.sys.Fs.lock_path_within(place.socket(), TAKEOVER) catch {
@@ -233,6 +239,8 @@ needs { morcego.radio.Radio, morcego.speaker.Speaker, std.sys.Clock, std.sys.Fs,
     while !desk.quit {
         if desk.want is .Some(want) {
             let trouble = session(mut hub, mut desk, want)?
+            // Before the next radio starts telling its own story.
+            if desk.swap { hub.wind(mut desk) }
             // It may have been asked for again while stopping.
             if trouble.is_some() || desk.want.is_none() { desk.stopped(trouble) }
             alone_since = std.sys.Clock.now()

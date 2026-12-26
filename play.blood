@@ -34,10 +34,11 @@ pub const BINS: u64 = 4096
 /// FFTs averaged into a line, which makes 62.5 lines a second.
 priv const LINE_FFTS: u64 = 8
 
-/// Where to centre the dongle for a station. Staying put avoids a break in the samples.
-pub fn centre_for(station_hz: u32, centre_hz: u32) -> u32 {
+/// Where to centre the dongle for a station. Staying put avoids a break in the samples. When `keeping`
+/// all of them, that matters more than the false signal.
+pub fn centre_for(station_hz: u32, centre_hz: u32, keeping: bool = false) -> u32 {
     let gap = (station_hz.to_i64() - centre_hz.to_i64()).abs()
-    if gap >= NEAREST_HZ && gap <= FARTHEST_HZ { centre_hz } else { station_hz - OFFSET_HZ }
+    if (gap >= NEAREST_HZ || keeping) && gap <= FARTHEST_HZ { centre_hz } else { station_hz - OFFSET_HZ }
 }
 
 priv fn receiver(want: morcego.desk.Want, centre_hz: u32) -> morcego.tuner.Receiver fails { morcego.fm.Error } {
@@ -82,6 +83,9 @@ pub fn play(mut desk: morcego.desk.Desk, first: morcego.desk.Want, pump: (mut mo
 needs { morcego.radio.Radio, morcego.speaker.Speaker }
 fails { morcego.fm.Error, morcego.spectrum.Error, morcego.radio.Error, morcego.speaker.Error, E } {
     let on = first
+    desk.swap = false
+    desk.keep = .None
+    let canned = desk.reel.is_some()
     let dev = morcego.radio.Radio.open(on.device)?
     defer morcego.radio.Radio.close(move dev)
     let trim = desk.ppm
@@ -98,6 +102,7 @@ fails { morcego.fm.Error, morcego.spectrum.Error, morcego.radio.Error, morcego.s
     let stream = morcego.radio.Radio.start(dev)?
     defer morcego.radio.Radio.stop(move stream)
     desk.now = morcego.wire.State {}
+    if desk.reel is .Some(r) { desk.now.showing = .Some(morcego.wire.Showing { reel: r.clone(), seconds: 0.0 }) }
     desk.now.gains = morcego.radio.Radio.gains(dev)
     desk.applied(on.station_hz, centre, gain, on.muted)
 
@@ -130,13 +135,23 @@ fails { morcego.fm.Error, morcego.spectrum.Error, morcego.radio.Error, morcego.s
     loop {
         pump(mut desk)?
         let .Some(want) = desk.want else { break }
+        if desk.swap { break }
+        if desk.keep is .Some(on_now) {
+            desk.keep = .None
+            if on_now { desk.can.start(past, at, on.station_hz) } else { desk.can.stop(past) }
+        }
+        if desk.seek is .Some(to) {
+            desk.seek = .None
+            morcego.radio.Radio.seek(stream, to)
+            if desk.now.showing is .Some(s) { desk.now.showing = .Some(morcego.wire.Showing { seconds: to.to_f64() / morcego.raw.SECOND_BYTES.to_f64(), ..s.clone() }) }
+        }
         if desk.changed {
             if desk.scan && !sweeping { sweep = morcego.find.Sweep.new()? }
             sweeping = desk.scan
             let home = centre
             if desk.hunt && desk.prowling && (!hunting || hunt.band != morcego.dial.of(want.station_hz).prey()) { hunt = morcego.hunt.Hunt.new(morcego.dial.of(want.station_hz).prey())? }
             // The hunt catches a voice where the dongle is now, so it need not move again.
-            centre = centre_for(want.station_hz, if prowling && want.station_hz != on.station_hz { at } else { centre })
+            centre = if canned { at } else { centre_for(want.station_hz, if prowling && want.station_hz != on.station_hz { at } else { centre }, desk.can.rolling) }
             // The receiver kept running through the sweep, so it starts afresh.
             let landed = prowling && !desk.prowling
             if landed {
@@ -150,6 +165,8 @@ fails { morcego.fm.Error, morcego.spectrum.Error, morcego.radio.Error, morcego.s
             prowling = desk.prowling
             let goal = if sweeping { sweep.centre_hz() } else if prowling { hunt.centre_hz() } else { centre }
             if goal != at {
+                // It is of one place.
+                desk.can.stop(past)
                 if desk.ppm != trim {
                     trim = desk.ppm
                     morcego.radio.Radio.correct(dev, trim)
@@ -175,6 +192,8 @@ fails { morcego.fm.Error, morcego.spectrum.Error, morcego.radio.Error, morcego.s
             if seen > 0 { desk.now.clipped = clipped / seen.to_f64() }
         }
         past.push(fresh, if stale > 0 || sweeping || prowling { 0 } else { at })
+        desk.can.fill(past)
+        if desk.now.showing is .Some(s) { desk.now.showing = .Some(morcego.wire.Showing { seconds: morcego.radio.Radio.place(stream).to_f64() / morcego.raw.SECOND_BYTES.to_f64(), ..s.clone() }) }
         let count = morcego.iq.decode_cu8(fresh, mut re, mut im)
         if stale > 0 {
             // Silence, not a gap: the speakers still need their share.
@@ -231,7 +250,7 @@ fails { morcego.fm.Error, morcego.spectrum.Error, morcego.radio.Error, morcego.s
         if !sweeping && !prowling && stale == 0 && rx.open() { desk.tape.push(live) }
         if !sweeping && !prowling && stale == 0 && echo.is_none() {
             desk.hear(!rx.open(), rx.card())
-            if rx.astray() is .Some(off) { desk.ppm = crystal(desk.ppm, trim.to_f64() - off / on.station_hz.to_f64() * 1.0e6) }
+            if !canned && rx.astray() is .Some(off) { desk.ppm = crystal(desk.ppm, trim.to_f64() - off / on.station_hz.to_f64() * 1.0e6) }
             if hunting {
                 stayed += n
                 silent = if rx.open() { 0 } else { silent + n }
@@ -249,4 +268,5 @@ fails { morcego.fm.Error, morcego.spectrum.Error, morcego.radio.Error, morcego.s
         desk.now.gaps = morcego.speaker.Speaker.gaps(out)
         desk.now.lost_samples = morcego.radio.Radio.dropped(stream) / morcego.iq.CU8_BYTES
     }
+    desk.can.finish(past)
 }

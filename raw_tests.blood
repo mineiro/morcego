@@ -1,0 +1,98 @@
+namespace morcego.raw
+
+/// `n` bytes that count up from `from`.
+priv fn count(from: u64, n: u64) -> Vec<u8> {
+    let out: Vec<u8> = []
+    for i in from..from + n { out.push((i % 251).to_u8()) }
+    out
+}
+
+/// Whether the file holds bytes `from` up to `to`.
+priv fn holds(path: str, from: u64, to: u64) -> bool needs { std.sys.Fs } fails { std.sys.IoError } {
+    let got = std.sys.Fs.read(path)?
+    if got.len() != to - from { return false }
+    for i in 0..got.len() { if got[i].to_u64() != (from + i) % 251 { return false } }
+    true
+}
+
+test "a raw recording starts before it was asked for, misses nothing, and can be looked up again" {
+    provide { std.sys.MemFs, std.sys.Clock.Live } {
+        let past = morcego.past.Past.new(400_000)
+        past.push(count(0, 100_000), 90_000_000)
+        past.push(count(100_000, 100_000), 88_600_000)
+        let c = Can.new()
+        let w = Canner {}
+        c.start(past, 88_600_000, 88_900_000)
+        let at: u64 = 200_000
+        for _ in 0..40u64 {
+            past.push(count(at, 65_536), 88_600_000)
+            at += 65_536
+            c.fill(past)
+            assert w.wind(mut c, "/m/rec", { _ => std.u64.MAX }).is_none()
+        }
+        c.stop(past)
+        // What comes after the end isn't in it.
+        past.push(count(at, 65_536), 88_600_000)
+        c.fill(past)
+        let .Some(s) = w.wind(mut c, "/m/rec", { _ => std.u64.MAX }) else { assert false; return }
+        assert s.trouble.is_empty() && s.path.starts_with("/m/rec/88.6 MHz 2") && !c.open()
+        // Only what was heard at the same place.
+        assert holds(s.path, 100_000, at)?
+        let all = list("/m/rec")
+        assert all.len() == 1 && all[0].path == s.path && all[0].centre_hz == 88_600_000 && all[0].station_hz == 88_900_000 && all[0].bytes == at - 100_000
+        assert look(s.path.replace(DATA, META))? == all[0]
+    }
+}
+
+test "a raw recording ends before the disk is full, and one that never began leaves no file" {
+    provide { std.sys.MemFs, std.sys.Clock.Live } {
+        let past = morcego.past.Past.new(400_000)
+        past.push(count(0, 200_000), 88_600_000)
+        let c = Can.new()
+        let w = Canner {}
+        c.start(past, 88_600_000, 88_900_000)
+        c.fill(past)
+        assert w.wind(mut c, "/m/rec", { _ => LEAST_ROOM }) is .Some(s) && s.trouble.contains("almost full") && s.path.is_empty() && !c.open()
+        assert list("/m/rec").is_empty()
+    }
+}
+
+test "files that aren't recordings say why" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.write("/a.cu8", count(0, 100_000))?
+        std.sys.Fs.write("/b.sigmf-data", count(0, 100_000))?
+        assert (try look("/a.cu8")) is .Err(e) && e.why.contains("--freq")
+        assert (try look("/b.sigmf-data")) is .Err(e) && e.why.contains("missing")
+        assert (try look("/a.cu8", .Some(300_000_000))) is .Err(e) && e.why.contains("band")
+        assert look("/a.cu8", .Some(88_600_000))?.station_hz == 88_900_000
+    }
+}
+
+test "a raw recording plays in order, round and round, and from any place" {
+    provide { std.sys.MemFs, std.sys.Clock.Live } {
+        std.sys.Fs.write("/a.cu8", count(0, 100_000))?
+        let reel = look("/a.cu8", .Some(88_600_000))?
+        let spool = Spool.new()
+        provide { morcego.radio.Radio.Canned(reel, spool) } {
+            let dev = morcego.radio.Radio.open(0)?
+            defer morcego.radio.Radio.close(move dev)
+            let stream = morcego.radio.Radio.start(dev)?
+            defer morcego.radio.Radio.stop(move stream)
+            let into: Vec<u8> = Vec.filled(BLOCK, 0)
+            for (from, n) in [(0u64, BLOCK), (BLOCK, 100_000 - BLOCK), (0, BLOCK)] {
+                assert morcego.radio.Radio.take(stream, mut into.items.slice_mut(0, BLOCK))? == n
+                for i in 0..n { assert into[i].to_u64() == (from + i) % 251 }
+            }
+            morcego.radio.Radio.seek(stream, 50_001)
+            assert morcego.radio.Radio.place(stream) == 50_000
+        }
+    }
+}
+
+test "sizes are short" { assert size(312_400_000) == "312 MB" && size(1_249_000_000) == "1.2 GB" }
+
+/// Two recordings to choose from, for tests of the front ends.
+pub fn shelf() -> Vec<Reel> {
+    [Reel { path: "/m/88.6 MHz 2026-12-26 19.19.15.sigmf-data", centre_hz: 88_600_000, station_hz: 88_900_000, bytes: 53_510_144 }
+        Reel { path: "/m/98.0 MHz 2026-12-25 10.00.00.sigmf-data", centre_hz: 98_000_000, station_hz: 98_300_000, bytes: 409_600_000 }]
+}

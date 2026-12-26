@@ -11,6 +11,8 @@ pub enum Error {
     Refused { setting: str, value: str }
     /// It stopped sending samples, usually because it was unplugged.
     Lost
+    /// A recording that was playing is gone.
+    Unreadable { path: str }
     /// Any other driver error.
     Driver { step: str, code: i32 }
 }
@@ -25,6 +27,7 @@ pub fn Error.message(e: Error) -> str {
         .Busy { index } => "device $index is in use by another program, or access was denied; close other radio apps and try again",
         .Refused { setting, value } => "the dongle refused $setting $value",
         .Lost => "the dongle stopped sending samples; was it unplugged?",
+        .Unreadable { path } => "can't read $path any more",
         .Driver { step, code } => "could not $step (librtlsdr error $code)",
     }
 }
@@ -33,6 +36,12 @@ pub struct Info { pub index: u32, pub name: str, pub product: str, pub serial: s
 
 /// An open receiver. It is `linear`: code that opens one and doesn't close it doesn't compile.
 pub linear struct Device { priv handle: u64 }
+
+/// For receivers that need no driver.
+pub fn Device.pretend() -> Device { Device { handle: 0 } }
+pub fn Device.forget(move d: Device) { let Device { .. } = d }
+pub fn Stream.pretend() -> Stream { Stream { handle: 0 } }
+pub fn Stream.forget(move s: Stream) { let Stream { .. } = s }
 
 /// Samples arriving from a device in the background. Stop it before closing the device.
 pub linear struct Stream { priv handle: u64 }
@@ -71,6 +80,9 @@ pub service Radio {
     fn take(stream: Stream, mut into: [u8]) -> u64 fails { Error };
     /// Bytes lost because they weren't taken in time.
     fn dropped(stream: Stream) -> u64;
+    /// Goes to a byte of a recording, and says where it is. A dongle has only the present.
+    fn seek(_stream: Stream, _at: u64) {}
+    fn place(_stream: Stream) -> u64 { 0 }
     fn stop(move stream: Stream);
     fn close(move dev: Device);
 }

@@ -60,7 +60,7 @@ priv fn rehearse(fault: morcego.radio.Fault, broken: bool, mut desk: morcego.des
             morcego.fm.Error.BadRate | morcego.fm.Error.OutOfBand => false,
             morcego.spectrum.Error.BadSize | morcego.spectrum.Error.TooShort => false,
             morcego.speaker.Error { .. } => false,
-            morcego.radio.Error.Busy { .. } | morcego.radio.Error.Refused { .. } | morcego.radio.Error.Driver { .. } | morcego.radio.Error.Missing { .. } | morcego.radio.Error.Lost => false,
+            morcego.radio.Error.Busy { .. } | morcego.radio.Error.Refused { .. } | morcego.radio.Error.Driver { .. } | morcego.radio.Error.Missing { .. } | morcego.radio.Error.Unreadable { .. } | morcego.radio.Error.Lost => false,
         }
         ok = got
     }

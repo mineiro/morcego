@@ -70,7 +70,7 @@ test "an agent tunes, replays, scans and stops a radio someone else listens to" 
                     n ?? 100
                 }
             }
-            provide { morcego.radio.Radio.Fake(morcego.radio.Fault.None, count, closes, sent, running), morcego.speaker.Speaker.Fake(false, count, count, closes) } {
+            provide { morcego.raw.DiskSys, morcego.radio.Radio.Fake(morcego.radio.Fault.None, count, closes, sent, running), morcego.speaker.Speaker.Fake(false, count, count, closes) } {
                 ended = try morcego.helper.run(morcego.helper.Place { dir: dir.clone() }, 500_000_000)
             }
             good = std.tasks.Task.join_ok(move guest)

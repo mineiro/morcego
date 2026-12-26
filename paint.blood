@@ -270,6 +270,19 @@ pub fn map(mut p: Pix, book: morcego.book.Book, v: morcego.band.View, station_hz
     p.dot((on_map(bat_hz, band) * w).to_i64() - 3, WIRE_Y - 1, 6, mark, 1.0)
 }
 
+/// A raw recording as a wire, bright as far as it has `played`, from 0 to 1. The mark there is in the
+/// accent if it is `heard`.
+pub fn timeline(mut p: Pix, played: f64, heard: bool, k: Look) {
+    p.clear()
+    let head = (played * p.w.to_f64()).to_i64()
+    let x: i64 = 0
+    while x < p.w.to_i64() {
+        p.dot(x, WIRE_Y, if x <= head { 4 } else { 3 }, k.ink, if x <= head { 0.9 } else { 0.3 })
+        x += 8
+    }
+    for r in 0..4i64 { p.dot(head - 3, WIRE_Y - 1 - r * 7, 6, if heard { k.accent } else { k.ink }, 1.0) }
+}
+
 /// Rings of sound leaving the bat while it calls. `age` is seconds since the first call, and `x` is in
 /// pixels.
 pub fn calls(mut p: Pix, x: f64, age: f64, k: Look) {

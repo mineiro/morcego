@@ -164,3 +164,15 @@ test "a station gets its name in the terminal too" {
     let _ = r.send("\r")
     assert r.t.app.book.name(98_300_000) == "João" && r.asked().is_empty()
 }
+
+test "raw recordings can be made and chosen in the terminal" {
+    let r = rig(120, 44)
+    let _ = r.send("S")
+    assert r.asked() == [.Keep { on: true }]
+    let _ = r.send("o")
+    r.t.app.stock(morcego.raw.shelf())
+    let _ = r.send("\u{1b}[C")
+    assert r.row(43).contains("2 of 2") && r.row(43).contains("98.0 MHz 2026-12-25") && r.row(43).contains("1:40, 409 MB")
+    let _ = r.send("\r")
+    assert r.asked() == [.Open { reel: morcego.raw.shelf()[1].clone() }]
+}

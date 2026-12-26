@@ -327,3 +327,46 @@ test "a gain asked for while starting goes along to other bands, until someone t
     tell(mut d, a, .Turn { knob: .Gain, to: .None })
     assert d.want is .Some(w) && w.gain == .Tenths(400)
 }
+
+priv fn reel() -> morcego.raw.Reel { morcego.raw.Reel { path: "/m/a.sigmf-data", centre_hz: 88_600_000, station_hz: 88_900_000, bytes: 40_960_000 } }
+
+test "a raw recording takes the dongle's place, only reaches so far, and gives the station back" {
+    let d = Desk.new()
+    let a = visitor(mut d, "a")
+    tell(mut d, a, listen(98_000_000))
+    obey(mut d)
+    tell(mut d, a, .Seek { seconds: 1.0 })
+    assert heard(mut d, a).contains("the present")
+    tell(mut d, a, .Open { reel: reel() })
+    assert d.swap && d.reel == .Some(reel()) && d.want is .Some(w) && w.station_hz == 88_900_000
+    obey(mut d)
+    let _ = heard(mut d, a)
+    tell(mut d, a, .Tune { station_hz: 98_000_000 })
+    assert heard(mut d, a).contains("87.7 to 89.5") && d.want is .Some(w) && w.station_hz == 88_900_000
+    for r in [morcego.wire.Request.Scan, morcego.wire.Request.Hunt { on: true }, morcego.wire.Request.Keep { on: true }, morcego.wire.Request.Turn { knob: .Gain, to: .Some(100) }] {
+        tell(mut d, a, r)
+        assert heard(mut d, a).contains("refused")
+    }
+    tell(mut d, a, .Seek { seconds: 99.0 })
+    assert d.seek == .Some(40_960_000)
+    d.swap = false
+    tell(mut d, a, .Shut)
+    assert d.swap && d.reel.is_none() && d.want is .Some(w) && w.station_hz == 98_000_000
+}
+
+test "everyone listening sees raw recording, and one at a time" {
+    let d = Desk.new()
+    let a = visitor(mut d, "a")
+    let b = visitor(mut d, "b")
+    tell(mut d, a, listen(98_000_000))
+    obey(mut d)
+    let _ = heard(mut d, a)
+    tell(mut d, b, .Keep { on: true })
+    assert d.keep == .Some(true) && heard(mut d, a).contains("keeping")
+    tell(mut d, a, .Keep { on: true })
+    assert heard(mut d, a).contains("b is already")
+    tell(mut d, a, .Keep { on: false })
+    assert d.keep == .Some(false) && heard(mut d, a).is_empty()
+    d.canned(morcego.wire.Saved { path: "/m/a.sigmf-data", seconds: 9.0, trouble: "" })
+    assert heard(mut d, a).contains("/m/a.sigmf-data") && d.now.keeping.is_none()
+}

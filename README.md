@@ -22,18 +22,24 @@ blood build
 ./morcego hunt                                     # listen for aircraft
 ./morcego hunt walkies                             # or ham, marine, ham-uhf
 ./morcego knob squelch 9                           # or gain, width; see Knobs
-./morcego name 462562500 "Ana's walkie"            # without a name, lists them
+./morcego name 462.5625 "Ana's walkie"             # without a name, lists them
 ./morcego save                                     # keep the last 8 seconds
 ./morcego save --seconds 60                        # and the next minute
 ./morcego devices
-./morcego play 88900000                            # Ctrl-C stops
-./morcego tune 100800000                           # from another terminal
+./morcego 88.9                                     # just listen; Ctrl-C stops
+./morcego tune 100.8                               # from another terminal
+./morcego raw --seconds 60                         # keep all the air; see Raw recordings
+./morcego open                                     # list those, or play one
 ./morcego status --json
 ./morcego stop
-./morcego record --freq 88600000 --gain 30 captures/fm.cu8   # 1 second at 2.048 MS/s
-./morcego peaks --freq 88600000 captures/fm.cu8
-./morcego demod --freq 88600000 --tune 88900000 captures/fm.cu8 captures/fm.wav
+./morcego record --freq 88.6 --gain 30 captures/fm.cu8   # 1 second at 2.048 MS/s
+./morcego peaks --freq 88.6 captures/fm.cu8
+./morcego demod --freq 88.6 --tune 88.9 captures/fm.cu8 captures/fm.wav
 ```
+
+Write frequencies as you like: `88.9`, `88,9`, `889`, `88.9MHz` and `88900000` are the same.
+`play` and `tune` also take a station by its name, like `./morcego tune mania`, or a
+band, like `./morcego tune marine`.
 
 `./morcego record --help` lists the options for rate, gain and length.
 Sharp peaks that move or vanish when you change the rate come from the dongle
@@ -69,6 +75,8 @@ station you asked for until the radio confirms it.
 | Click the band map | Go to the nearest station found there |
 | Shift with left or right | Go to the next station found or knotted |
 | S | Record, from 8 seconds ago; again to save |
+| Shift-S | Record all the air, not just this station; again to save |
+| O | Choose a raw recording to play, or go back to the air |
 | G | Bring out the knobs, or put them away |
 | K | Tie a knot at this station to keep it, or untie it |
 | N | Give this station a name, which also ties a knot; an empty one takes it back |
@@ -134,6 +142,26 @@ closing the last window that listens. A hunt for voices is one long recording,
 without the silence between the voices.
 
 Agents can see that you are recording, but they can't start or end one yet.
+
+### Raw recordings
+
+Shift-S saves everything the dongle hears, about 2 MHz of air at once, again from 8
+seconds ago. Open it later and it plays as if it were happening: go from station to
+station, see what else was there, turn the squelch and the width. No dongle needed.
+
+It takes about 250 MB a minute. The size grows in the corner while you record, and it
+stops by itself before the disk has less than 5 GB left. Stations nearby are in it
+already, so going to one doesn't end it, but one farther away does, and so does a scan
+or a hunt.
+
+O lists the recordings, the latest first: left and right choose, Return opens. While one
+plays, the wire at the bottom is its length. Click it to go there. At the end it starts
+over, and Escape goes back to the air. Everyone listening hears the same.
+
+The files are in `Music/Morcego` too, as [SigMF](https://sigmf.org): the samples in
+`.sigmf-data`, and what they are in `.sigmf-meta`. Keep the two together. Other radio
+programs read them, and `./morcego open` plays any raw `cu8` file made at 2.048 million
+samples a second, if you tell it where it was tuned with `--freq`.
 
 ## The menu bar
 
@@ -248,6 +276,7 @@ dongle itself, so it can't run while something is playing.
 - `band.blood`: what was heard lately and which part is in view, for any front end.
 - `past.blood`: the last seconds of raw samples, for replays.
 - `tape.blood`: recordings.
+- `raw.blood`, `native/disk.c`: raw recordings, and playing them in place of a dongle.
 - `agent.blood`: the MCP server.
 - `find.blood`, `book.blood`: finding stations, and remembering them.
 - `app.blood`: what a front end shows and what each action does, for the window and the terminal.
@@ -276,7 +305,8 @@ dongle itself, so it can't run while something is playing.
 10. Narrow FM: amateurs, boats and walkie-talkies.
 11. Knobs: gain, squelch and width.
 12. Names for stations and channels.
-13. Later: recording raw samples from the app, several signals at once,
+13. Raw recordings.
+14. Later: several signals at once,
     media keys, opening at login, 8.33 kHz channels, ADS-B.
 
 macOS comes first, then Linux.

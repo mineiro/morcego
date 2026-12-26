@@ -399,3 +399,66 @@ test "n asks for a name, and then letters are only letters" {
     r.input(.Down { x: at(97.5), y: Y })
     assert r.pane.app.naming.is_none() && r.pane.app.book.name(98_300_000) == "Rádio fm b7 ok"
 }
+
+/// A raw recording plays in place of the air.
+priv fn Rig.show(mut r: Rig, seconds: f64) {
+    let reel = morcego.raw.shelf()[1].clone()
+    r.pane.app.hear(.State { state: morcego.wire.State { playing: true, station_hz: 98_300_000, centre_hz: 98_000_000, listeners: 1, tuned_by: NAME, showing: .Some(morcego.wire.Showing { reel, seconds }) } })
+    r.pane.app.outbox.clear()
+    r.settle()
+}
+
+test "shift s keeps the air, and shows how big it gets" {
+    let r = playing()
+    r.input(.Key { key: .Char { ch: 's' }, mods: ui.Mods { shift: true } })
+    assert r.pane.app.outbox == [morcego.wire.Request.Keep { on: true }]
+    r.pane.app.outbox.clear()
+    r.pane.app.hear(.State { state: morcego.wire.State { playing: true, station_hz: 98_300_000, centre_hz: 98_000_000, listeners: 1, tuned_by: NAME, keeping: .Some(morcego.wire.Keeping { bytes: 33_000_000, by: NAME }) } })
+    r.pane.app.advance(1.0)
+    assert r.pane.app.aside() == "raw 37 MB"
+    r.pane.app.stock(morcego.raw.shelf())
+    r.settle()
+    assert r.pane.app.offer() is .Some((count, name, _)) && count == "1 of 1" && name.starts_with("98.0")
+    r.input(.Key { key: .Char { ch: 's' }, mods: ui.Mods { shift: true } })
+    assert r.pane.app.outbox == [morcego.wire.Request.Keep { on: false }]
+}
+
+test "o goes through the raw recordings, and escape leaves them alone" {
+    let r = playing()
+    r.type_in("o")
+    assert r.pane.app.fetching
+    r.pane.app.stock(morcego.raw.shelf())
+    r.settle()
+    assert r.pane.app.offer() == .Some(("1 of 2", "88.6 MHz 2026-12-26 19.19.15", "0:13, 53 MB"))
+    r.input(.Key { key: .Left })
+    assert r.pane.app.offer() is .Some((_, name, _)) && name.starts_with("98.0")
+    r.input(.Key { key: .Enter })
+    assert r.pane.app.outbox == [morcego.wire.Request.Open { reel: morcego.raw.shelf()[1].clone() }] && r.pane.app.rack.is_none()
+    r.pane.app.outbox.clear()
+    r.pane.app.stock(morcego.raw.shelf())
+    r.settle()
+    r.input(.Key { key: .Escape })
+    assert r.pane.app.rack.is_none() && r.pane.app.outbox.is_empty()
+    r.pane.app.stock([])
+    assert r.pane.app.rack.is_none() && r.pane.app.caption().contains("no raw recordings")
+}
+
+test "a raw recording is a line to click on, and escape goes back to the air" {
+    let r = playing()
+    r.show(25.0)
+    assert r.pane.app.aside() == "0:25 of 1:40" && r.pane.app.played() == .Some(0.25)
+    r.input(.Down { x: W / 2.0, y: HEAD_H + morcego.paint.SPECTRUM_H.to_f32() + RULER_H + r.pane.art.fall_h + 10.0 })
+    assert r.pane.app.outbox.len() == 1 && r.pane.app.outbox[0] is .Seek { seconds } && (seconds - 50.0).abs() < 0.1
+    r.show(25.0)
+    // Going round and round.
+    r.pane.app.advance(76.0)
+    assert r.pane.app.reel_at < 2.0
+    r.input(.Key { key: .Escape })
+    assert r.pane.app.outbox == [morcego.wire.Request.Shut]
+    r.show(25.0)
+    r.pane.app.stock(morcego.raw.shelf())
+    r.settle()
+    assert r.pane.app.offer() is .Some((_, name, _)) && name == "back to the air"
+    r.input(.Key { key: .Enter })
+    assert r.pane.app.outbox == [morcego.wire.Request.Shut]
+}

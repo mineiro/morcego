@@ -118,7 +118,7 @@ pub fn draw(p: Pane, mut v: ui.View<morcego.app.Msg>) {
         v.stack("band", ui.Box { h: .Fixed(BAND_H) }) { mut v =>
             v.image("map", ui.Size { w: vp.w, h: BAND_H }, art.map)
             v.describe(0, "the whole band, ${a.book.heard(morcego.dial.of(a.station_hz)).len()} stations found")
-            map_labels(a, mut v, quiet, plain)
+            if a.state.showing is .Some(s) { times(a, mut v, s.reel.seconds(), quiet, plain) } else { map_labels(a, mut v, quiet, plain) }
         }
         v.on_input({ (move e: ui.InputEvent) -> ui.Reply<morcego.app.Msg> => match e.kind {
             .Down { button: .Left, .. } => .Send(.Pick { x: e.x, w: e.rect.w, near: NEAR_PT }),
@@ -127,14 +127,25 @@ pub fn draw(p: Pane, mut v: ui.View<morcego.app.Msg>) {
             _ => .Pass,
         } })
         v.row("foot", ui.Box { h: .Fill, pad: ui.Insets.xy(28.0, 0.0), gap: 22.0, align: .Center }) { mut v =>
+            if a.offer() is .Some((count, name, size)) {
+                for (t, style) in [(count, quiet), (name, plain), (size, quiet)] { if !t.is_empty() { v.text(t, t, style) } }
+                for (k, what) in [("← →", "choose"), ("return", "open"), ("esc", "never mind")] {
+                    v.row(k, ui.Box { w: .Hug, gap: 8.0 }) { mut v =>
+                        v.text("k", k, plain)
+                        v.text("w", what, quiet)
+                    }
+                }
+                return
+            }
             if a.chosen() is .Some(k) {
                 knobs(a, mut v, k)
                 return
             }
             let hush = if a.state.playing && !a.state.muted { "mute" } else { "listen" }
-            for (k, what) in [("← →", "step"), ("⇧← →", "next station"), ("0-9", "go to"), ("f", a.find_word()), ("b", a.cross_word()), ("k", "knot"), ("n", "name"), ("hold r", "again"), ("s", a.tape_word()), ("g", "knobs"), ("space", hush), ("t", "theme")] {
+            for (k, what) in [("esc", "to the air"), ("← →", "step"), ("⇧← →", "station"), ("0-9", "go to"), ("f", a.find_word()), ("b", a.cross_word()), ("k", "knot"), ("n", "name"), ("hold r", "again"), ("s", a.tape_word()), ("⇧s", a.keep_word()), ("o", "open"), ("g", "knobs"), ("space", hush), ("t", "theme")] {
+                if !a.hints(k) { continue }
                 // The smallest window has no room for these.
-                if (k == "t" && vp.w < 1140.0) || (k == "k" && vp.w < 1060.0) || (k == "n" && vp.w < 970.0) || (k == "g" && vp.w < 880.0) { continue }
+                if ((k == "t" || k == "o" || k == "⇧s") && vp.w < 1140.0) || (k == "k" && vp.w < 1060.0) || (k == "n" && vp.w < 970.0) || (k == "g" && vp.w < 880.0) { continue }
                 v.row(k, ui.Box { w: .Hug, gap: 8.0 }) { mut v =>
                     v.text("k", k, plain)
                     v.text("w", what, quiet)
@@ -153,8 +164,9 @@ pub fn draw(p: Pane, mut v: ui.View<morcego.app.Msg>) {
     v.key(.Enter, none, .Go)
     v.key(.Escape, none, .Forget)
     let out = a.knob.is_some()
-    v.key(.Left, none, if out { .Nudge { up: false } } else { .Step { by: -1 } })
-    v.key(.Right, none, if out { .Nudge { up: true } } else { .Step { by: 1 } })
+    let rack = a.rack.is_some()
+    v.key(.Left, none, if rack { .Flip { up: false } } else if out { .Nudge { up: false } } else { .Step { by: -1 } })
+    v.key(.Right, none, if rack { .Flip { up: true } } else if out { .Nudge { up: true } } else { .Step { by: 1 } })
     v.key(.Left, ui.Mods { shift: true }, .Leap { up: false })
     v.key(.Right, ui.Mods { shift: true }, .Leap { up: true })
     v.key(.Char { ch: 'f' }, none, .Find)
@@ -164,6 +176,8 @@ pub fn draw(p: Pane, mut v: ui.View<morcego.app.Msg>) {
     v.key(.Char { ch: 'n' }, none, .Name)
     v.key(.Char { ch: 'r' }, none, .Again)
     v.key(.Char { ch: 's' }, none, .Tape)
+    v.key(.Char { ch: 's' }, ui.Mods { shift: true }, .Keep)
+    v.key(.Char { ch: 'o' }, none, .Browse)
     v.key(.Char { ch: 't' }, none, .Dress)
     v.key(.Char { ch: 'g' }, none, .Knobs)
     v.key(.Up, none, if out { .Reach { down: false } } else { .Zoom { x: 0.5, w: 1.0, by: -60.0 } })
@@ -220,6 +234,18 @@ priv fn map_labels(a: morcego.app.App, mut v: ui.View<morcego.app.Msg>, quiet: u
             v.text("at", name, if hz == a.station_hz || a.surveyed_hz == .Some(hz) { plain } else { quiet })
         }
         taken.push((left, left + name_width(name)))
+    }
+}
+
+/// Where a raw recording has got to, and how long it is.
+priv fn times(a: morcego.app.App, mut v: ui.View<morcego.app.Msg>, seconds: f64, quiet: ui.StyleId, plain: ui.StyleId) {
+    let w = v.vp().w
+    let (now, all) = (morcego.tape.clock(a.reel_at), morcego.tape.clock(seconds))
+    let x = name_start(now, ((a.reel_at / seconds) * w.to_f64()).to_f32(), w)
+    let end = name_start(all, w, w)
+    for (i, text, left, style) in [(0u64, now.clone(), x, plain), (1, all, end, quiet)] {
+        if i == 1 && x + name_width(now) + 8.0 > end { continue }
+        v.col_ix(i, ui.Box { pad: ui.Insets { left, top: morcego.paint.MAP_H.to_f32() + 2.0, right: 0.0, bottom: 0.0 } }) { mut v => v.text("at", text, style) }
     }
 }
 

@@ -23,6 +23,7 @@ pub struct Client {
     waiting: bool = false
     /// Its recording is answered once it is written.
     filing: bool = false
+    canning: bool = false
     /// Broke the rules; hang up once `output` is sent.
     pub dismissed: bool = false
 }
@@ -59,6 +60,17 @@ pub struct Desk {
     priv echo_for: u64 = 0
     pub now: morcego.wire.State = morcego.wire.State {}
     pub tape: morcego.tape.Tape
+    pub can: morcego.raw.Can
+    /// Someone wants a raw recording to start, or to end.
+    pub keep: Option<bool> = .None
+    /// The raw recording to play instead of the dongle.
+    pub reel: Option<morcego.raw.Reel> = .None
+    /// The radio should stop and start again, as another one.
+    pub swap: bool = false
+    /// Where to go in it, in bytes.
+    pub seek: Option<u64> = .None
+    /// The dongle's station, for when it is back.
+    priv home_hz: u32 = 0
     /// How many millionths too fast the dongle's crystal runs.
     pub ppm: i32 = 0
     pub quit: bool = false
@@ -66,7 +78,7 @@ pub struct Desk {
     priv last_id: u64 = 0
 }
 
-pub fn Desk.new() -> Desk { Desk { tape: morcego.tape.Tape.new() } }
+pub fn Desk.new() -> Desk { Desk { tape: morcego.tape.Tape.new(), can: morcego.raw.Can.new() } }
 
 priv fn Desk.find(d: Desk, id: u64) -> Option<u64> {
     for i in 0..d.clients.len() { if d.clients[i].id == id { return .Some(i) } }
@@ -95,6 +107,7 @@ pub fn Desk.state(d: Desk) -> morcego.wire.State {
         s.picked = d.picks(w.station_hz)
         if d.gain_picked { s.picked.gain = .Some(s.at(.Gain)) }
     }
+    if d.now.keeping is .Some(k) { s.keeping = .Some(morcego.wire.Keeping { bytes: d.can.taken, by: k.by.clone() }) }
     if d.now.taping is .Some(t) { s.taping = .Some(morcego.wire.Taping { seconds: d.tape.seconds(), by: t.by.clone() }) }
     s
 }
@@ -114,6 +127,14 @@ priv fn Desk.keep(mut d: Desk, station_hz: u32, picks: morcego.knobs.Picks) {
 
 /// Where a knob should stand for a station.
 priv fn Desk.setting(d: Desk, station_hz: u32, k: morcego.knobs.Knob) -> i32 { d.picks(station_hz).get(k) ?? k.usual(morcego.dial.of(station_hz)) }
+
+/// Tells this client, and all who listen or watch, what the radio does.
+priv fn Desk.tell(mut d: Desk, i: u64) {
+    let s = d.state()
+    for c in 0..d.clients.len() { if c == i || d.clients[c].listening || d.clients[c].watching { d.say(c, .State { state: s.clone() }) } }
+}
+
+priv const ONLY_AIR: str = "a raw recording has nothing more to find; go back to the air first"
 
 /// The same wish with the knobs of its station's band.
 priv fn Desk.fitted(d: Desk, w: Want) -> Want {
@@ -202,7 +223,48 @@ priv fn Desk.handle(mut d: Desk, i: u64, r: morcego.wire.Request) {
                 d.clients[i].waiting = true
             },
         },
-        .Scan => if d.want.is_none() { d.say(i, .Refused { why: "nothing is playing" }) } else {
+        .Keep { on } => {
+            let no = if on && !d.now.playing { "nothing is playing" } else if on && d.reel.is_some() { "this is a raw recording already" } else if on && (d.scan || d.prowling) { "Morcego is looking for stations" } else if on && d.now.keeping is .Some(k) { "${k.by} is already keeping the air" } else if !on && d.now.keeping.is_none() { "nothing is being kept" } else { "" }
+            if !no.is_empty() {
+                d.say(i, .Refused { why: no.clone() })
+                return
+            }
+            d.keep = .Some(on)
+            if !on {
+                d.clients[i].canning = true
+                return
+            }
+            d.now.keeping = .Some(morcego.wire.Keeping { bytes: 0, by: d.clients[i].name.clone() })
+            d.tell(i)
+        },
+        .Open { reel } => {
+            let base = d.want ?? Want { device: 0, station_hz: reel.station_hz, gain: .Tenths(300), deemphasis_us: 75, muted: false }
+            if d.reel.is_none() { d.home_hz = if d.want.is_some() { base.station_hz } else { 0 } }
+            let was = d.reel.clone()
+            d.reel = .Some(reel.clone())
+            if !d.choose(i, Want { station_hz: reel.station_hz, muted: false, ..base }) {
+                d.reel = was
+                return
+            }
+            d.clients[i].listening = true
+            d.swap = true
+            d.seek = .None
+            d.tape.cut()
+        },
+        .Seek { seconds } => if d.reel is .Some(playing) {
+            d.seek = .Some((std.f64.clamp(seconds, 0.0, playing.seconds()) * morcego.raw.SECOND_BYTES.to_f64()).to_u64())
+            d.echo = .None
+            d.changed = true
+            d.clients[i].waiting = true
+        } else { d.say(i, .Refused { why: "the present can't be skipped" }) },
+        .Shut => if d.reel.is_some() && d.want is .Some(w) {
+            d.reel = .None
+            d.swap = true
+            d.seek = .None
+            d.tape.cut()
+            let _ = d.choose(i, Want { station_hz: if d.home_hz == 0 { w.station_hz } else { d.home_hz }, ..w })
+        } else { let s = d.state(); d.say(i, .State { state: s }) },
+        .Scan => if d.want.is_none() || d.reel.is_some() { d.say(i, .Refused { why: if d.want.is_none() { "nothing is playing" } else { ONLY_AIR.clone() } }) } else {
             d.scan = true
             d.hunt = false
             d.prowling = false
@@ -214,6 +276,10 @@ priv fn Desk.handle(mut d: Desk, i: u64, r: morcego.wire.Request) {
         .Hunt { on } => match d.want {
             .None => d.say(i, .Refused { why: "nothing is playing" }),
             .Some(w) => {
+                if on && d.reel.is_some() {
+                    d.say(i, .Refused { why: ONLY_AIR.clone() })
+                    return
+                }
                 if on {
                     d.tuned_by = d.clients[i].name.clone()
                     let there = morcego.dial.of(w.station_hz).prey().home()
@@ -230,7 +296,7 @@ priv fn Desk.handle(mut d: Desk, i: u64, r: morcego.wire.Request) {
         .Turn { knob, to } => match d.want {
             .None => d.say(i, .Refused { why: "nothing is playing" }),
             .Some(w) => {
-                let no = if to is .Some(at) { knob.refusal(morcego.dial.of(w.station_hz), at) } else { "" }
+                let no = if (knob is .Gain) && d.reel.is_some() { "the gain is as it was when this was recorded" } else if to is .Some(at) { knob.refusal(morcego.dial.of(w.station_hz), at) } else { "" }
                 if !no.is_empty() {
                     d.say(i, .Refused { why: no.clone() })
                     return
@@ -274,8 +340,7 @@ priv fn Desk.handle(mut d: Desk, i: u64, r: morcego.wire.Request) {
             let name = d.now.card.name.clone()
             d.tape.start("${morcego.dial.mhz(d.now.station_hz)} MHz${if name.is_empty() { "" } else { " $name" }}")
             d.now.taping = .Some(morcego.wire.Taping { seconds: 0.0, by: d.clients[i].name.clone() })
-            let s = d.state()
-            for c in 0..d.clients.len() { if c == i || d.clients[c].listening || d.clients[c].watching { d.say(c, .State { state: s.clone() }) } }
+            d.tell(i)
         },
         .Stop => if d.now.playing {
             d.want = .None
@@ -329,6 +394,10 @@ priv fn tidy(name: str) -> str {
 priv fn Desk.choose(mut d: Desk, i: u64, w: Want) -> bool {
     if !morcego.dial.covers(w.station_hz) {
         d.say(i, .Refused { why: morcego.dial.WHERE.clone() })
+        return false
+    }
+    if d.reel is .Some(r) && !r.reaches(w.station_hz) {
+        d.say(i, .Refused { why: "this recording only has ${morcego.dial.mhz(r.centre_hz - morcego.raw.REACH_HZ)} to ${morcego.dial.mhz(r.centre_hz + morcego.raw.REACH_HZ)} MHz" })
         return false
     }
     if w.deemphasis_us == 0 {
@@ -389,6 +458,17 @@ pub fn Desk.filed(mut d: Desk, saved: morcego.wire.Saved) {
     }
 }
 
+/// A raw recording is over and written.
+pub fn Desk.canned(mut d: Desk, saved: morcego.wire.Saved) {
+    d.now.keeping = .None
+    d.now.kept = .Some(saved.clone())
+    let s = d.state()
+    for i in 0..d.clients.len() {
+        if d.clients[i].canning || d.clients[i].listening || d.clients[i].watching { d.say(i, .State { state: s.clone() }) }
+        d.clients[i].canning = false
+    }
+}
+
 /// Whether to tell a client what the radio does.
 priv fn Client.concerned(c: Client) -> bool { c.listening || c.watching || c.seeking || c.waiting }
 
@@ -425,6 +505,12 @@ priv fn Desk.announce(mut d: Desk) {
 /// The radio is off, because nobody wants it or because of `trouble`.
 pub fn Desk.stopped(mut d: Desk, trouble: Option<str>) {
     d.tape.cut()
+    d.can.cut()
+    d.keep = .None
+    d.reel = .None
+    d.seek = .None
+    d.swap = false
+    d.now.showing = .None
     d.want = .None
     d.changed = false
     d.scan = false

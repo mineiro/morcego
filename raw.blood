@@ -1,0 +1,280 @@
+/// Raw recordings: everything the dongle hears, about 2 MHz of air at once, to tune around in later.
+/// They are SigMF, which other radio programs read too: the samples in one file, and beside it a small
+/// one that says what they are. `Can` is pure bookkeeping, `Canner` writes the files, and
+/// `Radio.Canned` plays them as if they were a dongle.
+namespace morcego.raw
+
+/// 1 MB is 1,000,000 bytes here, as in Finder.
+pub const SECOND_BYTES: u64 = morcego.play.RATE.to_u64() * morcego.iq.CU8_BYTES
+priv const BLOCK: u64 = 65_536
+/// Blocks to copy at a time: enough to catch up with the present in a second or so.
+priv const HASTE: u64 = 8
+/// Stop while the disk still has this much room, since the Mac needs some itself.
+pub const LEAST_ROOM: u64 = 5_000_000_000
+/// How often to look, in bytes written.
+priv const LOOK_BYTES: u64 = 40_000_000
+
+priv const DATA: str = ".sigmf-data"
+priv const META: str = ".sigmf-meta"
+
+pub extern service DiskSys { priv fn free(path: [u8]) -> u64 = "morcego_disk_free"; }
+
+/// Bytes free on the disk that holds a folder.
+pub fn room(folder: str) -> u64 needs { DiskSys } { DiskSys.free(std.bytes.of_str(folder)) }
+
+/// A raw recording under way.
+pub struct Can {
+    pub rolling: bool = false
+    /// Bytes of the past to take, from here until there, which is set once it is over.
+    priv next: u64 = 0
+    priv until: Option<u64> = .None
+    /// All of it has been taken.
+    pub ending: bool = false
+    /// Taken, and not written yet.
+    pub fresh: Vec<u8> = []
+    pub taken: u64 = 0
+    pub centre_hz: u32 = 0
+    pub station_hz: u32 = 0
+    /// Bytes from before it was asked for.
+    pub before: u64 = 0
+}
+
+pub fn Can.new() -> Can { Can {} }
+
+/// Whether there is still something to do.
+pub fn Can.open(c: Can) -> bool { c.rolling || c.until.is_some() || c.ending }
+
+/// Starts with the last 8 seconds, or with as much of them as was heard at `centre_hz`.
+pub fn Can.start(mut c: Can, past: morcego.past.Past, centre_hz: u32, station_hz: u32) {
+    let from = past.since(centre_hz)
+    c = Can { rolling: true, next: from, centre_hz, station_hz, before: past.written - from }
+}
+
+/// Ends it now. What is left to copy still follows.
+pub fn Can.stop(mut c: Can, past: morcego.past.Past) {
+    if c.rolling { c.until = .Some(past.written) }
+    c.rolling = false
+}
+
+/// Copies what is due from the past.
+pub fn Can.fill(mut c: Can, past: morcego.past.Past, blocks: u64 = HASTE) {
+    if !c.rolling && c.until.is_none() { return }
+    let end = c.until ?? past.written
+    for _ in 0..blocks {
+        let n = std.num.min(BLOCK, end - c.next)
+        if n == 0 { break }
+        let bytes: Vec<u8> = Vec.filled(n, 0)
+        // The disk is far too slow, or the dongle moved without telling.
+        if past.read(c.next, mut bytes.items.slice_mut(0, n)) != c.centre_hz {
+            c.rolling = false
+            c.until = .Some(c.next)
+            break
+        }
+        c.fresh.append_cloned(bytes)
+        c.next += n
+        c.taken += n
+    }
+    if c.until == .Some(c.next) {
+        c.until = .None
+        c.ending = true
+    }
+}
+
+/// The past is about to go. Takes the rest at once.
+pub fn Can.finish(mut c: Can, past: morcego.past.Past) {
+    c.stop(past)
+    c.fill(past, std.u64.MAX)
+}
+
+/// There is no more past to copy from.
+pub fn Can.cut(mut c: Can) {
+    if c.rolling || c.until.is_some() { c.ending = true }
+    c.rolling = false
+    c.until = .None
+}
+
+@derive(std.Json)
+priv struct Global {
+    @std.Json(rename: "core:datatype") datatype: str
+    @std.Json(rename: "core:sample_rate") sample_rate: f64
+    @std.Json(rename: "core:version") version: str = "1.0.0"
+    @std.Json(rename: "core:recorder") recorder: str = ""
+}
+
+@derive(std.Json)
+priv struct Capture {
+    @std.Json(rename: "core:sample_start") sample_start: u64 = 0
+    @std.Json(rename: "core:frequency") frequency: f64 = 0.0
+    @std.Json(rename: "core:datetime") datetime: str = ""
+    /// The station heard while it was made.
+    @std.Json(rename: "morcego:station") station: u32 = 0
+}
+
+@derive(std.Json)
+priv struct Meta { global: Global, captures: Vec<Capture> = [], annotations: Vec<Note> = [] }
+
+/// Other programs may write notes. They don't matter here.
+@derive(Copy, std.Json)
+priv struct Note {}
+
+/// The files being written.
+pub struct Canner { path: str = "", written: u64 = 0, looked: u64 = 0 }
+
+/// Writes what is due. Returns the recording once it is over. `room` is how many bytes are free.
+pub fn Canner.wind(mut w: Canner, mut c: Can, folder: str, room: (str) -> u64) -> Option<morcego.wire.Saved> needs { std.sys.Clock, std.sys.Fs } {
+    if !c.open() || (c.fresh.is_empty() && !c.ending) { return .None }
+    let trouble = if c.taken == 0 { "there was nothing to keep" } else {
+        try {
+            if w.path.is_empty() { std.sys.Fs.make_dir_all(folder)? }
+            let tight = (w.path.is_empty() || w.written - w.looked >= LOOK_BYTES) && room(folder) < LEAST_ROOM + c.fresh.len()
+            if w.written - w.looked >= LOOK_BYTES { w.looked = w.written }
+            if tight { "the disk is almost full" } else {
+                w.write(c, folder)?
+                ""
+            }
+        } catch { std.sys.IoError { path, kind } => "$path: ${kind.message()}" }
+    }
+    c.fresh = []
+    if !c.ending && trouble.is_empty() { return .None }
+    let saved = morcego.wire.Saved { path: w.path.clone(), seconds: w.written.to_f64() / SECOND_BYTES.to_f64(), trouble }
+    c = Can {}
+    w = Canner {}
+    .Some(saved)
+}
+
+priv fn Canner.write(mut w: Canner, c: Can, folder: str) needs { std.sys.Clock, std.sys.Fs } fails { std.sys.IoError } {
+    let how = std.sys.OpenHow.WriteOnly
+    if w.path.is_empty() {
+        let name = "${morcego.dial.mhz(c.centre_hz)} MHz ${morcego.tape.stamp()}"
+        let stem = std.path.join(folder, name)
+        let n: u64 = 2
+        while std.sys.Fs.exists("$stem$DATA")? {
+            stem = std.path.join(folder, "$name $n")
+            n += 1
+        }
+        let began = std.time.Timestamp { ns: std.sys.Clock.wall().ns - (c.before * 1000 / SECOND_BYTES).to_i64() * 1_000_000 }
+        let meta = Meta {
+            global: Global { datatype: "cu8", sample_rate: morcego.play.RATE.to_f64(), recorder: "Morcego" }
+            captures: [Capture { frequency: c.centre_hz.to_f64(), datetime: std.time.format_rfc3339(began), station: c.station_hz }]
+        }
+        std.sys.write_text("$stem$META", "${std.json.encode(meta)}\n")?
+        w.path = "$stem$DATA"
+        how = .CreateNew
+    }
+    let file = std.sys.Fs.open(w.path, how)?
+    defer std.sys.Fs.close_quiet(move file)
+    let _ = std.sys.Fs.write_at(file, w.written, c.fresh)?
+    w.written += c.fresh.len()
+}
+
+/// A raw recording that can be played.
+@derive(Eq, Show, std.Json)
+pub struct Reel {
+    pub path: str
+    pub centre_hz: u32
+    pub station_hz: u32
+    pub bytes: u64
+}
+
+pub fn Reel.seconds(r: Reel) -> f64 { r.bytes.to_f64() / SECOND_BYTES.to_f64() }
+
+/// Its file's name, without the ending.
+pub fn Reel.name(r: Reel) -> str { (std.path.file_name(r.path) ?? r.path).replace(DATA, "") }
+
+@derive(Eq, Show)
+pub struct Unplayable { pub why: str }
+
+/// How far from its centre a recording can be heard: its edges are weak.
+pub const REACH_HZ: u32 = 900_000
+
+pub fn Reel.reaches(r: Reel, station_hz: u32) -> bool { (station_hz.to_i64() - r.centre_hz.to_i64()).abs() <= REACH_HZ.to_i64() }
+
+/// Looks at a recording: either of its two files, or any file of raw samples if `centre_hz` says where
+/// it was made.
+pub fn look(path: str, centre_hz: Option<u32> = .None) -> Reel needs { std.sys.Fs } fails { Unplayable } {
+    let data = path.replace(META, DATA)
+    let found: Option<std.sys.Stat> = try std.sys.Fs.stat(data)
+    let .Some(s) = found else { fail Unplayable { why: "$data is missing" } }
+    let meta = path.replace(DATA, META)
+    let centre = centre_hz ?? 0
+    let station: u32 = 0
+    if path.ends_with(DATA) || path.ends_with(META) {
+        let text: Option<str> = try std.sys.Fs.read_text(meta)
+        let m = std.json.decode<Meta>(text ?? "") catch { std.json.Bad { .. } => fail Unplayable { why: "$meta is missing or makes no sense" } }
+        if m.global.datatype != "cu8" || m.global.sample_rate != morcego.play.RATE.to_f64() { fail Unplayable { why: "it must be cu8 at 2.048 million samples a second, as Morcego records" } }
+        if m.captures.is_empty() || !(m.captures[0].frequency > 0.0 && m.captures[0].frequency < 4.0e9) { fail Unplayable { why: "it doesn't say where it was tuned" } }
+        centre = m.captures[0].frequency.round().to_u32()
+        station = m.captures[0].station
+    } else if centre_hz.is_none() { fail Unplayable { why: "it doesn't say where it was tuned; add --freq" } }
+    let r = Reel { path: move data, centre_hz: centre, station_hz: station, bytes: s.len / 2 * 2 }
+    if r.bytes < BLOCK { fail Unplayable { why: "there is almost nothing in it" } }
+    if !morcego.dial.covers(r.station_hz) || !r.reaches(r.station_hz) { r.station_hz = morcego.dial.of(centre).snap((centre + morcego.play.OFFSET_HZ).to_f64()) }
+    if !r.reaches(r.station_hz) { fail Unplayable { why: "${morcego.dial.mhz(centre)} MHz isn't in a band that Morcego hears" } }
+    r
+}
+
+/// The raw recordings in a folder, the latest first.
+pub fn list(folder: str) -> Vec<Reel> needs { std.sys.Fs } {
+    let all: Option<Vec<std.sys.DirEntry>> = try std.sys.Fs.list(folder)
+    let out: Vec<Reel> = []
+    for e in all ?? [] {
+        if !e.name.ends_with(DATA) { continue }
+        let reel: Option<Reel> = try look(std.path.join(folder, e.name))
+        if reel is .Some(r) { out.push(r) }
+    }
+    out.sort_by { a, b => if when(a) > when(b) { .Less } else if when(a) < when(b) { .Greater } else { .Equal } }
+    out
+}
+
+/// The part of the name after the frequency, which sorts by time.
+priv fn when(r: Reel) -> str {
+    let parts = r.name().split(" MHz ")
+    parts[parts.len() - 1].clone()
+}
+
+/// `312 MB`, `1.2 GB`.
+pub fn size(bytes: u64) -> str { if bytes < 1_000_000_000 { "${bytes / 1_000_000} MB" } else { "${std.text.fmt_f64_fixed(bytes.to_f64() / 1.0e9, 1)} GB" } }
+
+/// Where a recording has got to. Lives outside the layer, which can't change.
+pub struct Spool { pub at: std.cell.Cell<u64>, priv sent: std.cell.Cell<u64>, priv since: std.cell.Cell<u64> }
+
+pub fn Spool.new() -> Spool { Spool { at: std.cell.Cell.new<u64>(0), sent: std.cell.Cell.new<u64>(0), since: std.cell.Cell.new<u64>(0) } }
+
+/// Plays a raw recording over and over, as fast as it was made. It is always tuned where it was.
+pub layer morcego.radio.Radio.Canned(reel: view Reel, spool: view Spool): morcego.radio.Radio needs { std.sys.Clock, std.sys.Fs } {
+    fn list() -> Vec<morcego.radio.Info> { [] }
+    fn open(_index: u32) -> morcego.radio.Device { morcego.radio.Device.pretend() }
+    fn configure(_dev: morcego.radio.Device, want: morcego.radio.Settings) -> morcego.radio.Tuned { morcego.radio.Tuned { freq_hz: reel.centre_hz, rate_hz: want.rate_hz, gain: want.gain } }
+    fn tune(_dev: morcego.radio.Device, _freq_hz: u32) -> u32 { reel.centre_hz }
+    fn set_gain(_dev: morcego.radio.Device, want: morcego.radio.Gain) -> morcego.radio.Gain { want }
+    fn start(_dev: morcego.radio.Device) -> morcego.radio.Stream {
+        spool.since.set(std.sys.Clock.now())
+        spool.sent.set(0)
+        morcego.radio.Stream.pretend()
+    }
+    fn take(_stream: morcego.radio.Stream, mut into: [u8]) -> u64 fails { morcego.radio.Error } {
+        let n = std.num.min(into.len(), reel.bytes - spool.at.get())
+        let due = spool.since.get() + ((spool.sent.get() + n).to_f64() / SECOND_BYTES.to_f64() * 1.0e9).to_u64()
+        let now = std.sys.Clock.now()
+        if due > now { std.sys.Clock.sleep(std.time.nanos(due - now)) }
+        // The Mac was asleep, so go on from now instead of rushing.
+        if now > due + 1_000_000_000 {
+            spool.since.set(now)
+            spool.sent.set(0)
+        }
+        let got = try {
+            let file = std.sys.Fs.open(reel.path, .Read)?
+            defer std.sys.Fs.close_quiet(move file)
+            std.sys.Fs.read_exact_at(file, spool.at.get(), n)?
+        } catch { _ => fail .Unreadable { path: reel.path.clone() } }
+        for i in 0..n { into[i] = got[i] }
+        spool.sent.set(spool.sent.get() + n)
+        spool.at.set((spool.at.get() + n) % reel.bytes)
+        n
+    }
+    fn dropped(_stream: morcego.radio.Stream) -> u64 { 0 }
+    fn seek(_stream: morcego.radio.Stream, at: u64) { spool.at.set(std.num.min(at / 2 * 2, reel.bytes - 2)) }
+    fn place(_stream: morcego.radio.Stream) -> u64 { spool.at.get() }
+    fn stop(move stream: morcego.radio.Stream) { morcego.radio.Stream.forget(move stream) }
+    fn close(move dev: morcego.radio.Device) { morcego.radio.Device.forget(move dev) }
+}

@@ -4,7 +4,7 @@ namespace morcego.wire
 
 /// Raise this when a message changes meaning. `Hello`, `Quit` and `Welcome` must never change,
 /// because versions use them to replace each other.
-pub const PROTOCOL: u32 = 8
+pub const PROTOCOL: u32 = 9
 
 /// Longer lines are a mistake or an attack.
 pub const MAX_LINE: u64 = 65_536
@@ -42,6 +42,14 @@ pub enum Request {
     /// Start a recording, with the last 8 seconds in it, or finish it. The answer to `on: false` comes
     /// once the file is written, and says where it is.
     Record { on: bool }
+    /// The same for everything the dongle hears, which takes 250 MB a minute.
+    Keep { on: bool }
+    /// Play a raw recording instead of the dongle, for everyone, becoming a listener.
+    Open { reel: morcego.raw.Reel }
+    /// Go to this many seconds from the start of the raw recording.
+    Seek { seconds: f64 }
+    /// Go back from the raw recording to the dongle, and the station it was on.
+    Shut
     /// Stop the sound for everyone.
     Stop
     /// Stop the sound and end the helper.
@@ -55,6 +63,14 @@ pub struct Echo { pub station_hz: u32, pub behind: u64 }
 /// A recording under way.
 @derive(Eq, Show, std.Json)
 pub struct Taping { pub seconds: f64, pub by: str }
+
+/// A raw recording under way.
+@derive(Eq, Show, std.Json)
+pub struct Keeping { pub bytes: u64, pub by: str }
+
+/// A raw recording that is playing, and how far it has got.
+@derive(Eq, Show, std.Json)
+pub struct Showing { pub reel: morcego.raw.Reel, pub seconds: f64 }
 
 /// A finished recording.
 @derive(Eq, Show, std.Json)
@@ -101,6 +117,11 @@ pub struct State {
     pub taping: Option<Taping> = .None
     /// The last recording finished.
     pub saved: Option<Saved> = .None
+    /// The same for raw recordings.
+    pub keeping: Option<Keeping> = .None
+    pub kept: Option<Saved> = .None
+    /// The past is all there is: a raw recording plays instead of the dongle.
+    pub showing: Option<Showing> = .None
     pub listeners: u64 = 0
     /// Who chose the station.
     pub tuned_by: str = ""

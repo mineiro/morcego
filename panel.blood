@@ -143,7 +143,7 @@ pub fn on(mut p: Panel, move m: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
     p.app.dirty = true
     match m {
         .Do(what) => {
-            if what is .Forget && p.app.naming.is_none() && p.app.typed.is_empty() && !p.app.state.scanning && !p.app.state.hunting { p.hide = true }
+            if what is .Forget && p.app.naming.is_none() && p.app.state.showing.is_none() && p.app.typed.is_empty() && !p.app.state.scanning && !p.app.state.hunting { p.hide = true }
             else {
                 let asks = what is .Name
                 if !p.app.act(what) { cmds.quit() }
@@ -217,7 +217,7 @@ pub fn Panel.caption(p: Panel) -> (str, str) {
     if s.echo is .Some(e) { return (morcego.app.ago(e), if name.is_empty() { "from the waterfall" } else { move name }) }
     if a.shy { return ("silent", "click a station to listen") }
     if !a.notice.is_empty() { return (if name.is_empty() { "morcego" } else { move name }, a.notice.clone()) }
-    if a.state.taping.is_some() { return (if name.is_empty() { morcego.app.mhz(a.station_hz) } else { move name }, a.aside()) }
+    if a.state.taping.is_some() || a.state.keeping.is_some() || a.state.showing.is_some() { return (if name.is_empty() { morcego.app.mhz(a.station_hz) } else { move name }, a.aside()) }
     if s.muted { return (if name.is_empty() { "muted" } else { move name }, "muted for everyone") }
     if p.guest_left > 0.0 { return (if air { if name.is_empty() { band.name() } else { move name } } else if a.strength < morcego.find.FAINT_DB { "static" } else if name.is_empty() { "somebody" } else { move name }, "tuned by ${s.tuned_by}") }
     if air { return (if name.is_empty() { band.name() } else { move name }, if s.quiet { "nobody speaks" } else if s.squelch_db == 0 { "the squelch is open" } else { "someone speaks" }) }
@@ -329,6 +329,7 @@ pub fn draw(p: Panel, mut v: ui.View<Msg>) {
     v.key(.Char { ch: 'k' }, none, .Do(.Knot))
     v.key(.Char { ch: 'n' }, none, .Do(.Name))
     v.key(.Char { ch: 's' }, none, .Do(.Tape))
+    v.key(.Char { ch: 's' }, ui.Mods { shift: true }, .Do(.Keep))
     v.key(.Char { ch: 't' }, none, .Do(.Dress))
     v.key(.Space, none, .Do(.Doze))
     v.key(.Char { ch: 'w' }, ui.Mods { cmd: true }, .Hide)
