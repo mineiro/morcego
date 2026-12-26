@@ -17,3 +17,9 @@ test "decoding splits I from Q, ignores an odd byte and stops at the shortest bu
     assert decode_cu8([255, 255, 0, 0], mut short, mut im) == 1
     assert decode_cu8([], mut re, mut im) == 0
 }
+
+test "clipping counts both ends of the range" {
+    assert clipped([0, 255, 1, 254]) == 0.5
+    assert clipped([127, 128]) == 0.0
+    assert clipped([]) == 0.0
+}

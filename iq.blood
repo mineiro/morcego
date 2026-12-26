@@ -18,3 +18,12 @@ pub fn decode_cu8(bytes: [u8], mut re: Vec<f32>, mut im: Vec<f32>) -> u64 {
     }
     n
 }
+
+/// The share of bytes at either end of the range, from 0 to 1. More than a few in a thousand
+/// means the gain is too high.
+pub fn clipped(bytes: [u8]) -> f64 {
+    if bytes.len() == 0 { return 0.0 }
+    let n: u64 = 0
+    for b in bytes { if b == 0 || b == 255 { n += 1 } }
+    n.to_f64() / bytes.len().to_f64()
+}

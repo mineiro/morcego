@@ -40,6 +40,9 @@ pub enum Command {
     }
 }
 
+/// Warn when more than this share of a recording is clipped.
+priv const MAX_CLIPPED: f64 = 0.001
+
 /// Recordings are held in memory until the end, so cap them at 1 GiB.
 priv const MAX_SAMPLES: u64 = 512 * 1024 * 1024
 
@@ -68,6 +71,10 @@ pub fn record(file: str, device: u32, want: morcego.radio.Settings, samples: u64
     }
     std.sys.Fs.write(file, got.bytes)?
     std.sys.Stdio.write_out("$file: $samples samples at ${mhz(got.tuned.freq_hz.to_f64())} MHz, ${got.tuned.rate_hz} S/s, $gain\n")?
+    let clipped = morcego.iq.clipped(got.bytes)
+    if clipped > MAX_CLIPPED {
+        std.sys.Stdio.eprintln("morcego: ${std.text.fmt_f64_fixed(clipped * 100.0, 1)}% of this recording is clipped; try a lower --gain")
+    }
 }
 
 @derive(Copy)
