@@ -8,6 +8,30 @@ pub struct Book {
     pub knots: Vec<u32> = []
     /// Aircraft channels where someone spoke, the latest last.
     pub voices: Vec<morcego.find.Found> = []
+    /// What the stations call themselves.
+    pub names: Vec<Named> = []
+}
+
+@derive(Eq, Show, std.Json)
+pub struct Named { pub hz: u32, pub name: str }
+
+/// Remembers the name of a station. Returns whether that is new.
+pub fn Book.learn(mut b: Book, hz: u32, name: str) -> bool {
+    for n in mut b.names {
+        if n.hz == hz {
+            if n.name == name { return false }
+            n.name = name.clone()
+            return true
+        }
+    }
+    b.names.push(Named { hz, name: name.clone() })
+    true
+}
+
+/// The name of a station, or nothing if it never said.
+pub fn Book.name(b: Book, hz: u32) -> str {
+    for n in b.names { if n.hz == hz { return n.name.clone() } }
+    ""
 }
 
 /// Channels to keep in `voices`.

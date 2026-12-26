@@ -15,6 +15,9 @@ pub struct Station {
     /// Height above the noise.
     pub signal_db: f64
     pub signal: str
+    /// What the station calls itself, if it was ever heard.
+    @std.Json(omit_empty: true)
+    pub name: Option<str> = .None
 }
 
 @derive(Eq, Show, std.Json)
@@ -27,6 +30,12 @@ pub struct Report {
     pub signal: Option<str> = .None
     @std.Json(omit_empty: true)
     pub signal_db: Option<f64> = .None
+    /// What the station calls itself, and what it says now, often the song.
+    @std.Json(omit_empty: true)
+    pub name: Option<str> = .None
+    @std.Json(omit_empty: true)
+    pub message: Option<str> = .None
+    pub stereo: bool = false
     pub muted: bool = false
     pub scanning: bool = false
     /// Hunting for voices among aircraft. While `scanning` too, there is none yet.
@@ -79,7 +88,7 @@ priv const MHZ: str = "{\"type\":\"number\",\"minimum\":64,\"maximum\":137,\"des
 
 pub fn catalog() -> mcp.Catalog fails { mcp.Error } {
     mcp.Catalog.new(mcp.Catalog.Spec { tools: [
-        tool(Sign { name: "status", title: "Radio status", about: "What is playing, how well it comes in, who chose it, the stations found by the last scan, and the user's favourites.", reads: true })?,
+        tool(Sign { name: "status", title: "Radio status", about: "What is playing, the station's name and what it says (often the song), how well it comes in, who chose it, the stations found by the last scan, and the user's favourites.", reads: true })?,
         tool(Sign { name: "scan", title: "Find stations", about: "Sweep the whole FM band and list the stations that can be received here, with their strength. Takes about 5 seconds, and the sound pauses meanwhile." })?,
         tool(Sign { name: "play", title: "Play a station", about: "Tune to a station. If the radio is off, this opens Morcego's window, which plays it until the user closes it. The answer says how well the station comes in.", properties: "\"mhz\":$MHZ", required: "\"mhz\"" })?,
         tool(Sign { name: "replay", title: "Hear again", about: "Play again what was on the air up to 8 seconds ago, for the user to hear, then return to live. `mhz` can be another station within about 1 MHz of the one playing. Answers when the replay is over.", properties: "\"seconds_ago\":{\"type\":\"number\",\"exclusiveMinimum\":0,\"maximum\":8},\"seconds\":{\"type\":\"number\",\"exclusiveMinimum\":0,\"maximum\":30,\"description\":\"How long to replay; as long as seconds_ago if left out\"},\"mhz\":$MHZ", required: "\"seconds_ago\"" })?,
@@ -100,9 +109,11 @@ priv fn to_hz(mhz: f64) -> u32 fails { morcego.client.Error } {
     match morcego.dial.of(hz) { .Fm => hz, .Air => morcego.dial.Band.Air.snap(hz.to_f64()) }
 }
 
-priv fn list(found: Vec<morcego.find.Found>) -> Vec<Station> {
+priv fn some(s: str) -> Option<str> { if s.is_empty() { .None } else { .Some(s.clone()) } }
+
+priv fn list(book: morcego.book.Book, found: Vec<morcego.find.Found>) -> Vec<Station> {
     let out: Vec<Station> = []
-    for f in found { out.push(Station { mhz: to_mhz(f.hz), signal_db: tenth(f.db), signal: morcego.find.word(f.db) }) }
+    for f in found { out.push(Station { mhz: to_mhz(f.hz), signal_db: tenth(f.db), signal: morcego.find.word(f.db), name: some(book.name(f.hz)) }) }
     out
 }
 
@@ -111,7 +122,7 @@ priv fn report(place: morcego.helper.Place, name: str) -> Report needs { Local }
     let book = morcego.book.load(place)
     let favourites: Vec<f64> = []
     for k in book.knots { favourites.push(to_mhz(k)) }
-    let out = Report { playing: false, stations: list(book.found), voices: list(book.voices), favourites }
+    let out = Report { playing: false, stations: list(book, book.found), voices: list(book, book.voices), favourites }
     let .Some(line) = morcego.client.connect(place, name, false)? else { return out }
     defer morcego.client.Line.close(move line)
     let s = line.ask(.Status)?
@@ -122,6 +133,9 @@ priv fn report(place: morcego.helper.Place, name: str) -> Report needs { Local }
     out.scanning = s.scanning
     out.hunting = s.hunting
     out.quiet = s.quiet
+    out.name = some(if s.card.name.is_empty() { book.name(s.station_hz) } else { s.card.name })
+    out.message = some(s.card.message)
+    out.stereo = s.card.stereo
     out.replaying = s.echo.is_some()
     out.chosen_by = .Some(s.tuned_by.clone())
     out.listeners = s.listeners
@@ -208,7 +222,7 @@ pub fn answer(place: morcego.helper.Place, name: str, call: mcp.Tool.Call) -> mc
             },
             "scan" => {
                 let _ = call.decode<Nothing>()?
-                mcp.Tool.Result.structured(Finds { stations: list(morcego.client.scan(place, name)?) })?
+                mcp.Tool.Result.structured(Finds { stations: list(morcego.book.load(place), morcego.client.scan(place, name)?) })?
             },
             "play" => {
                 let a = call.decode<PlayArgs>()?

@@ -243,9 +243,9 @@ test "a hunt goes on until someone chooses a station, and picks its own gain" {
     obey(mut d)
     assert d.now.hunting && !d.now.scanning && d.now.station_hz == 121_500_000 && d.now.quiet
     let _ = heard(mut d, a)
-    d.hush(false)
+    d.hear(false, morcego.wire.Card {})
     assert heard(mut d, a).contains(r#""quiet":false"#)
-    d.hush(false)
+    d.hear(false, morcego.wire.Card {})
     assert heard(mut d, a).is_empty()
     tell(mut d, a, .Tune { station_hz: 88_900_000 })
     obey(mut d)

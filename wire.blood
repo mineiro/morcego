@@ -4,7 +4,7 @@ namespace morcego.wire
 
 /// Raise this when a message changes meaning. `Hello`, `Quit` and `Welcome` must never change,
 /// because versions use them to replace each other.
-pub const PROTOCOL: u32 = 4
+pub const PROTOCOL: u32 = 5
 
 /// Longer lines are a mistake or an attack.
 pub const MAX_LINE: u64 = 65_536
@@ -46,6 +46,16 @@ pub enum Request {
 @derive(Copy, Eq, Show, std.Json)
 pub struct Echo { pub station_hz: u32, pub behind: u64 }
 
+/// What an FM station says about itself.
+@derive(Eq, Show, std.Json)
+pub struct Card {
+    pub stereo: bool = false
+    /// Empty until it is known.
+    pub name: str = ""
+    /// Often the song.
+    pub message: str = ""
+}
+
 @derive(Eq, Show, std.Json)
 pub struct State {
     pub playing: bool = false
@@ -61,6 +71,7 @@ pub struct State {
     pub hunting: bool = false
     /// There is nothing to hear on this aircraft channel. FM is never quiet.
     pub quiet: bool = false
+    pub card: Card = Card {}
     /// The past is heard instead of the present.
     pub echo: Option<Echo> = .None
     pub listeners: u64 = 0

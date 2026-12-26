@@ -208,6 +208,7 @@ pub fn App.hear(mut a: App, r: morcego.wire.Reply) {
             if !state.muted { a.shy = false }
             // Someone new to this has no idea where the stations are.
             if a.shy && !was && a.book.all(.Fm).is_empty() { a.outbox.push(.Scan) }
+            if !state.card.name.is_empty() && a.book.learn(state.station_hz, state.card.name) { a.unsaved = true }
             a.trouble = ""
             if state.station_hz != a.station_hz && !a.shy { a.notice = "" }
             if morcego.dial.of(state.station_hz) != morcego.dial.of(a.station_hz) { a.away_hz = .Some(a.station_hz) }
@@ -492,7 +493,10 @@ pub fn App.caption(a: App) -> str {
         return "$what ${std.text.fmt_f32_fixed(a.strength, 0)} dB above the noise."
     }
     if a.strength < morcego.find.FAINT_DB { return "nothing here but the dark." }
-    "${morcego.find.word(a.strength)}. ${std.text.fmt_f32_fixed(a.strength, 0)} dB above the noise."
+    let name = a.book.name(a.station_hz)
+    let who = if name.is_empty() { "" } else { "$name. " }
+    if !a.state.card.message.is_empty() { return "$who${a.state.card.message}" }
+    "$who${morcego.find.word(a.strength)}. ${std.text.fmt_f32_fixed(a.strength, 0)} dB above the noise."
 }
 
 pub fn ago(e: morcego.wire.Echo) -> str { "${std.text.fmt_f64_fixed(e.behind.to_f64() / morcego.play.RATE.to_f64(), 1)} s ago" }
@@ -501,7 +505,7 @@ pub fn App.aside(a: App) -> str {
     if !a.state.playing { return "" }
     if a.state.echo.is_some() { return "replay" }
     if !a.state.tuned_by.is_empty() && a.state.tuned_by != a.name { return "tuned by ${a.state.tuned_by}" }
-    if a.state.listeners > 1 { "${a.state.listeners} listening" } else if a.playing_hz().is_some() { "live" } else { "" }
+    if a.state.listeners > 1 { "${a.state.listeners} listening" } else if a.playing_hz().is_some() { if a.state.card.stereo { "live, stereo" } else { "live" } } else { "" }
 }
 
 /// The stations to name on the band map, the most important first: what is under the pointer, where
@@ -516,6 +520,13 @@ pub fn App.named(a: App) -> Vec<u32> {
     found.sort_by { x, y => if x.db > y.db { .Less } else if x.db < y.db { .Greater } else { .Equal } }
     for f in found { order.push(f.hz) }
     order
+}
+
+/// What to write at a station on the band map, given how much is `free`: its name too, if it fits.
+pub fn App.label(a: App, hz: u32, free: (str) -> bool) -> Option<str> {
+    let name = a.book.name(hz)
+    if !name.is_empty() && free("${mhz(hz)} $name") { return .Some("${mhz(hz)} $name") }
+    if free(mhz(hz)) { .Some(mhz(hz)) } else { .None }
 }
 
 /// What F does here, and where B goes.

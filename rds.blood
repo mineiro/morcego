@@ -1,0 +1,299 @@
+/// RDS: the name and the text that FM stations send along with the sound. Pure code: `fm` hands over
+/// the 57 kHz part of the signal, already brought down to 0 Hz.
+namespace morcego.rds
+
+/// Places to try for the edge of a bit.
+priv const SLOTS: u64 = 16
+/// Each block is 16 bits of data and 10 that check it, made with this polynomial.
+priv const POLY: u32 = 0x5B9
+/// What the check leaves for each block of a group, and for the other kind of third block.
+priv const MARKS: [u32; 5] = [0x0FC, 0x198, 0x168, 0x1B4, 0x350]
+/// This many more bad blocks than good ones, and it starts looking for the blocks again.
+priv const PATIENCE: u64 = 12
+/// Samples before the noise is known.
+priv const WARM: u64 = 3_000
+
+pub struct Decoder {
+    /// Smoothed squares, which show the angle the bits lie at and how much is noise.
+    priv power: f64 = 0.0
+    priv square_re: f64 = 0.0
+    priv square_im: f64 = 0.0
+    priv axis_re: f64 = 1.0
+    priv axis_im: f64 = 0.0
+    priv seen: u64 = 0
+    /// One bit under way per slot.
+    priv sums: Vec<f64>
+    priv places: Vec<f64>
+    priv energy: Vec<f64>
+    priv lasts: Vec<bool>
+    priv best: u64 = 0
+    /// The last 26 bits, and how many there were.
+    priv word: u32 = 0
+    priv bits: u64 = 0
+    /// The last block recognised while looking for them: which, and when.
+    priv spotted: u64 = 0
+    priv spotted_at: u64 = 0
+    priv synced: bool = false
+    priv left: u64 = 0
+    priv next: u64 = 0
+    priv misses: u64 = 0
+    priv blocks: Vec<Option<u32>>
+    pub words: Words = Words.new()
+}
+
+pub fn Decoder.new() -> Decoder {
+    Decoder { sums: Vec.filled(SLOTS, 0.0), places: Vec.filled(SLOTS, 0.0), energy: Vec.filled(SLOTS, 0.0), lasts: Vec.filled(SLOTS, false), blocks: Vec.filled(4, .None) }
+}
+
+/// Strength of the noise around 57 kHz, or `None` if it isn't known yet. The bits lie on one line, so
+/// whatever is at a right angle to it is noise.
+pub fn Decoder.noise(d: Decoder) -> Option<f64> {
+    if d.seen < WARM { return .None }
+    .Some((std.f64.max(d.power - d.square_re.hypot(d.square_im), 0.0) / 2.0).sqrt())
+}
+
+/// Takes one sample. `beat` is the time in bits, which stations tie to the stereo pilot.
+pub fn Decoder.push(mut d: Decoder, re: f64, im: f64, beat: f64) {
+    d.seen += 1
+    let ease = std.f64.max(1.0 / 2_000.0, 1.0 / d.seen.to_f64())
+    d.power += ease * (re * re + im * im - d.power)
+    d.square_re += ease * (re * re - im * im - d.square_re)
+    d.square_im += ease * (2.0 * re * im - d.square_im)
+    let (s, c) = (std.f64.atan2(d.square_im, d.square_re) / 2.0).sin_cos()
+    // The line has two ends, so stay at the same one.
+    let end: f64 = if c * d.axis_re + s * d.axis_im < 0.0 { -1.0 } else { 1.0 }
+    d.axis_re = end * c
+    d.axis_im = end * s
+    let x = re * d.axis_re + im * d.axis_im
+    for k in 0..SLOTS {
+        let place = (beat + k.to_f64() / SLOTS.to_f64()).fract()
+        if place < d.places[k] { d.finish(k) }
+        d.places[k] = place
+        // A bit is one wave, up first or down first.
+        d.sums[k] += x * (std.f64.TAU * place).sin()
+    }
+}
+
+priv fn Decoder.finish(mut d: Decoder, k: u64) {
+    let sum = d.sums[k]
+    d.sums[k] = 0.0
+    d.energy[k] += 0.01 * (sum * sum - d.energy[k])
+    let up = sum > 0.0
+    let bit = up != d.lasts[k]
+    d.lasts[k] = up
+    if k != d.best { return }
+    d.bit(bit)
+    for other in 0..SLOTS { if d.energy[other] > 1.2 * d.energy[d.best] { d.best = other } }
+}
+
+/// What the check bits leave: one of `MARKS` for a block that arrived whole.
+priv fn check(word: u32) -> u32 {
+    let w = word
+    for i in 0..16u32 { if (w >> (25 - i)) & 1 == 1 { w = w ^ (POLY << (15 - i)) } }
+    w
+}
+
+priv fn Decoder.bit(mut d: Decoder, bit: bool) {
+    d.word = ((d.word << 1) & 0x3FF_FFFF) | (if bit { 1 } else { 0 })
+    d.bits += 1
+    if !d.synced {
+        let left = check(d.word)
+        for m in 0..5u64 {
+            if left != MARKS[m] { continue }
+            let which = if m == 4 { 2 } else { m }
+            let (before, at) = (d.spotted, d.spotted_at)
+            let apart = d.bits - at
+            // Two in the right places are no accident.
+            if at > 0 && apart % 26 == 0 && apart <= 104 && (before + apart / 26) % 4 == which {
+                d.synced = true
+                d.misses = 0
+                d.left = 26
+                d.next = (which + 1) % 4
+                for b in mut d.blocks { b = .None }
+            }
+            d.spotted = which
+            d.spotted_at = d.bits
+            return
+        }
+        return
+    }
+    d.left -= 1
+    if d.left > 0 { return }
+    d.left = 26
+    let left = check(d.word)
+    let good = left == MARKS[d.next] || (d.next == 2 && left == MARKS[4])
+    d.blocks[d.next] = if good { .Some(d.word >> 10) } else { .None }
+    d.misses = if good { d.misses - std.num.min(d.misses, 1) } else { d.misses + 1 }
+    if d.next == 3 {
+        d.group()
+        for b in mut d.blocks { b = .None }
+    }
+    d.next = (d.next + 1) % 4
+    if d.misses > PATIENCE {
+        d.synced = false
+        d.spotted_at = 0
+    }
+}
+
+priv fn Decoder.group(mut d: Decoder) {
+    let .Some(b) = d.blocks[1] else { return }
+    let kind = b >> 11
+    // 0A and 0B carry the name, 2A and 2B the text.
+    if kind == 0 || kind == 1 {
+        if d.blocks[3] is .Some(w) { d.words.piece((b & 3).to_u64(), (w >> 8).to_u8(), (w & 0xFF).to_u8()) }
+    } else if kind == 4 {
+        if d.blocks[2] is .Some(v) && d.blocks[3] is .Some(w) {
+            d.words.line((b >> 4) & 1 == 1, (b & 15).to_u64() * 4, [(v >> 8).to_u8(), (v & 0xFF).to_u8(), (w >> 8).to_u8(), (w & 0xFF).to_u8()], 64)
+        }
+    } else if kind == 5 {
+        if d.blocks[3] is .Some(w) { d.words.line((b >> 4) & 1 == 1, (b & 15).to_u64() * 2, [(w >> 8).to_u8(), (w & 0xFF).to_u8()], 32) }
+    }
+}
+
+/// Pieces to remember while waiting for a message to come round again.
+priv const MOST_PIECES: u64 = 16
+/// Times the same name has to arrive before it is believed to be the only one, about 10 seconds. A
+/// piece of a message can stay for 4.
+priv const SURE: u64 = 24
+
+/// Makes sense of what arrives. There are 8 letters for a name, but many stations run a message
+/// through them, a piece at a time, and put the name elsewhere.
+pub struct Words {
+    priv draft: Vec<u8>
+    /// How many quarters of the draft are in, or 0 to wait for the first.
+    priv quarters: u64 = 0
+    priv last: str = ""
+    priv times: u64 = 0
+    /// The pieces of the message, in order.
+    priv pieces: Vec<str> = []
+    /// They have come round, so there are no more.
+    priv round: bool = false
+    /// The first piece is known to be the first. It isn't after joining in the middle.
+    priv whole: bool = false
+    priv text_draft: Vec<u8>
+    priv text_in: Vec<bool>
+    priv text_side: Option<bool> = .None
+    priv text: str = ""
+}
+
+pub fn Words.new() -> Words { Words { draft: Vec.filled(8, 32), text_draft: Vec.filled(64, 32), text_in: Vec.filled(64, false) } }
+
+/// Two of the eight letters.
+pub fn Words.piece(mut w: Words, at: u64, a: u8, b: u8) {
+    if at == 0 { w.quarters = 0 }
+    if at != w.quarters { w.quarters = 0; return }
+    w.draft[at * 2] = a
+    w.draft[at * 2 + 1] = b
+    w.quarters += 1
+    if w.quarters < 4 { return }
+    w.quarters = 0
+    let now = spell(w.draft)
+    w.times = if now == w.last { w.times + 1 } else { 1 }
+    w.last = now.clone()
+    // The first of its kind may be half of one and half of the next.
+    if w.times == 2 && !now.is_empty() { w.arrive(now) }
+}
+
+priv fn Words.arrive(mut w: Words, now: str) {
+    let known = w.pieces.any({ p => p == now })
+    if w.round {
+        if known { return }
+        // Something new after a message that kept going round is the start of the next.
+        w.pieces = [now.clone()]
+        w.round = false
+        w.whole = true
+        return
+    }
+    if known && w.pieces.len() > 1 {
+        if w.pieces[0] == now { w.round = true; return }
+        // The first was a stray.
+        if w.pieces[1] == now {
+            w.pieces = w.pieces.view_of()[1..].to_vec()
+            w.round = true
+            w.whole = false
+            return
+        }
+    }
+    if w.pieces.len() == 1 && known { return }
+    if w.pieces.len() == MOST_PIECES {
+        w.pieces = []
+        w.whole = false
+    }
+    w.pieces.push(now.clone())
+}
+
+/// Some letters of the text. `side` changes when a new text begins.
+pub fn Words.line(mut w: Words, side: bool, at: u64, letters: [u8], size: u64) {
+    if w.text_side != .Some(side) {
+        w.text_side = .Some(side)
+        for x in mut w.text_in { x = false }
+    }
+    for i in 0..letters.len() {
+        // A letter that changes without a new side also begins a new text.
+        if w.text_in[at + i] && w.text_draft[at + i] != letters[i] { for x in mut w.text_in { x = false } }
+        w.text_draft[at + i] = letters[i]
+    }
+    for i in 0..letters.len() { w.text_in[at + i] = true }
+    let end: u64 = 0
+    while end < size && w.text_in[end] && w.text_draft[end] != 13 { end += 1 }
+    if end < size && !w.text_in[end] { return }
+    w.text = spell(w.text_draft.view_of()[..end])
+}
+
+/// Whether a piece is the station's frequency, like "87.9 FM", and not a phone number.
+priv fn dial(s: str) -> bool {
+    let n: u64 = 0
+    for b in std.bytes.of_str(s) { if b >= 48 && b <= 57 { n += 1 } }
+    n >= 2 && n <= 4 && (s.contains(".") || s.contains(",") || s.upper().contains("FM"))
+}
+
+/// Whether the pieces are a message, and not a name that may take turns with the frequency.
+priv fn Words.running(w: Words) -> bool { w.pieces.len() > 1 && !(w.pieces.len() <= 3 && w.pieces.any({ p => dial(p) })) }
+
+/// The station's name, or nothing until it is clear.
+pub fn Words.name(w: Words) -> str {
+    if w.running() {
+        let up = w.text.upper()
+        return if w.text.len() <= 20 && (up.contains("FM") || up.contains("RADIO") || up.contains("RÁDIO")) { w.text.clone() } else { "" }
+    }
+    if w.pieces.len() == 1 { return if w.times >= SURE { w.pieces[0].clone() } else { "" } }
+    if !w.round { return "" }
+    let out = ""
+    for p in w.pieces {
+        if dial(p) { continue }
+        if !out.is_empty() { out.push(" ") }
+        out.push(p)
+    }
+    out
+}
+
+/// What the station has to say, often the song.
+pub fn Words.message(w: Words) -> str {
+    if !w.running() { return if w.text == w.name() { "" } else { w.text.clone() } }
+    let out = if w.whole { "" } else { "…" }
+    for p in w.pieces {
+        if !out.is_empty() { out.push(" ") }
+        out.push(p)
+    }
+    out
+}
+
+/// Letters above 127, from 0x80 on.
+priv const LETTERS: str = "áàéèíìóòúùÑÇŞß¡Ĳâäêëîïôöûüñçşǧıĳªα©‰Ǧěňőπ€£$←↑→↓º¹²³±İńűµ¿÷°¼½¾§ÁÀÉÈÍÌÓÒÚÙŘČŠŽÐĿÂÄÊËÎÏÔÖÛÜřčšžđŀÃÅÆŒŷÝÕØÞŊŔĆŚŹŦðãåæœŵýõøþŋŕćśźŧ "
+
+/// Turns RDS letters into text, without anything that isn't a letter and without needless spaces.
+priv fn spell(raw: [u8]) -> str {
+    let letters: Vec<std.text.Char> = []
+    for c in LETTERS.chars() { letters.push(c) }
+    let out = std.bytes.Bytes.new()
+    let gap = false
+    let any = false
+    for b in raw {
+        if b <= 32 || b == 127 { gap = true; continue }
+        if gap && any { let _ = out.push_scalar(32) }
+        gap = false
+        any = true
+        let _ = out.push_scalar(if b < 128 { std.text.Char(b.to_u32()) } else { letters[(b - 128).to_u64()] })
+    }
+    std.bytes.Bytes.into_str_lossy(move out)
+}

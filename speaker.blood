@@ -1,4 +1,4 @@
-/// Mono sound output as a service, so playing doesn't depend on one system's audio.
+/// Stereo sound output as a service, so playing doesn't depend on one system's audio.
 namespace morcego.speaker
 
 /// The system refused to open the speakers.
@@ -13,8 +13,9 @@ pub service Speaker {
     /// Opens the default output. It stays silent until `cushion` frames are queued, and gathers
     /// that many again if it ever runs out.
     fn open(rate: u32, cushion: u64) -> Output from {} fails { Error };
-    /// Queues what fits and returns how many frames that was. Never waits.
-    fn write(out: Output, frames: [f32]) -> u64;
+    /// Queues what fits of `samples`, left and right by turns, and returns how many frames that was.
+    /// Never waits.
+    fn write(out: Output, samples: [f32]) -> u64;
     /// Frames waiting to be played.
     fn queued(out: Output) -> u64;
     /// Times the sound ran out.
@@ -24,7 +25,7 @@ pub service Speaker {
 
 pub extern service SpeakerSys {
     priv fn open(mut handle: u64, rate: u32, size: u64, prefill: u64) -> i32 = "morcego_speaker_open";
-    priv fn write(handle: u64, frames: [f32]) -> u64 = "morcego_speaker_write";
+    priv fn write(handle: u64, samples: [f32]) -> u64 = "morcego_speaker_write";
     priv fn queued(handle: u64) -> u64 = "morcego_speaker_queued";
     priv fn gaps(handle: u64) -> u64 = "morcego_speaker_gaps";
     priv fn close(handle: u64) = "morcego_speaker_close";
@@ -41,7 +42,7 @@ pub layer Speaker.Native: Speaker needs { SpeakerSys } {
         if code != 0 { fail Error { code } }
         Output { handle }
     }
-    fn write(out: Output, frames: [f32]) -> u64 { SpeakerSys.write(out.handle, frames) }
+    fn write(out: Output, samples: [f32]) -> u64 { SpeakerSys.write(out.handle, samples) }
     fn queued(out: Output) -> u64 { SpeakerSys.queued(out.handle) }
     fn gaps(out: Output) -> u64 { SpeakerSys.gaps(out.handle) }
     fn close(move out: Output) {

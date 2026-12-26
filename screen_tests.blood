@@ -300,3 +300,18 @@ test "typing finds the band by itself" {
         assert r.pane.app.outbox == [.Tune { station_hz: hz }]
     }
 }
+
+test "a station's name is remembered, and what it says is shown" {
+    let r = playing()
+    let s = morcego.wire.State { playing: true, station_hz: 98_300_000, centre_hz: 98_000_000, listeners: 1, tuned_by: NAME, card: morcego.wire.Card { stereo: true, name: "MANIA FM", message: "Adele - Hello" } }
+    r.pane.app.hear(.State { state: s.clone() })
+    r.pane.app.strength = 30.0
+    r.pane.app.bat_hz = 98_300_000.0
+    assert r.pane.app.caption() == "MANIA FM. Adele - Hello" && r.pane.app.aside() == "live, stereo"
+    assert r.pane.app.unsaved && r.pane.app.label(98_300_000, { _s => true }) == .Some("98.3 MANIA FM")
+    assert r.pane.app.label(98_300_000, { s => s.len() < 6 }) == .Some("98.3")
+    // Next time the name is there before the station has said it.
+    s.card = morcego.wire.Card {}
+    r.pane.app.hear(.State { state: s.clone() })
+    assert r.pane.app.caption() == "MANIA FM. strong. 30 dB above the noise."
+}

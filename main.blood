@@ -198,10 +198,12 @@ pub fn demod(file: str, wav: str, s: Station) needs { std.sys.Fs, std.sys.Stdio 
         at += n
     }
     if sound.is_empty() { fail Invalid { why: "$file is too short to hold any sound" } }
-    let out = try { audio.encode_wav_mono_i16(sound, morcego.fm.AUDIO_RATE)? } catch { audio.Error { detail } => fail Invalid { why: detail.clone() } }
+    let steps: Vec<i16> = Vec.with_capacity(sound.len())
+    for x in sound { steps.push((std.f32.clamp(x, -1.0, 1.0) * 32_767.0).round().to_i16()) }
+    let out = try { audio.encode_wav_pcm16(steps, morcego.fm.AUDIO_RATE, 2)? } catch { audio.Error { detail } => fail Invalid { why: detail.clone() } }
     std.sys.Fs.write(wav, out)?
-    let seconds = sound.len().to_f64() / morcego.fm.AUDIO_RATE.to_f64()
-    std.sys.Stdio.write_out("$wav: ${std.text.fmt_f64_fixed(seconds, 2)} s of ${mhz(s.tune.to_f64())} MHz\n")?
+    let seconds = sound.len().to_f64() / 2.0 / morcego.fm.AUDIO_RATE.to_f64()
+    std.sys.Stdio.write_out("$wav: ${std.text.fmt_f64_fixed(seconds, 2)} s of ${mhz(s.tune.to_f64())} MHz${introduce(rx.card())}\n")?
 }
 
 bundle Local = { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Signals, std.sys.Stdio, std.sys.Unix }
@@ -210,9 +212,16 @@ priv fn place() -> morcego.helper.Place needs { std.sys.Env } fails { Invalid } 
     morcego.helper.Place.find() catch { morcego.helper.Homeless {} => fail Invalid { why: "HOME is not set" } }
 }
 
+/// What a station says about itself, after its frequency.
+priv fn introduce(c: morcego.wire.Card) -> str {
+    let out = if c.stereo { ", stereo" } else { "" }
+    for x in [c.name.clone(), c.message.clone()] { if !x.is_empty() { out.push(", $x") } }
+    out
+}
+
 priv fn describe(s: morcego.wire.State) -> str {
     let gain = match s.gain_tenths { .Some(t) => morcego.radio.Gain.Tenths(t), .None => morcego.radio.Gain.Auto }
-    "${mhz(s.station_hz.to_f64())} MHz at ${gain_text(gain)}"
+    "${mhz(s.station_hz.to_f64())} MHz${introduce(s.card)} at ${gain_text(gain)}"
 }
 
 @derive(Copy)
@@ -307,7 +316,8 @@ pub fn scan(json: bool) needs { Local } fails { Invalid, morcego.client.Error, s
         return
     }
     if stations.is_empty() { std.sys.Stdio.eprintln("Nothing answered. Try moving the antenna.") }
-    for f in stations { std.sys.Stdio.write_out("${morcego.app.mhz(f.hz)} MHz  ${std.text.fmt_f32_fixed(f.db, 0)} dB above the noise\n")? }
+    let book = morcego.book.load(place()?)
+    for f in stations { std.sys.Stdio.write_out("${morcego.app.mhz(f.hz)} MHz  ${std.text.fmt_f32_fixed(f.db, 0)} dB above the noise  ${book.name(f.hz)}\n")? }
 }
 
 priv fn current() -> morcego.wire.State needs { Local } fails { Invalid, morcego.client.Error, std.sys.IoError } {

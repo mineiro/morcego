@@ -16,6 +16,13 @@ priv fn add_station(mut re: Vec<f32>, mut im: Vec<f32>, offset: f64, level: f64,
     }
 }
 
+/// One side of the sound: 0 is left and 1 is right.
+priv fn ear(both: [f32], which: u64) -> Vec<f32> {
+    let out: Vec<f32> = []
+    for i in 0..both.len() / 2 { out.push(both[2 * i + which]) }
+    out
+}
+
 /// Amplitude of the `hz` part of `xs`, skipping the first 50 ms while filters settle.
 priv fn level_at(xs: [f32], hz: f64) -> f64 {
     let from: u64 = 2400
@@ -38,8 +45,9 @@ test "a station on either side of the centre plays its own tone, not its pilot o
         // Stronger, and on the mirror-image frequency.
         add_station(mut re, mut im, -offset, 0.6, 3000.0)
         let rx = Receiver.new(RATE, offset, 75.0)?
-        let out: Vec<f32> = []
-        rx.push(re, im, mut out)
+        let both: Vec<f32> = []
+        rx.push(re, im, mut both)
+        let out = ear(both, 0)
         // 0.2 s, less what the filters hold back.
         assert out.len() > 9_500 && out.len() <= 9_600
         // De-emphasis takes a 1 kHz tone down to 0.905.
@@ -54,8 +62,9 @@ test "tuning error doesn't leave a constant in the audio" {
     let im: Vec<f32> = Vec.filled(819_200, 0.0)
     add_station(mut re, mut im, -4_200.0, 0.5, 1000.0)
     let rx = Receiver.new(RATE, 0.0, 75.0)?
-    let out: Vec<f32> = []
-    rx.push(re, im, mut out)
+    let both: Vec<f32> = []
+    rx.push(re, im, mut both)
+    let out = ear(both, 1)
     let sum: f64 = 0.0
     for i in 14_400u64..19_200 - 480 { sum += out[i].to_f64() }
     assert (sum / 4_320.0).abs() < 0.001
@@ -104,8 +113,9 @@ test "speed changes how much audio comes out, not how it sounds" {
         add_station(mut re, mut im, 300_000.0, 0.5, 1000.0)
         let rx = Receiver.new(RATE, 300_000.0, 75.0)?
         rx.set_speed(speed)
-        let out: Vec<f32> = []
-        rx.push(re, im, mut out)
+        let both: Vec<f32> = []
+        rx.push(re, im, mut both)
+        let out = ear(both, 0)
         frames.push(out.len())
         assert (level_at(out, 1000.0 * speed) - 0.6 * FULL_LEVEL * 0.905).abs() < 0.01
         assert level_at(out, 19_000.0 * speed) < 0.001
@@ -134,4 +144,49 @@ test "a station is steady and noise is not" {
         im[i] = im[i] * 0.05 + s.to_f32()
     }
     assert wavering(2_048_000, 300_000.0, re, im)? < 0.1
+}
+
+/// A stereo station with 1 kHz on the left, 2.5 kHz on the right and RDS noise-free, plus this much
+/// receiver noise. Returns two seconds of sound and the receiver.
+priv fn listen_to(noise: f64, pilot: f64) -> (Receiver, Vec<f32>) fails { Error } {
+    let rx = Receiver.new(256_000, 0.0, 75.0)?
+    let out: Vec<f32> = []
+    let turns: f64 = 0.0
+    let seed: u64 = 5
+    let re: Vec<f32> = []
+    let im: Vec<f32> = []
+    for i in 0..512_000u64 {
+        let t = i.to_f64() / 256_000.0
+        // Off by 1.5 Hz and at any angle, as real ones are.
+        let p = std.f64.TAU * (19_001.5 * t + 0.3).fract()
+        let left = (std.f64.TAU * (1_000.0 * t).fract()).sin()
+        let right = (std.f64.TAU * (2_500.0 * t).fract()).sin()
+        let sent = 0.4 * (left + right) / 2.0 + 0.4 * (left - right) / 2.0 * (2.0 * p).sin() + pilot * p.sin()
+        turns = (turns + 75_000.0 * sent / 256_000.0).fract()
+        let (s, c) = (std.f64.TAU * turns).sin_cos()
+        seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407)
+        re.push((c + noise * (((seed >> 40) & 0xFFFF).to_f64() / 32_768.0 - 1.0)).to_f32())
+        im.push((s + noise * (((seed >> 20) & 0xFFFF).to_f64() / 32_768.0 - 1.0)).to_f32())
+    }
+    rx.push(re, im, mut out)
+    (rx, out)
+}
+
+test "left and right come apart, if the station is in stereo and clear enough" {
+    let (rx, both) = listen_to(0.0, 0.09)?
+    let (left, right) = (ear(both, 0), ear(both, 1))
+    let late = left.len() / 2
+    assert rx.stereo()
+    let l = level_at(left.view_of()[late..], 1000.0)
+    let r = level_at(right.view_of()[late..], 2500.0)
+    assert (l - 0.4 * FULL_LEVEL * 0.905).abs() < 0.01 && r > 0.15
+    // 30 dB is what a good receiver does.
+    assert level_at(right.view_of()[late..], 1000.0) < l / 30.0 && level_at(left.view_of()[late..], 2500.0) < r / 30.0
+    // Without a pilot, or in a lot of noise, both ears hear everything.
+    for (noise, pilot) in [(0.0f64, 0.0f64), (0.9, 0.09)] {
+        let (mono, same) = listen_to(noise, pilot)?
+        assert !mono.stereo()
+        let (a, b) = (ear(same, 0), ear(same, 1))
+        assert (level_at(a.view_of()[late..], 1000.0) - level_at(b.view_of()[late..], 1000.0)).abs() < 0.02
+    }
 }

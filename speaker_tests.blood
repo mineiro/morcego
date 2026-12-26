@@ -7,9 +7,9 @@ pub layer Speaker.Fake(broken: bool, heard: view std.cell.Cell<u64>, opens: view
         opens.set(opens.get() + 1)
         Output { handle: 1 }
     }
-    fn write(_out: Output, frames: [f32]) -> u64 {
-        heard.set(heard.get() + frames.len())
-        frames.len()
+    fn write(_out: Output, samples: [f32]) -> u64 {
+        heard.set(heard.get() + samples.len() / 2)
+        samples.len() / 2
     }
     fn queued(_out: Output) -> u64 { 9_600 }
     fn gaps(_out: Output) -> u64 { 0 }

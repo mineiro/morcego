@@ -19,9 +19,24 @@ pub fn Receiver.set_speed(mut r: Receiver, speed: f64) {
     for x in mut r.am { x.set_speed(speed) }
 }
 
+/// Appends the audio to `out`, left and right by turns.
 pub fn Receiver.push(mut r: Receiver, re: [f32], im: [f32], mut out: Vec<f32>) {
     for x in mut r.fm { x.push(re, im, mut out) }
-    for x in mut r.am { x.push(re, im, mut out) }
+    for x in mut r.am {
+        let voice: Vec<f32> = []
+        x.push(re, im, mut voice)
+        for v in voice {
+            out.push(v)
+            out.push(v)
+        }
+    }
+}
+
+/// What the station says about itself. Aircraft say nothing.
+pub fn Receiver.card(r: Receiver) -> morcego.wire.Card {
+    if r.fm.is_empty() { return morcego.wire.Card {} }
+    let (name, message) = r.fm[0].words()
+    morcego.wire.Card { stereo: r.fm[0].stereo(), name, message }
 }
 
 /// Takes over from `old`. Sound comes 50 ms at a time among aircraft, and without this every change of

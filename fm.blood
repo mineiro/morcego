@@ -1,4 +1,4 @@
-/// Mono broadcast FM: IQ samples in, 48 kHz audio out. Pure code that streams, so recordings and
+/// Broadcast FM: IQ samples in, 48 kHz stereo out. Pure code that streams, so recordings and
 /// live reception share it.
 namespace morcego.fm
 
@@ -16,8 +16,24 @@ priv const CHANNEL_CUTOFF_HZ: f64 = 110_000.0
 priv const CHANNEL_EDGE_HZ: f64 = 50_000.0
 
 /// Keeps speech and music up to 15 kHz and removes the 19 kHz stereo pilot.
-priv const AUDIO_CUTOFF_HZ: f64 = 16_500.0
-priv const AUDIO_EDGE_HZ: f64 = 2_000.0
+priv const AUDIO_CUTOFF_HZ: f64 = 16_900.0
+priv const AUDIO_EDGE_HZ: f64 = 3_800.0
+priv const MIN_AUDIO_RATE: u64 = 60_000
+
+/// A quiet tone that says a station is in stereo. Twice its frequency carries the difference between
+/// left and right, and three times carries RDS.
+priv const PILOT_HZ: f64 = 19_000.0
+priv const PILOT_LEVEL: f64 = 0.09 * FULL_LEVEL
+/// How fast the receiver follows the pilot.
+priv const FOLLOW_HZ: f64 = 5.0
+priv const RDS_CUTOFF_HZ: f64 = 2_400.0
+priv const RDS_EDGE_HZ: f64 = 2_000.0
+priv const MIN_RDS_RATE: u64 = 14_000
+/// Stereo is noisier than mono. Up to the first noise it is full, and from the second it is gone.
+priv const CLEAN: f64 = 0.0025
+priv const NOISY: f64 = 0.012
+/// The channel is worked on in pieces of this size, so that blocks of any size sound the same.
+priv const PIECE: u64 = 256
 
 @derive(Copy, Eq, Show)
 pub enum Error {
@@ -102,12 +118,57 @@ pub struct Receiver {
     priv last_im: f32
     priv gain: f32
     priv deemphasis: f32
-    priv smooth: f32
     priv speed: f64
-    priv stretch: Stretch
-    priv resampler: audio.MonoResampler
-    priv audio: Fir
-    priv dc: f32
+    /// Everything the station sends, that doesn't fill a piece yet.
+    priv heard: Vec<f32> = []
+    priv rate: f64
+    /// Cycles of the pilot, up to 16, and how much faster than it should it runs, per sample.
+    priv cycles: f64 = 0.0
+    priv drift: f64 = 0.0
+    priv pilot: f64 = 0.0
+    priv astray: f64 = 0.0
+    /// How much of the difference between left and right to use now, from 0 to 1, and soon.
+    priv width: f32 = 0.0
+    priv aim: f32 = 0.0
+    priv rds_re: Fir
+    priv rds_im: Fir
+    priv rds_every: u64
+    priv beats: Vec<f64> = []
+    priv count: u64 = 0
+    priv rds: morcego.rds.Decoder = morcego.rds.Decoder.new()
+    priv middle: Voice
+    priv side: Voice
+}
+
+/// The way from the channel to the speakers, for one signal.
+priv struct Voice {
+    smooth: f32 = 0.0
+    stretch: Stretch = Stretch {}
+    low: Fir
+    resampler: audio.MonoResampler
+    dc: f32 = 0.0
+}
+
+priv fn Voice.new(rate: u32) -> Voice {
+    let every = decimation(rate, MIN_AUDIO_RATE)
+    Voice { low: Fir.lowpass(rate.to_f64(), AUDIO_CUTOFF_HZ, AUDIO_EDGE_HZ, every), resampler: audio.MonoResampler.new((rate.to_u64() / every).to_u32(), AUDIO_RATE) }
+}
+
+priv fn Voice.push(mut v: Voice, xs: [f32], deemphasis: f32, speed: f64, mut out: Vec<f32>) {
+    let wide: Vec<f32> = Vec.with_capacity(xs.len())
+    for x in xs {
+        v.smooth += deemphasis * (x - v.smooth)
+        v.stretch.push(v.smooth, speed, mut wide)
+    }
+    let low: Vec<f32> = []
+    v.low.push(wide, mut low)
+    let first = out.len()
+    resample(mut v.resampler, low, mut out)
+    // A dongle tuned slightly off adds a constant, removed here below about 8 Hz.
+    for i in first..out.len() {
+        v.dc += 0.001 * (out[i] - v.dc)
+        out[i] = out[i] - v.dc
+    }
 }
 
 /// The largest whole divisor of `rate` that leaves at least `least`.
@@ -136,12 +197,13 @@ pub fn Receiver.new(rate: u32, offset_hz: f64, deemphasis_us: f64) -> Receiver f
         last_im: 0.0
         gain: (FULL_LEVEL * cr / (std.f64.TAU * DEVIATION_HZ)).to_f32()
         deemphasis: (1.0 - (-1.0e6 / (deemphasis_us * cr)).exp()).to_f32()
-        smooth: 0.0
         speed: 1.0
-        stretch: Stretch {}
-        resampler: audio.MonoResampler.new(channel_rate, AUDIO_RATE)
-        audio: Fir.lowpass(AUDIO_RATE.to_f64(), AUDIO_CUTOFF_HZ, AUDIO_EDGE_HZ, 1)
-        dc: 0.0
+        rate: cr
+        rds_re: Fir.lowpass(cr, RDS_CUTOFF_HZ, RDS_EDGE_HZ, decimation(channel_rate, MIN_RDS_RATE))
+        rds_im: Fir.lowpass(cr, RDS_CUTOFF_HZ, RDS_EDGE_HZ, decimation(channel_rate, MIN_RDS_RATE))
+        rds_every: decimation(channel_rate, MIN_RDS_RATE)
+        middle: Voice.new(channel_rate)
+        side: Voice.new(channel_rate)
     }
 }
 
@@ -205,31 +267,87 @@ priv fn Receiver.channel(mut r: Receiver, re: [f32], im: [f32], mut chan_re: Vec
     r.im.push(mixed_im, mut chan_im)
 }
 
-/// Takes the next samples, in blocks of any size, and appends the audio they complete to `out`.
+/// Whether the sound is in stereo, mostly.
+pub fn Receiver.stereo(r: Receiver) -> bool { r.aim > 0.3 }
+
+/// The station's name, and what it has to say. Both are empty until they are known.
+pub fn Receiver.words(r: Receiver) -> (str, str) { (r.rds.words.name(), r.rds.words.message()) }
+
+/// Takes the next samples, in blocks of any size, and appends the audio they complete to `out`, left
+/// and right by turns.
 pub fn Receiver.push(mut r: Receiver, re: [f32], im: [f32], mut out: Vec<f32>) {
     let chan_re: Vec<f32> = []
     let chan_im: Vec<f32> = []
     r.channel(re, im, mut chan_re, mut chan_im)
-
-    // The turn between neighbouring samples is the frequency, which is the audio.
-    let wide: Vec<f32> = Vec.with_capacity(chan_re.len())
+    // The turn between neighbouring samples is the frequency, which is what the station sends.
     for i in 0..chan_re.len() {
         let x = chan_re[i]
         let y = chan_im[i]
         let turn = std.f32.atan2(y * r.last_re - x * r.last_im, x * r.last_re + y * r.last_im)
         r.last_re = x
         r.last_im = y
-        r.smooth += r.deemphasis * (turn * r.gain - r.smooth)
-        r.stretch.push(r.smooth, r.speed, mut wide)
+        r.heard.push(turn * r.gain)
     }
+    let middle: Vec<f32> = []
+    let side: Vec<f32> = []
+    let at: u64 = 0
+    while at + PIECE <= r.heard.len() {
+        r.piece(at, mut middle, mut side)
+        at += PIECE
+    }
+    let left = r.heard.len() - at
+    for i in 0..left { r.heard[i] = r.heard[at + i] }
+    r.heard.truncate(left)
+    for i in 0..std.num.min(middle.len(), side.len()) {
+        out.push(middle[i] + side[i])
+        out.push(middle[i] - side[i])
+    }
+}
 
-    let narrow: Vec<f32> = []
-    resample(mut r.resampler, wide, mut narrow)
-    let first = out.len()
-    r.audio.push(narrow, mut out)
-    // A dongle tuned slightly off adds a constant, removed here below about 8 Hz.
-    for i in first..out.len() {
-        r.dc += 0.001 * (out[i] - r.dc)
-        out[i] = out[i] - r.dc
+/// Works on the `PIECE` samples of `heard` from `at` on.
+priv fn Receiver.piece(mut r: Receiver, at: u64, mut middle: Vec<f32>, mut side: Vec<f32>) {
+    let wn = std.f64.TAU * FOLLOW_HZ / r.rate
+    let ease = 20.0 / r.rate
+    let widen = (10.0 / r.rate).to_f32()
+    let both: Vec<f32> = Vec.with_capacity(PIECE)
+    let apart: Vec<f32> = Vec.with_capacity(PIECE)
+    let high_re: Vec<f32> = Vec.with_capacity(PIECE)
+    let high_im: Vec<f32> = Vec.with_capacity(PIECE)
+    for i in at..at + PIECE {
+        let x = r.heard[i]
+        let wide = x.to_f64()
+        let (s, c) = (std.f64.TAU * r.cycles).sin_cos()
+        both.push(x)
+        r.width += widen * (r.aim - r.width)
+        // Twice the pilot's angle, and three times.
+        apart.push(x * r.width * (4.0 * s * c).to_f32())
+        high_re.push((wide * c * (4.0 * c * c - 3.0)).to_f32())
+        high_im.push((wide * s * (3.0 - 4.0 * s * s)).to_f32())
+        if r.count % r.rds_every == 0 { r.beats.push(r.cycles / 16.0) }
+        r.count += 1
+
+        let off = 2.0 * wide * c
+        r.pilot += ease * (2.0 * wide * s - r.pilot)
+        r.astray += ease * (off - r.astray)
+        // How far from the pilot, in turns.
+        let miss = off / PILOT_LEVEL / std.f64.TAU
+        r.drift = std.f64.clamp(r.drift + wn * wn * miss, -20.0 / r.rate, 20.0 / r.rate)
+        r.cycles += PILOT_HZ / r.rate + r.drift + 1.4 * wn * miss
+        if r.cycles >= 16.0 { r.cycles -= 16.0 } else if r.cycles < 0.0 { r.cycles += 16.0 }
+    }
+    let (deemphasis, speed) = (r.deemphasis, r.speed)
+    r.middle.push(both, deemphasis, speed, mut middle)
+    r.side.push(apart, deemphasis, speed, mut side)
+
+    let low_re: Vec<f32> = []
+    let low_im: Vec<f32> = []
+    r.rds_re.push(high_re, mut low_re)
+    r.rds_im.push(high_im, mut low_im)
+    for i in 0..low_re.len() { r.rds.push(low_re[i].to_f64(), low_im[i].to_f64(), r.beats[i]) }
+    r.beats.clear()
+    let found = r.pilot > 0.4 * PILOT_LEVEL && r.astray.abs() < 0.4 * r.pilot
+    r.aim = match r.rds.noise() {
+        .Some(n) if found => std.f64.clamp((NOISY - n) / (NOISY - CLEAN), 0.0, 1.0).to_f32(),
+        _ => 0.0,
     }
 }

@@ -166,7 +166,9 @@ priv layer morcego.radio.Radio.Whistles(sent: view std.cell.Cell<u64>): morcego.
 /// Speakers that notice the pitch of the last sound written, in Hz.
 priv layer morcego.speaker.Speaker.Ear(pitch: view std.cell.Cell<u64>, least: view std.cell.Cell<u64>): morcego.speaker.Speaker {
     fn open(_rate: u32, _cushion: u64) -> morcego.speaker.Output { morcego.speaker.Output { handle: 1 } }
-    fn write(_out: morcego.speaker.Output, frames: [f32]) -> u64 {
+    fn write(_out: morcego.speaker.Output, samples: [f32]) -> u64 {
+        let frames: Vec<f32> = []
+        for i in 0..samples.len() / 2 { frames.push(samples[2 * i]) }
         let rises: u64 = 0
         for i in 1..std.num.max(frames.len(), 1) { if frames[i - 1] < 0.0 && frames[i] >= 0.0 { rises += 1 } }
         if !frames.is_empty() { pitch.set(rises * 48_000 / frames.len()) }

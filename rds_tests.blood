@@ -1,0 +1,119 @@
+namespace morcego.rds
+
+/// A block with its check bits, for place `m` of `MARKS`.
+priv fn block(data: u32, m: u64) -> u32 { (data << 10) | (check(data << 10) ^ MARKS[m]) }
+
+/// Groups as a station would send them.
+priv fn group(b: u32, c: u32, d: u32) -> [u32; 4] { [block(0xCBA5, 0), block(b, 1), block(c, 2), block(d, 3)] }
+
+priv fn pair(s: str, at: u64) -> u32 { (s.byte(at).to_u32() << 8) | s.byte(at + 1).to_u32() }
+
+/// The four groups of a name.
+priv fn name_groups(s: str) -> Vec<[u32; 4]> {
+    let out: Vec<[u32; 4]> = []
+    for i in 0..4u64 { out.push(group(0x0400 | i.to_u32(), 0xE0E0, pair(s, 2 * i))) }
+    out
+}
+
+/// Modulates the groups, turned by `angle` and with some noise, and decodes them.
+priv fn send(mut d: Decoder, groups: Vec<[u32; 4]>, angle: f64, noise: f64) {
+    let up = false
+    let n: u64 = 0
+    let seed: u64 = 3
+    let (sin, cos) = angle.sin_cos()
+    let step = 1_187.5 / 16_000.0
+    let beat: f64 = 0.0
+    for g in groups {
+        for w in g {
+            for i in 0..26u32 {
+                if (w >> (25 - i)) & 1 == 1 { up = !up }
+                while beat < 1.0 {
+                    let x = (if up { 0.01 } else { -0.01 }) * (std.f64.TAU * beat).sin()
+                    seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407)
+                    let a = noise * (((seed >> 40) & 0xFFFF).to_f64() / 32_768.0 - 1.0)
+                    let b = noise * (((seed >> 20) & 0xFFFF).to_f64() / 32_768.0 - 1.0)
+                    // The decoder doesn't know where a bit begins.
+                    d.push(x * cos + a, x * sin + b, (beat + 0.4).fract())
+                    beat += step
+                    n += 1
+                }
+                beat -= 1.0
+            }
+        }
+    }
+}
+
+test "a name and a text come through, at any angle and in some noise" {
+    for (angle, noise) in [(0.0f64, 0.0f64), (1.2, 0.004), (-2.0, 0.004)] {
+        let d = Decoder.new()
+        let all: Vec<[u32; 4]> = []
+        for _ in 0..30u64 { for g in name_groups("CULTURA ") { all.push(g) } }
+        for i in 0..2u64 { all.push(group(0x2400 | i.to_u32(), pair("BOM DIA\r", 4 * i), pair("BOM DIA\r", 4 * i + 2))) }
+        for _ in 0..2u64 { for g in name_groups("CULTURA ") { all.push(g) } }
+        send(mut d, all, angle, noise)
+        assert d.words.name() == "CULTURA" && d.words.message() == "BOM DIA"
+        assert d.noise() is .Some(n) && (n - noise * 0.577).abs() < 0.0008
+    }
+}
+
+test "noise alone says nothing" {
+    let d = Decoder.new()
+    let seed: u64 = 11
+    for i in 0..320_000u64 {
+        seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407)
+        d.push(((seed >> 40) & 0xFFFF).to_f64() / 32_768.0 - 1.0, ((seed >> 20) & 0xFFFF).to_f64() / 32_768.0 - 1.0, (i.to_f64() * 0.07421875).fract())
+    }
+    assert d.words.name() == "" && d.words.message() == ""
+}
+
+/// Sends a piece a few times, as stations do.
+priv fn say(mut w: Words, s: str, times: u64 = 3) { for _ in 0..times { for i in 0..4u64 { w.piece(i, s.byte(2 * i), s.byte(2 * i + 1)) } } }
+
+priv fn text(mut w: Words, s: str, side: bool) {
+    let i: u64 = 0
+    while i < s.len() {
+        w.line(side, i, [s.byte(i), s.byte(i + 1), s.byte(i + 2), s.byte(i + 3)], 64)
+        i += 4
+    }
+}
+
+test "a name that takes turns with the frequency is still the name" {
+    let w = Words.new()
+    text(mut w, "PRIMAVERA E AQUI!\r  ", false)
+    for _ in 0..2u64 {
+        say(mut w, "87.9 FM ")
+        say(mut w, "CULTURA ")
+    }
+    assert w.name() == "CULTURA" && w.message() == "PRIMAVERA E AQUI!"
+}
+
+test "a message in pieces is put together, and the name is found in the text" {
+    let w = Words.new()
+    text(mut w, "MANIA FM\r   ", false)
+    // Joined in the middle, with half of something else first.
+    say(mut w, "It Sugal", 1)
+    for p in [" - Feel ", "It Still", "Portugal", "The Man ", " - Feel "] { say(mut w, p) }
+    assert w.name() == "MANIA FM" && w.message() == "… - Feel It Still Portugal The Man"
+    say(mut w, "It Still")
+    assert w.message() == "… - Feel It Still Portugal The Man"
+    // The next song is heard from its beginning.
+    for p in ["Adele - ", " Hello  ", "Adele - "] { say(mut w, p) }
+    assert w.message() == "Adele - Hello" && w.name() == "MANIA FM"
+    // Numbers don't make it a name.
+    for p in ["LIGUE JA", "33221100", "OU PASSE", "LIGUE JA"] { say(mut w, p) }
+    assert w.message() == "LIGUE JA 33221100 OU PASSE" && w.name() == "MANIA FM"
+}
+
+test "a text waits until it is whole, and accents are right" {
+    let w = Words.new()
+    w.line(false, 0, [66, 79, 65, 32], 64)
+    assert w.message() == ""
+    w.line(false, 4, [77, 65, 78, 72], 64)
+    w.line(false, 8, [0xE0, 13, 32, 32], 64)
+    assert w.message() == "BOA MANHÃ"
+    // A new side is a new text, and the old one stays until it is in.
+    w.line(true, 0, [84, 67, 72, 65], 64)
+    assert w.message() == "BOA MANHÃ"
+    w.line(true, 4, [85, 13, 32, 32], 64)
+    assert w.message() == "TCHAU"
+}

@@ -193,15 +193,22 @@ priv fn Term.map(t: Term, mut g: terminal.Grid) {
     }
     if a.reached_hz.is_none() { terminal.put_braille(mut g, p.on_map(a.bat_hz, band), p.map_y + 1, 0x0F, grounded(k, mark)) }
     for knot in a.book.knots_in(band) { terminal.put_braille(mut g, p.on_map(knot.to_f64(), band), p.map_y + 1, 0xFF, grounded(k, if knot == a.station_hz { mark } else { k.ink })) }
-    let taken: Vec<u64> = []
+    // Where each name starts and ends.
+    let taken: Vec<(u64, u64)> = []
     for hz in a.named() {
-        let x = std.num.clamp(p.on_map(hz.to_f64(), band), 3, p.w - 4)
-        if taken.any({ o => std.num.max(o, x) - std.num.min(o, x) < (if band is .Air { 9 } else { 7 }) }) { continue }
-        let name = morcego.app.mhz(hz)
+        let at = p.on_map(hz.to_f64(), band)
+        let .Some(name) = a.label(hz, { s => taken.all({ t => p.name_start(s, at) > t.1 + 1 || p.name_start(s, at) + std.text.str_width(s) + 1 < t.0 }) }) else { continue }
+        let left = p.name_start(name, at)
         let ink = if hz == a.station_hz || a.surveyed_hz == .Some(hz) { k.ink } else { k.dim }
-        let _ = terminal.put_str(mut g, x - name.len() / 2, p.map_y + 2, name, grounded(k, ink))
-        taken.push(x)
+        let _ = terminal.put_str(mut g, left, p.map_y + 2, name, grounded(k, ink))
+        taken.push((left, left + std.text.str_width(name)))
     }
+}
+
+/// Where a name begins to be in the middle at column `at`, and inside the terminal.
+priv fn Plan.name_start(p: Plan, s: str, at: u64) -> u64 {
+    let wide = std.text.str_width(s)
+    std.num.clamp(at - std.num.min(wide / 2, at), 1, p.w - std.num.min(wide + 1, p.w - 1))
 }
 
 /// The wire, the bat, and the signals under it.

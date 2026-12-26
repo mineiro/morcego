@@ -285,10 +285,11 @@ pub fn Desk.caught(mut d: Desk, station_hz: u32) {
     d.changed = true
 }
 
-/// Someone started or stopped speaking.
-pub fn Desk.hush(mut d: Desk, quiet: bool) {
-    if d.now.quiet == quiet { return }
+/// Someone started or stopped speaking, or the station has something new to say about itself.
+pub fn Desk.hear(mut d: Desk, quiet: bool, card: morcego.wire.Card) {
+    if d.now.quiet == quiet && d.now.card == card { return }
     d.now.quiet = quiet
+    d.now.card = card.clone()
     let s = d.state()
     for i in 0..d.clients.len() { if d.clients[i].listening || d.clients[i].watching { d.say(i, .State { state: s.clone() }) } }
 }
@@ -300,7 +301,10 @@ priv fn Client.concerned(c: Client) -> bool { c.listening || c.watching || c.see
 pub fn Desk.applied(mut d: Desk, station_hz: u32, centre_hz: u32, gain: morcego.radio.Gain, muted: bool) {
     d.changed = false
     // A new station is quiet until its receiver says otherwise.
-    if d.now.station_hz != station_hz || !d.now.playing { d.now.quiet = morcego.dial.of(station_hz) is .Air }
+    if d.now.station_hz != station_hz || !d.now.playing { 
+        d.now.quiet = morcego.dial.of(station_hz) is .Air
+        d.now.card = morcego.wire.Card {}
+    }
     d.now.playing = true
     d.now.trouble = .None
     d.now.station_hz = station_hz
@@ -332,6 +336,7 @@ pub fn Desk.stopped(mut d: Desk, trouble: Option<str>) {
     d.prowling = false
     d.now.hunting = false
     d.now.quiet = false
+    d.now.card = morcego.wire.Card {}
     d.echo = .None
     d.now.echo = .None
     d.now.playing = false

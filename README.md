@@ -7,7 +7,7 @@ It is a calmer, more modern take on what
 [SDR++](https://github.com/AlexandreRouma/SDRPlusPlus) does: one large spectrum
 and waterfall, direct manipulation, and settings that stay hidden until needed.
 
-**Status:** plays FM stations live, in mono, and listens for aircraft, with a spectrum and waterfall, in a
+**Status:** plays FM stations live, in stereo and with their names, and listens for aircraft, with a spectrum and waterfall, in a
 window or a terminal. Works from the command line and for agents too. Also records from the dongle, finds signals
 in recordings and turns them into WAV files.
 
@@ -65,6 +65,12 @@ brighter. Each station that answered
 the last scan stands on it, as tall as it is strong. A scan takes about 4 seconds,
 and the sound pauses meanwhile. It keeps what rises 6 dB above the noise and
 holds steady, as FM does and interference doesn't. A better antenna finds more.
+
+Many stations send their name, and often the song, in a hidden signal called RDS.
+Morcego shows both next to the number, and remembers the names. The name can take
+10 seconds or more. A message that begins with … was joined in the middle. The
+sound is in stereo when the station is, and narrows to mono when it gets noisy,
+because stereo would hiss.
 
 Morcego keeps everything the dongle heard in the last 8 seconds, not just the
 station you were on. While you hold R, move the pointer to go to another moment
@@ -129,6 +135,7 @@ dongle itself, so it can't run while something is playing.
 - `am.blood`: aircraft voices, with the squelch. `tuner.blood` picks between it and FM.
 - `dial.blood`: the bands, their limits and channels.
 - `hunt.blood`: sweeping the airband for voices.
+- `rds.blood`: station names and messages.
 - `radio.blood`: the `Radio` service, and recording through it.
 - `rtlsdr.blood`, `native/stream.c`: `Radio` on librtlsdr.
 - `speaker.blood`, `native/speaker_macos.c`: the `Speaker` service, on Core Audio.
@@ -157,7 +164,8 @@ dongle itself, so it can't run while something is playing.
    frequency to jump. Finding stations, and playing back the waterfall.
 5. An MCP server for agents, and the terminal interface.
 6. Aircraft voices.
-7. Later: 8.33 kHz channels, stereo and RDS, ADS-B.
+7. Stereo, station names and messages.
+8. Later: a Mac app, recording, 8.33 kHz channels, ADS-B.
 
 macOS comes first, then Linux.
 

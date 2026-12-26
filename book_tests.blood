@@ -10,3 +10,10 @@ test "stepping through the book visits every station and goes round" {
     assert !b.knot(95_000_000) && b.all(.Fm).len() == 2
     assert Book {}.next(90_000_000, true).is_none()
 }
+
+test "a book saved by an older version is still read" {
+    let b = std.json.decode<Book>(r#"{"found":[{"hz":88900000,"db":50.2}],"knots":[87900000]}"#)?
+    assert b.knots == [87_900_000u32] && b.found.len() == 1 && b.voices.is_empty()
+    assert b.learn(88_900_000, "MANIA") && b.learn(88_900_000, "MANIA FM") && !b.learn(88_900_000, "MANIA FM")
+    assert b.name(88_900_000) == "MANIA FM" && b.name(87_900_000) == ""
+}
