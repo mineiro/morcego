@@ -136,8 +136,10 @@ In the command line, `./morcego knob` shows them all, and
 ## Several at once
 
 Press A to leave an ear on a station, and go on to another: you hear both. Or hold Shift
-and click a signal to add it to the one you hear. A small bat hangs at each, awake while
-there is something to hear, and all you hear is orange. Shift-A goes back to one.
+and click a signal to add it to the one you hear. The bat beats his wings and becomes many
+small ones, one at each station, awake while there is something to hear. The biggest is at
+the station that the arrow keys move. All you hear is orange. Shift-A goes back to one
+station, and one bat.
 
 The lowest station comes from the left and the highest from the right, as on the screen,
 so you can tell them apart with your eyes closed. This is best for voices: leave ears on

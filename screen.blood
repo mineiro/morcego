@@ -101,7 +101,7 @@ pub fn draw(p: Pane, mut v: ui.View<morcego.app.Msg>) {
             pups(a, mut v, quiet, plain)
             let half = morcego.paint.BAT_W.to_f32() / 2.0
             let x = (a.view.across(a.bat_hz) * vp.w.to_f64()).to_f32() - half
-            if x > -half && x < vp.w - half {
+            if a.flock.is_empty() && x > -half && x < vp.w - half {
                 v.col("perch", ui.Box { pad: ui.Insets { left: std.f32.clamp(x, 0.0, std.f32.max(vp.w - half * 2.0, 0.0)), top: 0.0, right: 0.0, bottom: 0.0 } }) { mut v =>
                     v.image("bat", ui.Size { w: half * 2.0, h: morcego.paint.BAT_H.to_f32() }, art.bat)
                 }
@@ -261,19 +261,20 @@ priv fn times(a: morcego.app.App, mut v: ui.View<morcego.app.Msg>, seconds: f64,
     }
 }
 
-/// Says under each small bat what it hears.
+/// Says under each small bat where it hangs.
 priv fn pups(a: morcego.app.App, mut v: ui.View<morcego.app.Msg>, quiet: ui.StyleId, plain: ui.StyleId) {
     let w = v.vp().w
-    // The big one needs its place.
-    let bat = (a.view.across(a.bat_hz) * w.to_f64()).to_f32()
-    let taken: Vec<(f32, f32)> = [(bat - 38.0, bat + 38.0)]
-    for (hz, awake) in a.others() {
-        let x = (a.view.across(hz.to_f64()) * w.to_f64()).to_f32()
-        if x < 0.0 || x > w { continue }
-        let .Some(name) = a.label(hz, { s => taken.all({ t => name_start(s, x, w) > t.1 + 8.0 || name_start(s, x, w) + name_width(s) < t.0 - 8.0 }) }) else { continue }
-        let left = name_start(name, x, w)
-        v.col_ix(3000 + taken.len(), ui.Box { pad: ui.Insets { left, top: morcego.paint.PUP_H.to_f32() + 6.0, right: 0.0, bottom: 0.0 } }) { mut v => v.text("at", name, if awake { plain } else { quiet }) }
-        taken.push((left, left + name_width(name)))
+    let taken: Vec<(f32, f32)> = []
+    // The one in the lead first, in case there isn't room for all.
+    for lead in [true, false] {
+        for b in a.flock {
+            let x = (a.view.across(b.at) * w.to_f64()).to_f32()
+            if b.lead != lead || !b.hangs() || x < 0.0 || x > w { continue }
+            let .Some(name) = a.label(b.hz, { s => taken.all({ t => name_start(s, x, w) > t.1 + 8.0 || name_start(s, x, w) + name_width(s) < t.0 - 8.0 }) }) else { continue }
+            let left = name_start(name, x, w)
+            v.col_ix(3000 + taken.len(), ui.Box { pad: ui.Insets { left, top: b.height() + 6.0, right: 0.0, bottom: 0.0 } }) { mut v => v.text("at", name, if b.pose is .Awake { plain } else { quiet }) }
+            taken.push((left, left + name_width(name)))
+        }
     }
 }
 

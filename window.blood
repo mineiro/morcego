@@ -46,7 +46,7 @@ priv fn Easel.paint(mut e: Easel, mut p: morcego.screen.Pane, mut sh: ui.Window,
     p.art.fall = sh.replace_image(p.art.fall, e.fall.pix.px, e.fall.pix.w, e.fall.pix.h)
 
     if e.spectrum.w != w * 2 { e.spectrum = morcego.paint.Pix.new(w * 2, morcego.paint.SPECTRUM_H * 2) }
-    let marks = morcego.paint.Marks { playing_hz: p.app.playing_hz(), half_hz: p.app.half_channel(), wanted_hz: p.app.wanted_hz, pointed_hz: p.app.pointed_hz, ears: p.app.others(), bat_hz: p.app.bat_hz }
+    let marks = morcego.paint.Marks { playing_hz: p.app.playing_hz(), half_hz: p.app.half_channel(), wanted_hz: p.app.wanted_hz, pointed_hz: p.app.pointed_hz, ears: p.app.others(), flock: p.app.flock.clone() }
     morcego.paint.spectrum(mut e.spectrum, p.app.heard, p.app.view, marks, look)
     if p.app.state.scanning && !p.app.calm { morcego.paint.calls(mut e.spectrum, p.app.view.across(p.app.bat_hz) * e.spectrum.w.to_f64(), p.app.calling, look) }
     p.art.spectrum = sh.replace_image(p.art.spectrum, e.spectrum.px, e.spectrum.w, e.spectrum.h)

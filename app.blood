@@ -143,6 +143,10 @@ pub struct App {
     priv speed: f64 = 0.0
     pub flying: bool = false
     priv flap: f64 = 0.0
+    /// The bat as many small ones, or empty while he is one.
+    pub flock: Vec<morcego.paint.Pup> = []
+    /// How far he is with beating his wings, from being one to becoming many, in seconds.
+    priv fuse: f64 = 0.0
     priv held: bool = false
     /// Where the pointer is on the waterfall: from 0 to 1 across the view, and down.
     priv spot: Option<(f64, f32)> = .None
@@ -394,10 +398,76 @@ pub fn App.let_go(mut a: App) {
 }
 
 pub fn App.pose(a: App) -> morcego.paint.Pose {
-    if a.flying { return if a.flap.sin() > 0.0 { .WingsUp } else { .WingsDown } }
+    if a.flying || a.fuse > 0.0 { return if a.flap.sin() > 0.0 { .WingsUp } else { .WingsDown } }
     if a.state.scanning { return .Awake }
     if a.state.echo.is_some() { return .Awake }
     if a.playing_hz().is_none() || a.strength < morcego.find.FAINT_DB { .Asleep } else { .Awake }
+}
+
+/// How long the bat beats his wings before he becomes many, or one again.
+priv const FUSE_S: f64 = 0.4
+
+/// Turns the bat into a flock when there are several stations, and back.
+priv fn App.scatter(mut a: App, seconds: f64) {
+    let others = a.others()
+    if a.flock.is_empty() {
+        if others.is_empty() && a.fuse == 0.0 { return }
+        a.dirty = true
+        a.flap += seconds * 26.0
+        a.fuse = if others.is_empty() { std.f64.max(a.fuse - seconds, 0.0) } else { a.fuse + seconds }
+        if a.calm && others.is_empty() { a.fuse = 0.0 }
+        if others.is_empty() || (a.fuse < FUSE_S && !a.calm) { return }
+        a.flock.push(morcego.paint.Pup { hz: a.station_hz, at: a.bat_hz, lead: true })
+    }
+    let was = a.flock.clone()
+    let heard = a.playing_hz().is_some()
+    let crowd: Vec<(u32, bool)> = [(a.station_hz, heard)]
+    for o in others { crowd.push(o) }
+    let lead_at = a.bat_hz
+    for b in a.flock { if b.lead { lead_at = b.at } }
+    // Whoever is at a station already stays there.
+    for b in mut a.flock { if !crowd.any({ c => c.0 == b.hz }) { b.leaving = true } else { b.leaving = false } }
+    for (hz, _) in crowd {
+        if a.flock.any({ b => b.hz == hz }) { continue }
+        // The one in the lead goes to the new station itself. For the others, another one leaves its side.
+        let moved = false
+        if hz == a.station_hz { for b in mut a.flock { if b.lead && b.leaving && !moved {
+            b.hz = hz
+            b.leaving = false
+            moved = true
+        } } }
+        if !moved { a.flock.push(morcego.paint.Pup { hz, at: lead_at }) }
+    }
+    let span = a.view.span
+    let beat = a.flap.sin() > 0.0
+    for b in mut a.flock {
+        b.lead = b.hz == a.station_hz && !b.leaving
+        let gap = (if b.leaving { lead_at } else { b.hz.to_f64() }) - b.at
+        if a.calm || (gap.abs() < span / 1000.0 && b.speed.abs() < span / 20.0) {
+            b.at += gap
+            b.speed = 0.0
+            b.drop = 0.0
+        } else {
+            b.speed += (gap * 60.0 - b.speed * 13.0) * seconds
+            b.at += b.speed * seconds
+            // The farther it has to go, the lower it flies.
+            let low = 14.0 + 40.0 * std.f64.min(gap.abs() / span * 4.0, 1.0)
+            b.drop += (low * std.f64.min(gap.abs() / span * 60.0, 1.0) - b.drop) * std.f64.min(seconds * 14.0, 1.0)
+        }
+        let hz = b.hz
+        let awake = crowd.any { c => c.0 == hz && c.1 }
+        b.pose = if b.speed == 0.0 { if awake { .Awake } else { .Asleep } } else if beat { .WingsUp } else { .WingsDown }
+    }
+    a.flock.retain { b => !b.leaving || b.speed != 0.0 }
+    if a.flock != was { a.dirty = true }
+    if a.flock.any({ b => b.speed != 0.0 }) { a.flap += seconds * 26.0 }
+    if others.is_empty() && a.flock.len() == 1 && a.flock[0].speed == 0.0 {
+        a.flock.clear()
+        a.bat_hz = a.here_hz().to_f64()
+        a.speed = 0.0
+        a.fuse = if a.calm { 0.0 } else { FUSE_S }
+        a.dirty = true
+    }
 }
 
 /// Moves what is moving.
@@ -421,6 +491,8 @@ pub fn App.advance(mut a: App, seconds: f64) {
         a.dirty = true
     }
     if was != a.flying { a.dirty = true }
+
+    a.scatter(seconds)
 
     if a.state.scanning {
         a.calling += seconds

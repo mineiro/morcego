@@ -502,3 +502,44 @@ test "with ears on several channels, the caption says which one speaks" {
     r.pane.app.hear(.State { state: s })
     assert r.pane.app.caption() == "a signal on 462.5625, Ana."
 }
+
+/// Lets time pass, a frame at a time.
+priv fn Rig.wait(mut r: Rig, seconds: f64) {
+    for _ in 0..(seconds * 60.0).to_u64() { r.pane.app.advance(1.0 / 60.0) }
+    r.settle()
+}
+
+test "the bat becomes a flock for several stations, and one bat again" {
+    for calm in [false, true] {
+        let r = playing()
+        r.pane.app.calm = calm
+        let s = morcego.wire.State { playing: true, station_hz: 98_300_000, centre_hz: 98_000_000, listeners: 1, tuned_by: NAME }
+        s.ears = [morcego.wire.Ear { station_hz: 97_500_000 }, morcego.wire.Ear { station_hz: 98_600_000 }]
+        r.pane.app.hear(.State { state: s.clone() })
+        r.wait(0.2)
+        // He beats his wings first.
+        assert r.pane.app.flock.is_empty() != calm
+        if !calm { assert (r.pane.app.pose() is .WingsUp) || (r.pane.app.pose() is .WingsDown) }
+        r.wait(0.4)
+        assert r.pane.app.flock.len() == 3 && r.pane.app.flock.all({ b => b.hangs() }) == calm
+        r.wait(3.0)
+        for b in r.pane.app.flock { assert (b.pose is .Awake) && b.at == b.hz.to_f64() && b.lead == (b.hz == 98_300_000) }
+        // At rest nothing is drawn again.
+        r.pane.app.dirty = false
+        r.pane.app.advance(0.01)
+        assert !r.pane.app.dirty
+        // The one in the lead moves to the next station, and another takes the lead where it is already.
+        s.station_hz = 98_400_000
+        r.pane.app.hear(.State { state: s.clone() })
+        r.wait(3.0)
+        assert r.pane.app.flock.len() == 3 && r.pane.app.flock.any({ b => b.lead && b.hz == 98_400_000 })
+        s.station_hz = 98_600_000
+        r.pane.app.hear(.State { state: s.clone() })
+        r.wait(3.0)
+        assert r.pane.app.flock.len() == 2 && r.pane.app.flock.any({ b => b.lead && b.hz == 98_600_000 })
+        s.ears = []
+        r.pane.app.hear(.State { state: s })
+        r.wait(4.0)
+        assert r.pane.app.flock.is_empty() && r.pane.app.bat_hz == 98_600_000.0 && !((r.pane.app.pose() is .WingsUp) || (r.pane.app.pose() is .WingsDown))
+    }
+}

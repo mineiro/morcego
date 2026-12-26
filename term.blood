@@ -246,13 +246,23 @@ priv fn Term.stage(t: Term, mut g: terminal.Grid) {
         let x = (a.view.across(at.to_f64()) * wide).to_i64()
         for y in (p.perch * 4).to_i64()..floor { if y % 2 == 0 { d.dot(x, y, ink) } }
     }
-    for (hz, awake) in others { if (a.view.across(hz.to_f64()) - a.view.across(a.bat_hz)).abs() * wide < 18.0 { continue }; for eyes in [false, true] { for s in morcego.paint.pup(awake, k) { if (s.rgb == k.accent) == eyes { d.dot((a.view.across(hz.to_f64()) * wide).to_i64() + s.x, s.y, shade(k, s.rgb, s.light)) } } } }
+    for b in a.flock {
+        let x = (a.view.across(b.at) * wide).to_i64()
+        let size: i64 = if b.lead { 2 } else { 1 }
+        // The eyes come last, to colour their cells.
+        for eyes in [false, true] {
+            for s in b.specks(k) {
+                if (s.rgb == k.accent) != eyes { continue }
+                for i in 0..size * size { d.dot(x + s.x * size + i % size, (b.drop / 4.0).to_i64() + 1 + s.y * size + i / size, shade(k, s.rgb, s.light)) }
+            }
+        }
+    }
     let mid = a.view.across(a.bat_hz) * wide
     if a.state.scanning && !a.calm { calls(mut d, mid, (p.perch * 2).to_f64(), a.calling, k) }
     let pose = a.pose()
     let small = p.perch < 10
     let drop: i64 = match pose { .WingsUp => 4, .WingsDown => 3, _ => 1 }
-    let inside = mid > -4.0 && mid < wide + 4.0
+    let inside = a.flock.is_empty() && mid > -4.0 && mid < wide + 4.0
     if small && inside {
         let half: i64 = if (pose is .WingsUp) || (pose is .WingsDown) { 14 } else { 6 }
         let at = std.num.clamp(mid.to_i64(), half, (p.w * 2).to_i64() - half)
