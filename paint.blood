@@ -152,6 +152,23 @@ pub fn specks(pose: Pose, k: Look) -> Vec<Speck> {
     out
 }
 
+/// A small bat hangs at each of the other stations.
+priv const PUP: [str; 8] = ["  # #  ", "  +++  ", " #+++# ", " #+++# ", "  ###  ", " #o#o# ", " ##### ", " #   # "]
+priv const PUP_CELL: i64 = 8
+/// Its height in points.
+pub const PUP_H: u64 = 32
+
+pub fn pup(awake: bool, k: Look) -> Vec<Speck> {
+    let out: Vec<Speck> = []
+    for y in 0..PUP.len() {
+        for x in 0..7u64 {
+            let c = PUP[y].byte(x)
+            if c != ' ' { out.push(Speck { x: x.to_i64() - 3, y: y.to_i64(), rgb: if !awake { k.dim } else if c == 'o' { k.accent } else { k.ink }, light: if c == '+' { 0.55 } else { 1.0 } }) }
+        }
+    }
+    out
+}
+
 pub fn bat(mut p: Pix, pose: Pose, k: Look) {
     p.clear()
     let top: i64 = match pose { .WingsUp => 40, .WingsDown => 26, _ => 0 }
@@ -207,6 +224,8 @@ priv fn Fall.line(mut f: Fall, heard: morcego.band.Heard, v: morcego.band.View, 
     let youngest = heard.count % f.every + y * f.every
     let lines: Vec<morcego.band.Line> = []
     for i in 0..f.every { if heard.line(youngest + i) is .Some(l) { lines.push(l) } }
+    // Only what was heard at that moment is in the accent.
+    let spans: Vec<(f64, f64)> = if lines.is_empty() { [] } else { heard.spans(lines[0]) }
     for x in 0..w {
         let hz = v.lo + step * x.to_f64()
         let shade: u64 = 0
@@ -214,8 +233,7 @@ priv fn Fall.line(mut f: Fall, heard: morcego.band.Heard, v: morcego.band.View, 
         shade /= f.every
         // Coarse pixels show the brightest of many bins, which would all glow white.
         if f.every > 1 { shade = shade * 3 / 4 }
-        // Only what was heard at that moment is in the accent.
-        if !lines.is_empty() && lines[0].station_hz != 0 && (hz - lines[0].station_hz.to_f64()).abs() < lines[0].half_hz.to_f64() { shade += 256 }
+        if spans.any({ s => hz > s.0 && hz < s.1 }) { shade += 256 }
         let at = (y * w + x) * 4
         for c in 0..4u64 { f.pix.px[at + c] = f.ramp[shade * 4 + c] }
     }
@@ -301,7 +319,6 @@ pub fn calls(mut p: Pix, x: f64, age: f64, k: Look) {
 }
 
 /// What the spectrum marks besides the signals.
-@derive(Copy)
 pub struct Marks {
     /// The station that is really playing, or `None` for silence.
     pub playing_hz: Option<u32>
@@ -310,6 +327,10 @@ pub struct Marks {
     /// Asked for, but not confirmed yet.
     pub wanted_hz: Option<u32>
     pub pointed_hz: Option<u32>
+    /// The other stations that stay, and whether each is heard now.
+    pub ears: Vec<(u32, bool)> = []
+    /// Where the bat is.
+    pub bat_hz: f64 = 0.0
 }
 
 /// The wire the bat hangs from, the signals as columns of dots, and the marks. `p` is twice as fine
@@ -317,6 +338,12 @@ pub struct Marks {
 pub fn spectrum(mut p: Pix, heard: morcego.band.Heard, v: morcego.band.View, m: Marks, k: Look) {
     signals(mut p, heard, v, m, k, PERCH_H * 2)
     for cx in 0..p.w / PITCH { p.dot((cx * PITCH).to_i64(), 0, 3, k.ink, 0.35) }
+    for (hz, awake) in m.ears {
+        let x = (v.across(hz.to_f64()) * p.w.to_f64()).to_i64()
+        // No room beside the big one.
+        if (x - (v.across(m.bat_hz) * p.w.to_f64()).to_i64()).abs() < 88 { continue }
+        for s in pup(awake, k) { p.dot(x + s.x * PUP_CELL, s.y * PUP_CELL, PUP_CELL - 1, s.rgb, s.light) }
+    }
 }
 
 /// The spectrum below `top`, without the wire.
@@ -330,19 +357,22 @@ pub fn signals(mut p: Pix, heard: morcego.band.Heard, v: morcego.band.View, m: M
         let from = v.hz(cx.to_f64() / cols.to_f64())
         let to = v.hz((cx + 1).to_f64() / cols.to_f64())
         let lit = heard.level_between(from, to) / TALLEST_DB * rows.to_f32()
-        let mine = m.playing_hz is .Some(hz) && (from - hz.to_f64()).abs() < m.half_hz
+        let mine = (m.playing_hz is .Some(hz) && (from - hz.to_f64()).abs() < m.half_hz) || m.ears.any({ e => e.1 && (from - e.0.to_f64()).abs() < m.half_hz })
         for r in 0..rows {
             if r.to_f32() >= lit { break }
             let near = 1.0 - (lit - r.to_f32()) / (rows.to_f32() * 0.9)
             p.dot(x, (floor - (r + 1) * PITCH).to_i64(), if mine { 6 } else { 5 }, if mine { k.accent } else { k.ink }, 0.22 + 0.78 * near * near)
         }
     }
-    if m.playing_hz is .Some(hz) {
+    let brackets: Vec<(u32, u32)> = []
+    for (hz, awake) in m.ears { brackets.push((hz, if awake { k.accent } else { k.dim })) }
+    if m.playing_hz is .Some(hz) { brackets.push((hz, k.accent)) }
+    for (hz, rgb) in brackets {
         let half = m.half_hz
         let left = (v.across(hz.to_f64() - half) * p.w.to_f64()).to_i64()
         let right = (v.across(hz.to_f64() + half) * p.w.to_f64()).to_i64()
-        for x in left..right { p.dot(x, floor.to_i64() + 4, 3, k.accent, 1.0) }
-        for x in [left, right - 3] { for y in 0..8i64 { p.dot(x, floor.to_i64() - 4 + y, 3, k.accent, 1.0) } }
+        for x in left..right { p.dot(x, floor.to_i64() + 4, 3, rgb, 1.0) }
+        for x in [left, right - 3] { for y in 0..8i64 { p.dot(x, floor.to_i64() - 4 + y, 3, rgb, 1.0) } }
     }
     for (hz, rgb, light) in [(m.pointed_hz, k.ink, 0.35f32), (m.wanted_hz, k.accent, 0.9)] {
         let .Some(at) = hz else { continue }

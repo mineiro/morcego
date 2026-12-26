@@ -65,6 +65,12 @@ pub enum Msg {
     Browse
     /// Go to the next one, or the one before.
     Flip { up: bool }
+    /// Keep an ear on this station while going elsewhere, or take it back.
+    Stay
+    /// The same for the station under the pointer, without going there.
+    Also { x: f32, w: f32 }
+    /// Take them all back.
+    Alone
     /// Show the knobs, or put them away.
     Knobs
     /// Choose the next knob, or the one before.
@@ -223,7 +229,7 @@ pub fn App.hear(mut a: App, r: morcego.wire.Reply) {
         .Welcome { .. } => {},
         .Row { row } => {
             let db = row.db() catch { std.Malformed { .. } => return }
-            a.heard.push(row.centre_hz, row.station_hz, row.muted, db, row.at, row.width_hz)
+            a.heard.push(row.centre_hz, row.station_hz, row.muted, db, row.at, row.width_hz, row.ears)
             // Only the hunt knows that this just started. Anything else could be a hum that is always there.
             if a.state.hunting && !a.state.scanning && !row.muted && a.book.voice(row.station_hz, a.heard.strength) { a.unsaved = true }
         },
@@ -248,6 +254,7 @@ pub fn App.hear(mut a: App, r: morcego.wire.Reply) {
             let keeping = a.state.keeping.is_some()
             let shown = a.state.showing.is_some()
             if a.turned is .Some((k, at)) && (state.at(k) == at || morcego.dial.of(state.station_hz) != morcego.dial.of(a.station_hz)) { a.turned = .None }
+            let news = if state.playing && was { ear_news(a.state, state) } else { "" }
             a.state = state.clone()
             if state.taping is .Some(t) {
                 a.taped = t.seconds
@@ -282,6 +289,8 @@ pub fn App.hear(mut a: App, r: morcego.wire.Reply) {
             if !state.card.name.is_empty() && a.book.learn(state.station_hz, state.card.name) { a.unsaved = true }
             a.trouble = ""
             if state.station_hz != a.station_hz && !a.shy { a.notice = "" }
+            if !news.is_empty() { a.tell(news) }
+            for e in state.ears { if !e.card.name.is_empty() && a.book.learn(e.station_hz, e.card.name) { a.unsaved = true } }
             if morcego.dial.of(state.station_hz) != morcego.dial.of(a.station_hz) { a.remember(a.station_hz) }
             a.station_hz = state.station_hz
             if a.wanted_hz == .Some(state.station_hz) { a.wanted_hz = .None }
@@ -289,6 +298,36 @@ pub fn App.hear(mut a: App, r: morcego.wire.Reply) {
             if moved && !a.held { a.view.follow(state.station_hz, state.centre_hz) }
         },
     }
+}
+
+/// What to say about an ear that has just come or gone.
+priv fn ear_news(was: morcego.wire.State, now: morcego.wire.State) -> str {
+    for e in now.ears {
+        if was.ears.any({ o => o.station_hz == e.station_hz }) { continue }
+        return if e.station_hz == now.station_hz { "one ear stays on ${mhz(e.station_hz)}. go somewhere else too." } else { "also listening to ${mhz(e.station_hz)}." }
+    }
+    for e in was.ears {
+        if now.ears.any({ o => o.station_hz == e.station_hz }) { continue }
+        return if now.station_hz == was.station_hz || now.hunting { "let go of ${mhz(e.station_hz)}." } else { "too far from ${mhz(e.station_hz)} to hear both." }
+    }
+    ""
+}
+
+/// The other stations that stay, and whether each is heard now.
+pub fn App.others(a: App) -> Vec<(u32, bool)> {
+    let hush = !a.state.playing || a.state.muted || a.state.scanning || a.state.echo.is_some()
+    let out: Vec<(u32, bool)> = []
+    for e in a.state.ears { if e.station_hz != a.state.station_hz { out.push((e.station_hz, !hush && !e.quiet)) } }
+    out
+}
+
+/// Whether an ear stays on this station.
+pub fn App.stays(a: App, hz: u32) -> bool { a.state.ears.any { e => e.station_hz == hz } }
+
+priv fn App.ear(mut a: App, hz: u32) {
+    if !a.state.playing { return }
+    a.trouble = ""
+    a.outbox.push(.Ear { station_hz: hz, on: !a.stays(hz) })
 }
 
 /// Shows good news for a while, and says it aloud.
@@ -593,6 +632,9 @@ pub fn App.act(mut a: App, m: Msg) -> bool {
             let n = a.choices(r)
             a.rack = .Some(Rack { reels: r.reels.clone(), at: (r.at + (if up { 1 } else { n - 1 })) % n })
         },
+        .Stay => a.ear(a.station_hz),
+        .Also { x, w } => a.ear(near_channel(a.view.hz((x / w).to_f64()))),
+        .Alone => if a.state.playing && !a.state.ears.is_empty() { a.outbox.push(.Alone) },
         .Knobs => a.knob = if a.knob.is_some() { .None } else { .Some(a.knobs()[0]) },
         .Reach { down } => {
             let all = a.knobs()
@@ -761,6 +803,10 @@ pub fn App.caption(a: App) -> str {
     let who = if name.is_empty() { "" } else { "$name. " }
     if morcego.dial.of(a.station_hz).speaks() {
         if a.state.squelch_db == 0 && !a.state.hunting { return "${who}the squelch is open. ${std.text.fmt_f32_fixed(a.strength, 0)} dB above the noise." }
+        if a.state.quiet && !a.state.ears.is_empty() {
+            for (hz, awake) in a.others() { if awake { return "a signal on ${mhz(hz)}${if a.book.name(hz).is_empty() { "" } else { ", ${a.book.name(hz)}" }}." } }
+            return "quiet. waiting for a voice on ${a.others().len() + 1} channels."
+        }
         if a.state.quiet { return if a.state.hunting { "${who}waiting for an answer." } else { "${who}quiet. waiting for a voice." } }
         let what = if a.state.hunting { "someone is speaking." } else { "a signal." }
         return "$who$what ${std.text.fmt_f32_fixed(a.strength, 0)} dB above the noise."
@@ -781,6 +827,7 @@ pub fn App.aside(a: App) -> str {
     }
     if a.state.echo.is_some() { return "replay" }
     if a.state.showing is .Some(s) { return "${morcego.tape.clock(a.reel_at)} of ${morcego.tape.clock(s.reel.seconds())}" }
+    if !a.others().is_empty() { return "${a.others().len() + 1} at once" }
     if !a.state.tuned_by.is_empty() && a.state.tuned_by != a.name { return "tuned by ${a.state.tuned_by}" }
     if a.state.listeners > 1 { "${a.state.listeners} listening" } else if a.playing_hz().is_some() { if a.state.card.stereo { "live, stereo" } else { "live" } } else { "" }
 }
@@ -807,7 +854,10 @@ pub fn App.label(a: App, hz: u32, free: (str) -> bool) -> Option<str> {
 }
 
 /// Whether to show this key. A raw recording has no other bands and nothing more to find, but a way back.
-pub fn App.hints(a: App, key: str) -> bool { if a.state.showing.is_some() { key != "f" && key != "b" && key != "⇧s" } else { key != "esc" } }
+pub fn App.hints(a: App, key: str) -> bool { if a.state.showing.is_some() { key != "f" && key != "b" && key != "⇧s" && (key != "⇧a" || !a.others().is_empty()) } else { key != "esc" && (key != "⇧a" || !a.others().is_empty()) } }
+
+/// What A does.
+pub fn App.ear_word(a: App) -> str { if a.stays(a.station_hz) { "let go" } else { "also" } }
 
 /// What Shift-S does.
 pub fn App.keep_word(a: App) -> str { if a.state.keeping.is_some() { "save raw" } else { "raw" } }

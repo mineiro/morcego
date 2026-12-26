@@ -27,6 +27,18 @@ pub struct Favourite {
     pub name: Option<str> = .None
 }
 
+/// A station heard besides the main one.
+@derive(Eq, Show, std.Json)
+pub struct Other {
+    pub mhz: f64
+    @std.Json(omit_empty: true)
+    pub name: Option<str> = .None
+    @std.Json(omit_empty: true)
+    pub message: Option<str> = .None
+    /// Nobody speaks there now.
+    pub quiet: bool
+}
+
 @derive(Eq, Show, std.Json)
 pub struct Report {
     pub playing: bool
@@ -43,6 +55,8 @@ pub struct Report {
     @std.Json(omit_empty: true)
     pub message: Option<str> = .None
     pub stereo: bool = false
+    /// Other stations heard at the same time.
+    pub also: Vec<Other> = []
     pub muted: bool = false
     pub scanning: bool = false
     /// Hunting for voices in the band of the station. While `scanning` too, there is none yet.
@@ -89,6 +103,10 @@ priv struct PlayArgs { mhz: f64 }
 @std.Json(deny_unknown_fields)
 priv struct SwitchArgs { on: bool }
 
+@derive(Copy, std.Json)
+@std.Json(deny_unknown_fields)
+priv struct AlsoArgs { mhz: f64, on: bool }
+
 @derive(std.Json)
 @std.Json(deny_unknown_fields)
 priv struct HuntArgs { on: bool, band: Option<str> = .None }
@@ -122,6 +140,7 @@ pub fn catalog() -> mcp.Catalog fails { mcp.Error } {
         tool(Sign { name: "mute", title: "Mute", about: "Silence the radio, or bring the sound back, without changing the station.", properties: "\"on\":{\"type\":\"boolean\",\"description\":\"true for silence\"}", required: "\"on\"" })?,
         tool(Sign { name: "hunt", title: "Hunt for voices", about: "Sweep a band, `aircraft` unless you name another, until someone speaks, stay until they are done, and go on. It starts in the background: ask `status` later what it found. Playing a station also ends it.", properties: "\"on\":{\"type\":\"boolean\",\"description\":\"false to stop hunting\"},\"band\":{\"type\":\"string\",\"enum\":[\"aircraft\",\"ham\",\"marine\",\"ham UHF\",\"walkies\"]}", required: "\"on\"" })?,
         tool(Sign { name: "adjust", title: "Turn a knob", about: "Change how the band of the current station is received, from now on. `gain`: \"auto\", or 0 to 60 dB; more hears farther, but too much smears strong stations. `squelch`, for voices only: how many dB above the noise a voice must be, up to 30, or \"open\". `width` of the channel in kHz: 6 to 25 for voices, 100 to 200 for FM stations. \"usual\" undoes it.", properties: "\"knob\":{\"type\":\"string\",\"enum\":[\"gain\",\"squelch\",\"width\"]},\"to\":{\"type\":\"string\",\"description\":\"A number, like \\\"12.5\\\", or \\\"usual\\\"\"}", required: "\"knob\",\"to\"" })?,
+        tool(Sign { name: "also", title: "Hear another station too", about: "Keep an ear on another station while the main one plays, up to 8 in all, or take it back. They must be within 1.8 MHz of each other. The lowest comes from the left and the highest from the right. Mostly for voices, where only one speaks at a time; two FM stations at once is a lot of noise. `play` changes the main station and leaves these, if they are still in reach.", properties: "\"mhz\":$MHZ,\"on\":{\"type\":\"boolean\",\"description\":\"false to stop hearing it\"}", required: "\"mhz\",\"on\"" })?,
         tool(Sign { name: "stop", title: "Stop the radio", about: "Turn the radio off for everyone listening. To be quiet for a while, mute instead." })?,
     ] })?
 }
@@ -165,6 +184,7 @@ priv fn report(place: morcego.helper.Place, name: str) -> Report needs { Local }
     out.name = some(if s.card.name.is_empty() || !book.nickname(s.station_hz).is_empty() { book.name(s.station_hz) } else { s.card.name })
     out.message = some(s.card.message)
     out.stereo = s.card.stereo
+    for e in s.ears { if e.station_hz != s.station_hz { out.also.push(Other { mhz: to_mhz(e.station_hz), name: some(if book.name(e.station_hz).is_empty() { e.card.name } else { book.name(e.station_hz) }), message: some(e.card.message), quiet: e.quiet }) } }
     out.replaying = s.echo.is_some()
     out.recording = s.taping.is_some() || s.keeping.is_some()
     if s.showing is .Some(x) { out.playing_file = .Some(x.reel.name()) }
@@ -253,6 +273,15 @@ pub fn answer(place: morcego.helper.Place, name: str, call: mcp.Tool.Call) -> mc
                     let line = reach(place, name)?
                     defer morcego.client.Line.close(move line)
                     let _ = line.ask(.Mute { on: a.on })?
+                }
+                mcp.Tool.Result.structured(report(place, name)?)?
+            },
+            "also" => {
+                let a = call.decode<AlsoArgs>()?
+                {
+                    let line = reach(place, name)?
+                    defer morcego.client.Line.close(move line)
+                    let _ = line.ask(.Ear { station_hz: to_hz(a.mhz)?, on: a.on })?
                 }
                 mcp.Tool.Result.structured(report(place, name)?)?
             },

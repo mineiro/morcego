@@ -370,3 +370,43 @@ test "everyone listening sees raw recording, and one at a time" {
     d.canned(morcego.wire.Saved { path: "/m/a.sigmf-data", seconds: 9.0, trouble: "" })
     assert heard(mut d, a).contains("/m/a.sigmf-data") && d.now.keeping.is_none()
 }
+
+test "ears stay on stations nearby, and let go of those too far away" {
+    let d = Desk.new()
+    let a = visitor(mut d, "a")
+    tell(mut d, a, .Ear { station_hz: 98_000_000, on: true })
+    assert heard(mut d, a).contains("nothing is playing")
+    tell(mut d, a, listen(98_000_000))
+    obey(mut d)
+    tell(mut d, a, .Ear { station_hz: 98_000_000, on: true })
+    tell(mut d, a, .Ear { station_hz: 97_000_000, on: true })
+    obey(mut d)
+    assert d.ears == [97_000_000, 98_000_000] && d.heard(98_000_000) == [98_000_000, 97_000_000]
+    d.hear(false, morcego.wire.Card { name: "ONE" }, [morcego.wire.Ear { station_hz: 97_000_000, card: morcego.wire.Card { name: "TWO" } }])
+    let _ = heard(mut d, a)
+    // Farther than the dongle can hear at once.
+    tell(mut d, a, .Ear { station_hz: 99_000_000, on: true })
+    assert heard(mut d, a).contains("too far away") && d.ears.len() == 2
+    // What was known of a station goes along when another becomes the main one.
+    tell(mut d, a, .Tune { station_hz: 97_000_000 })
+    obey(mut d)
+    assert d.now.card.name == "TWO" && d.now.ears.len() == 2 && d.now.ears[1].card.name == "ONE"
+    tell(mut d, a, .Tune { station_hz: 99_500_000 })
+    obey(mut d)
+    assert d.ears == [98_000_000]
+    for i in 0..6u32 { tell(mut d, a, .Ear { station_hz: 98_100_000 + i * 100_000, on: true }) }
+    obey(mut d)
+    let _ = heard(mut d, a)
+    tell(mut d, a, .Ear { station_hz: 99_000_000, on: true })
+    assert heard(mut d, a).contains("plenty")
+    tell(mut d, a, .Ear { station_hz: 98_000_000, on: false })
+    assert d.ears.len() == 6
+    tell(mut d, a, .Alone)
+    obey(mut d)
+    assert d.ears.is_empty() && d.now.ears.is_empty()
+    tell(mut d, a, .Hunt { on: true })
+    obey(mut d)
+    let _ = heard(mut d, a)
+    tell(mut d, a, .Ear { station_hz: 99_000_000, on: true })
+    assert heard(mut d, a).contains("both ears")
+}

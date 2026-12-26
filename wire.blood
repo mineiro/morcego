@@ -4,7 +4,7 @@ namespace morcego.wire
 
 /// Raise this when a message changes meaning. `Hello`, `Quit` and `Welcome` must never change,
 /// because versions use them to replace each other.
-pub const PROTOCOL: u32 = 9
+pub const PROTOCOL: u32 = 10
 
 /// Longer lines are a mistake or an attack.
 pub const MAX_LINE: u64 = 65_536
@@ -50,6 +50,10 @@ pub enum Request {
     Seek { seconds: f64 }
     /// Go back from the raw recording to the dongle, and the station it was on.
     Shut
+    /// Keep an ear on a station, for everyone, wherever else nearby the radio goes, or take it back.
+    Ear { station_hz: u32, on: bool }
+    /// Take back all of them.
+    Alone
     /// Stop the sound for everyone.
     Stop
     /// Stop the sound and end the helper.
@@ -91,6 +95,14 @@ pub struct Card {
     pub message: str = ""
 }
 
+/// A station that stays, whatever else is played.
+@derive(Eq, Show, std.Json)
+pub struct Ear {
+    pub station_hz: u32
+    pub quiet: bool = false
+    pub card: Card = Card {}
+}
+
 @derive(Eq, Show, std.Json)
 pub struct State {
     pub playing: bool = false
@@ -112,6 +124,8 @@ pub struct State {
     /// Nobody speaks on this channel. FM stations are never quiet.
     pub quiet: bool = false
     pub card: Card = Card {}
+    /// The stations that stay, lowest first. The one the radio is on can be among them.
+    pub ears: Vec<Ear> = []
     /// The past is heard instead of the present.
     pub echo: Option<Echo> = .None
     pub taping: Option<Taping> = .None
@@ -163,16 +177,18 @@ pub struct Row {
     pub at: u64
     /// How wide the station's channel was.
     pub width_hz: u32
+    /// The other stations heard at that moment.
+    pub ears: Vec<u32> = []
     /// Base64 of one byte per bin, lowest frequency first: half-decibels below full scale.
     pub levels: str
 }
 
 priv const HALF_DB: f32 = 2.0
 
-pub fn Row.new(centre_hz: u32, station_hz: u32, muted: bool, at: u64, db: [f32], width_hz: u32 = 0) -> Row {
+pub fn Row.new(centre_hz: u32, station_hz: u32, muted: bool, at: u64, db: [f32], width_hz: u32 = 0, ears: Vec<u32> = []) -> Row {
     let bytes: Vec<u8> = Vec.with_capacity(db.len())
     for x in db { bytes.push(std.f32.clamp(-x * HALF_DB, 0.0, 255.0).to_u8()) }
-    Row { centre_hz, station_hz, muted, at, width_hz, levels: std.enc.base64_str(bytes, .Standard) }
+    Row { centre_hz, station_hz, muted, at, width_hz, ears: ears.clone(), levels: std.enc.base64_str(bytes, .Standard) }
 }
 
 /// Levels in decibels below full scale, so 0 is the loudest.

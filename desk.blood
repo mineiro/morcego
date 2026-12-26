@@ -40,10 +40,17 @@ pub struct Want {
     pub width_hz: u32 = 0
 }
 
+/// How far apart the lowest and the highest station can be, to be heard at once.
+pub const SPREAD_HZ: u32 = 1_800_000
+/// How many can be heard at once.
+pub const MOST: u64 = 8
+
 pub struct Desk {
     pub clients: Vec<Client> = []
     /// `None` means silence.
     pub want: Option<Want> = .None
+    /// Stations to hear besides, lowest first. The wanted one may be among them.
+    pub ears: Vec<u32> = []
     /// `want` has changed since the radio last acted on it.
     pub changed: bool = false
     /// The radio should be looking for stations.
@@ -250,6 +257,7 @@ priv fn Desk.handle(mut d: Desk, i: u64, r: morcego.wire.Request) {
             d.swap = true
             d.seek = .None
             d.tape.cut()
+            d.ears.clear()
         },
         .Seek { seconds } => if d.reel is .Some(playing) {
             d.seek = .Some((std.f64.clamp(seconds, 0.0, playing.seconds()) * morcego.raw.SECOND_BYTES.to_f64()).to_u64())
@@ -262,6 +270,7 @@ priv fn Desk.handle(mut d: Desk, i: u64, r: morcego.wire.Request) {
             d.swap = true
             d.seek = .None
             d.tape.cut()
+            d.ears.clear()
             let _ = d.choose(i, Want { station_hz: if d.home_hz == 0 { w.station_hz } else { d.home_hz }, ..w })
         } else { let s = d.state(); d.say(i, .State { state: s }) },
         .Scan => if d.want.is_none() || d.reel.is_some() { d.say(i, .Refused { why: if d.want.is_none() { "nothing is playing" } else { ONLY_AIR.clone() } }) } else {
@@ -285,6 +294,7 @@ priv fn Desk.handle(mut d: Desk, i: u64, r: morcego.wire.Request) {
                     let there = morcego.dial.of(w.station_hz).prey().home()
                     if !d.gain_picked { d.want = .Some(Want { gain: to_gain(d.setting(there, .Gain)), ..w }) }
                 }
+                if on { d.ears.clear() }
                 d.hunt = on
                 d.prowling = on
                 d.scan = false
@@ -293,6 +303,27 @@ priv fn Desk.handle(mut d: Desk, i: u64, r: morcego.wire.Request) {
                 d.clients[i].waiting = true
             },
         },
+        .Ear { station_hz, on } => match d.want {
+            .None => d.say(i, .Refused { why: "nothing is playing" }),
+            .Some(w) => {
+                let no = if on { d.objection(w.station_hz, station_hz) } else { "" }
+                if !no.is_empty() {
+                    d.say(i, .Refused { why: no.clone() })
+                    return
+                }
+                d.ears.retain { hz => hz != station_hz }
+                if on { d.ears.push(station_hz) }
+                d.ears.sort_by { a, b => if a < b { .Less } else if a > b { .Greater } else { .Equal } }
+                d.echo = .None
+                d.changed = true
+                d.clients[i].waiting = true
+            },
+        },
+        .Alone => if d.want.is_some() {
+            d.ears.clear()
+            d.changed = true
+            d.clients[i].waiting = true
+        } else { d.say(i, .Refused { why: "nothing is playing" }) },
         .Turn { knob, to } => match d.want {
             .None => d.say(i, .Refused { why: "nothing is playing" }),
             .Some(w) => {
@@ -375,6 +406,52 @@ priv fn Desk.handle(mut d: Desk, i: u64, r: morcego.wire.Request) {
     }
 }
 
+/// The stations heard while the radio is on `station_hz`, that one first.
+pub fn Desk.heard(d: Desk, station_hz: u32) -> Vec<u32> {
+    let all: Vec<u32> = [station_hz]
+    for hz in d.ears { if hz != station_hz { all.push(hz) } }
+    all
+}
+
+/// Between the lowest and the highest of them.
+priv fn spread(all: Vec<u32>) -> u32 {
+    let (low, high) = (all[0], all[0])
+    for hz in all {
+        low = std.num.min(low, hz)
+        high = std.num.max(high, hz)
+    }
+    high - low
+}
+
+/// Why no ear can stay on `ear_hz` while the radio is on `station_hz`, or nothing.
+priv fn Desk.objection(d: Desk, station_hz: u32, ear_hz: u32) -> str {
+    if !morcego.dial.covers(ear_hz) { return morcego.dial.WHERE.clone() }
+    if d.hunt { return "a hunt needs both ears" }
+    if d.beyond(ear_hz) is .Some(why) { return why }
+    let all = d.heard(station_hz)
+    if all.any({ hz => hz == ear_hz }) { return "" }
+    if all.len() >= MOST { return "$MOST stations at once is plenty" }
+    all.push(ear_hz)
+    if spread(all) > SPREAD_HZ { "${morcego.dial.mhz(ear_hz)} is too far away: the dongle hears 1.8 MHz at once" } else { "" }
+}
+
+/// Lets go of the ears that `station_hz` leaves out of reach, the farthest first.
+priv fn Desk.part(mut d: Desk, station_hz: u32) {
+    while spread(d.heard(station_hz)) > SPREAD_HZ {
+        let worst = station_hz
+        let here = station_hz.to_i64()
+        for hz in d.ears { if (hz.to_i64() - here).abs() > (worst.to_i64() - here).abs() { worst = hz } }
+        d.ears.retain { hz => hz != worst }
+    }
+}
+
+/// Why a raw recording can't play a station, if one is on.
+priv fn Desk.beyond(d: Desk, station_hz: u32) -> Option<str> {
+    let .Some(r) = d.reel else { return .None }
+    if r.reaches(station_hz) { return .None }
+    .Some("this recording only has ${morcego.dial.mhz(r.centre_hz - morcego.raw.REACH_HZ)} to ${morcego.dial.mhz(r.centre_hz + morcego.raw.REACH_HZ)} MHz")
+}
+
 priv const LONGEST_NAME: u64 = 40
 
 /// A name that is safe to show anywhere, even in a terminal.
@@ -396,8 +473,8 @@ priv fn Desk.choose(mut d: Desk, i: u64, w: Want) -> bool {
         d.say(i, .Refused { why: morcego.dial.WHERE.clone() })
         return false
     }
-    if d.reel is .Some(r) && !r.reaches(w.station_hz) {
-        d.say(i, .Refused { why: "this recording only has ${morcego.dial.mhz(r.centre_hz - morcego.raw.REACH_HZ)} to ${morcego.dial.mhz(r.centre_hz + morcego.raw.REACH_HZ)} MHz" })
+    if d.beyond(w.station_hz) is .Some(why) {
+        d.say(i, .Refused { why })
         return false
     }
     if w.deemphasis_us == 0 {
@@ -405,6 +482,7 @@ priv fn Desk.choose(mut d: Desk, i: u64, w: Want) -> bool {
         return false
     }
     d.want = .Some(d.fitted(w))
+    d.part(w.station_hz)
     d.scan = false
     d.hunt = false
     d.prowling = false
@@ -419,7 +497,9 @@ pub fn Desk.watched(d: Desk) -> bool { d.clients.any({ c => c.watching }) }
 
 /// Passes a line of the waterfall to those watching. `at` is the samples received by its end.
 pub fn Desk.show(mut d: Desk, at: u64, db: [f32]) {
-    let line = morcego.wire.encode(morcego.wire.Reply.Row { row: morcego.wire.Row.new(d.now.centre_hz, d.now.station_hz, d.now.muted || d.now.quiet || d.now.echo.is_some(), at, db, if d.want is .Some(w) { w.width_hz } else { 0 }) })
+    let ears: Vec<u32> = []
+    if !d.now.muted && d.now.echo.is_none() { for e in d.now.ears { if !e.quiet && e.station_hz != d.now.station_hz { ears.push(e.station_hz) } } }
+    let line = morcego.wire.encode(morcego.wire.Reply.Row { row: morcego.wire.Row.new(d.now.centre_hz, d.now.station_hz, d.now.muted || d.now.quiet || d.now.echo.is_some(), at, db, if d.want is .Some(w) { w.width_hz } else { 0 }, ears) })
     for c in mut d.clients { if c.watching && c.output.len() < MAX_ROWS_UNREAD { c.output.push_str(line) } }
 }
 
@@ -439,10 +519,19 @@ pub fn Desk.caught(mut d: Desk, station_hz: u32) {
 }
 
 /// Someone started or stopped speaking, or the station has something new to say about itself.
-pub fn Desk.hear(mut d: Desk, quiet: bool, card: morcego.wire.Card) {
-    if d.now.quiet == quiet && d.now.card == card { return }
+/// `others` is the same for the ears elsewhere.
+pub fn Desk.hear(mut d: Desk, quiet: bool, card: morcego.wire.Card, others: Vec<morcego.wire.Ear> = []) {
+    let ears: Vec<morcego.wire.Ear> = []
+    for e in d.now.ears {
+        let now = e.clone()
+        for o in others { if o.station_hz == e.station_hz { now = o.clone() } }
+        if e.station_hz == d.now.station_hz { now = morcego.wire.Ear { station_hz: e.station_hz, quiet, card: card.clone() } }
+        ears.push(now)
+    }
+    if d.now.quiet == quiet && d.now.card == card && d.now.ears == ears { return }
     d.now.quiet = quiet
     d.now.card = card.clone()
+    d.now.ears = ears
     let s = d.state()
     for i in 0..d.clients.len() { if d.clients[i].listening || d.clients[i].watching { d.say(i, .State { state: s.clone() }) } }
 }
@@ -475,11 +564,14 @@ priv fn Client.concerned(c: Client) -> bool { c.listening || c.watching || c.see
 /// The radio now does what was wanted. Tells everyone who cares.
 pub fn Desk.applied(mut d: Desk, station_hz: u32, centre_hz: u32, gain: morcego.radio.Gain, muted: bool) {
     d.changed = false
-    // A new station is quiet until its receiver says otherwise.
-    if d.now.station_hz != station_hz || !d.now.playing { 
-        d.now.quiet = morcego.dial.of(station_hz).speaks()
-        d.now.card = morcego.wire.Card {}
-    }
+    // What is known of the stations heard until now. A new one is quiet until its receiver says otherwise.
+    let known = d.now.ears.clone()
+    if d.now.playing { known.push(morcego.wire.Ear { station_hz: d.now.station_hz, quiet: d.now.quiet, card: d.now.card.clone() }) }
+    let here = recall(known, station_hz)
+    d.now.quiet = here.quiet
+    d.now.card = here.card.clone()
+    d.now.ears = []
+    for hz in d.ears { d.now.ears.push(recall(known, hz)) }
     d.now.playing = true
     d.now.trouble = .None
     d.now.station_hz = station_hz
@@ -491,6 +583,11 @@ pub fn Desk.applied(mut d: Desk, station_hz: u32, centre_hz: u32, gain: morcego.
     d.now.gain_tenths = match gain { .Tenths(t) => .Some(t), .Auto => .None }
     d.now.tuned_by = d.tuned_by.clone()
     d.announce()
+}
+
+priv fn recall(known: Vec<morcego.wire.Ear>, station_hz: u32) -> morcego.wire.Ear {
+    for e in known { if e.station_hz == station_hz { return e.clone() } }
+    morcego.wire.Ear { station_hz, quiet: morcego.dial.of(station_hz).speaks() }
 }
 
 priv fn Desk.announce(mut d: Desk) {
@@ -511,6 +608,8 @@ pub fn Desk.stopped(mut d: Desk, trouble: Option<str>) {
     d.seek = .None
     d.swap = false
     d.now.showing = .None
+    d.ears.clear()
+    d.now.ears = []
     d.want = .None
     d.changed = false
     d.scan = false

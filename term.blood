@@ -230,11 +230,12 @@ priv fn Term.stage(t: Term, mut g: terminal.Grid) {
     let wide = (p.w * 2).to_f64()
     let floor = (d.h * 4).to_i64()
     let tall = (p.peaks * 4).to_f32()
+    let others = a.others()
     for x in 0..(p.w * 2).to_i64() {
         d.dot(x, 0, shade(k, k.ink, 0.35))
         let hz = a.view.hz(x.to_f64() / wide)
         let lit = a.heard.level_between(hz, hz + a.view.span / wide) / morcego.paint.TALLEST_DB * tall
-        let mine = a.playing_hz() is .Some(s) && (hz - s.to_f64()).abs() < a.half_channel()
+        let mine = (a.playing_hz() is .Some(s) && (hz - s.to_f64()).abs() < a.half_channel()) || others.any({ e => e.1 && (hz - e.0.to_f64()).abs() < a.half_channel() })
         for r in 0..std.f32.clamp(lit, 0.0, tall).to_i64() {
             let near = 1.0 - (lit - r.to_f32()) / (tall * 0.9)
             d.dot(x, floor - 1 - r, shade(k, if mine { k.accent } else { k.ink }, 0.25 + 0.75 * near * near))
@@ -245,6 +246,7 @@ priv fn Term.stage(t: Term, mut g: terminal.Grid) {
         let x = (a.view.across(at.to_f64()) * wide).to_i64()
         for y in (p.perch * 4).to_i64()..floor { if y % 2 == 0 { d.dot(x, y, ink) } }
     }
+    for (hz, awake) in others { if (a.view.across(hz.to_f64()) - a.view.across(a.bat_hz)).abs() * wide < 18.0 { continue }; for eyes in [false, true] { for s in morcego.paint.pup(awake, k) { if (s.rgb == k.accent) == eyes { d.dot((a.view.across(hz.to_f64()) * wide).to_i64() + s.x, s.y, shade(k, s.rgb, s.light)) } } } }
     let mid = a.view.across(a.bat_hz) * wide
     if a.state.scanning && !a.calm { calls(mut d, mid, (p.perch * 2).to_f64(), a.calling, k) }
     let pose = a.pose()
@@ -396,7 +398,7 @@ priv fn Term.foot(t: Term, mut g: terminal.Grid) {
     let hush = if t.app.state.playing && !t.app.state.muted { "mute" } else { "listen" }
     let x: u64 = 2
     // The most useful first, for as long as there is room.
-    for (key, what, wide) in [("esc", "to the air", 3u64), ("←→", "step", 2), ("⇧←→", "station", 3), ("0-9", "go to", 3), ("f", t.app.find_word(), 1), ("b", t.app.cross_word(), 1), ("space", hush, 5), ("hold r", "again", 6), ("s", t.app.tape_word(), 1), ("g", "knobs", 1), ("n", "name", 1), ("k", "knot", 1), ("t", "theme", 1), ("⇧s", t.app.keep_word(), 2), ("o", "open", 1), ("q", "quit", 1), ("↑↓", "zoom", 2)] {
+    for (key, what, wide) in [("esc", "to the air", 3u64), ("←→", "step", 2), ("⇧←→", "station", 3), ("0-9", "go to", 3), ("f", t.app.find_word(), 1), ("b", t.app.cross_word(), 1), ("a", t.app.ear_word(), 1), ("⇧a", "only this", 2), ("space", hush, 5), ("hold r", "again", 6), ("s", t.app.tape_word(), 1), ("g", "knobs", 1), ("n", "name", 1), ("k", "knot", 1), ("t", "theme", 1), ("⇧s", t.app.keep_word(), 2), ("o", "open", 1), ("q", "quit", 1), ("↑↓", "zoom", 2)] {
         if !t.app.hints(key) { continue }
         if x + wide + 1 + what.len() > t.plan.w - 1 { break }
         let _ = terminal.put_str(mut g, x, t.plan.h - 1, key, grounded(k, k.ink))
@@ -437,6 +439,8 @@ pub fn Term.hear(mut t: Term, ev: terminal.Event, now: u64, releases: bool) -> b
             else if code == 'f' || code == 'F' { .Find }
             else if code == 'b' || code == 'B' { .Cross { up: !shift && code == 'b' } }
             else if code == 'k' || code == 'K' { .Knot }
+            else if code == 'A' { .Alone }
+            else if code == 'a' { .Stay }
             else if code == 'n' || code == 'N' { .Name }
             else if code == 'S' { .Keep }
             else if code == 's' { .Tape }

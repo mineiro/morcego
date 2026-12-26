@@ -462,3 +462,43 @@ test "a raw recording is a line to click on, and escape goes back to the air" {
     r.input(.Key { key: .Enter })
     assert r.pane.app.outbox == [morcego.wire.Request.Shut]
 }
+
+test "a leaves an ear on a station, and shift with a click adds the one under it" {
+    let r = playing()
+    r.type_in("a")
+    assert r.pane.app.outbox == [morcego.wire.Request.Ear { station_hz: 98_300_000, on: true }]
+    r.pane.app.outbox.clear()
+    let _ = r.pane.app.act(.Also { x: at(97.5), w: W })
+    assert r.pane.app.outbox == [morcego.wire.Request.Ear { station_hz: 97_500_000, on: true }] && r.pane.app.wanted_hz.is_none()
+    r.pane.app.outbox.clear()
+    let s = morcego.wire.State { playing: true, station_hz: 98_300_000, centre_hz: 98_000_000, listeners: 1, tuned_by: NAME }
+    s.ears = [morcego.wire.Ear { station_hz: 97_500_000, card: morcego.wire.Card { name: "TWO" } }, morcego.wire.Ear { station_hz: 98_300_000 }]
+    r.pane.app.hear(.State { state: s.clone() })
+    r.settle()
+    let others = r.pane.app.others()
+    assert others.len() == 1 && others[0].0 == 97_500_000 && others[0].1 && r.pane.app.aside() == "2 at once" && r.pane.app.ear_word() == "let go"
+    assert r.pane.app.book.name(97_500_000) == "TWO"
+    // Going too far lets go of it, and says so.
+    s.station_hz = 104_000_000
+    s.centre_hz = 103_700_000
+    s.ears = []
+    r.pane.app.hear(.State { state: s })
+    assert r.pane.app.caption().contains("too far from 97.5")
+    r.input(.Key { key: .Char { ch: 'a' }, mods: ui.Mods { shift: true } })
+    assert r.pane.app.outbox.is_empty()
+}
+
+test "with ears on several channels, the caption says which one speaks" {
+    let r = playing()
+    r.pane.app.book.call(462_562_500, "Ana")
+    let s = morcego.wire.State { playing: true, station_hz: 462_600_000, centre_hz: 462_300_000, quiet: true, squelch_db: 6, listeners: 1, tuned_by: NAME }
+    s.ears = [morcego.wire.Ear { station_hz: 462_562_500, quiet: true }]
+    r.pane.app.hear(.State { state: s.clone() })
+    r.pane.app.advance(7.0)
+    r.pane.app.calm = true
+    r.pane.app.advance(0.1)
+    assert r.pane.app.caption() == "quiet. waiting for a voice on 2 channels."
+    s.ears = [morcego.wire.Ear { station_hz: 462_562_500 }]
+    r.pane.app.hear(.State { state: s })
+    assert r.pane.app.caption() == "a signal on 462.5625, Ana."
+}

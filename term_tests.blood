@@ -176,3 +176,15 @@ test "raw recordings can be made and chosen in the terminal" {
     let _ = r.send("\r")
     assert r.asked() == [.Open { reel: morcego.raw.shelf()[1].clone() }]
 }
+
+test "ears in the terminal" {
+    let r = rig(140, 44)
+    let _ = r.send("a")
+    assert r.asked() == [.Ear { station_hz: 98_300_000, on: true }]
+    let s = morcego.wire.State { playing: true, station_hz: 98_300_000, centre_hz: 98_000_000, listeners: 1, tuned_by: NAME }
+    s.ears = [morcego.wire.Ear { station_hz: 97_500_000 }]
+    r.t.app.hear(.State { state: s })
+    let _ = r.asked()
+    let _ = r.send("A")
+    assert r.asked() == [.Alone] && r.row(r.t.plan.top + 1).contains("2 at once")
+}

@@ -113,6 +113,13 @@ pub enum Command {
         @cli.Command(short: "s", help: "Stop after this many seconds")
         seconds: Option<u32>
     }
+    /// Hear another station too, while Morcego plays. Without one, list them.
+    Also {
+        @cli.Command(positional: true, help: "A frequency within 1.8 MHz, or a station's name", default: "")
+        station: str
+        @cli.Command(help: "Stop hearing it")
+        off: bool
+    }
     /// Hunt for voices until Ctrl-C: sweep a band, stop where someone speaks, and go on.
     Hunt {
         @cli.Command(positional: true, help: "aircraft, ham, marine, ham-uhf or walkies", default: "aircraft")
@@ -397,6 +404,15 @@ pub fn tune(station: u32) needs { Local } fails { Invalid, morcego.client.Error,
     std.sys.Stdio.write_out("Now playing ${describe(s)}.\n")?
 }
 
+/// Keeps an ear on a station, or takes it back, and prints all that stay.
+pub fn also(station: Option<u32>, off: bool) needs { Local } fails { Invalid, morcego.client.Error, std.sys.IoError } {
+    let .Some(line) = morcego.client.connect(place()?, "morcego also", false)? else { fail Invalid { why: "nothing is playing; start with `morcego play`" } }
+    defer morcego.client.Line.close(move line)
+    let s = line.ask(if station is .Some(hz) { .Ear { station_hz: hz, on: !off } } else { .Status })?
+    let book = morcego.book.load(place()?)
+    for e in s.ears { std.sys.Stdio.write_out("${morcego.dial.mhz(e.station_hz)} MHz  ${if book.name(e.station_hz).is_empty() { e.card.name } else { book.name(e.station_hz) }}\n")? }
+}
+
 /// Keeps the air, and prints where it is.
 pub fn keep(seconds: u32) needs { Local } fails { Invalid, morcego.client.Error, std.sys.IoError } {
     let interrupt = std.sys.Signals.open([.Int, .Term])?
@@ -557,6 +573,7 @@ priv fn run(c: Command) needs { morcego.radio.Radio, morcego.raw.DiskSys, morceg
         .Demod { freq, tune, rate, deemphasis, file, wav } => demod(file, wav, Station { freq: hertz(freq)?, tune: find(tune)?, rate, deemphasis })?,
         .Play { station, gain, seconds, deemphasis, device } => play(Listen { station: find(station)?, gain, seconds, deemphasis, device })?,
         .Tune { station } => tune(find(station)?)?,
+        .Also { station, off } => also(if station.is_empty() { .None } else { .Some(find(station)?) }, off)?,
         .Raw { seconds } => keep(seconds)?,
         .Open { file, freq, seconds } => open_raw(file, freq, seconds)?,
         .Save { seconds } => save(seconds)?,

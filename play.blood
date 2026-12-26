@@ -41,6 +41,97 @@ pub fn centre_for(station_hz: u32, centre_hz: u32, keeping: bool = false) -> u32
     if (gap >= NEAREST_HZ || keeping) && gap <= FARTHEST_HZ { centre_hz } else { station_hz - OFFSET_HZ }
 }
 
+/// The same for several stations at once, the main one first, which must fit. The dongle goes where the
+/// false signal is as far as can be from all of them.
+pub fn centre_among(all: Vec<u32>, centre_hz: u32, keeping: bool = false) -> u32 {
+    let usual = centre_for(all[0], centre_hz, keeping)
+    if all.len() == 1 { return usual }
+    for c in [centre_hz, usual] { if clearance(all, c) >= (if keeping { 0 } else { NEAREST_HZ }) { return c } }
+    let low = all[0]
+    let high = all[0]
+    for hz in all {
+        low = std.num.min(low, hz)
+        high = std.num.max(high, hz)
+    }
+    let best = low + (high - low) / 2
+    let c = high - std.num.min(FARTHEST_HZ.to_u32(), high)
+    while c <= low + FARTHEST_HZ.to_u32() {
+        if clearance(all, c) > clearance(all, best) { best = c }
+        c += 25_000
+    }
+    best
+}
+
+/// How far the nearest of them is from the centre, or -1 if one is out of reach.
+priv fn clearance(all: Vec<u32>, centre_hz: u32) -> i64 {
+    let least = FARTHEST_HZ
+    for hz in all {
+        let gap = (hz.to_i64() - centre_hz.to_i64()).abs()
+        if gap > FARTHEST_HZ { return -1 }
+        least = std.num.min(least, gap)
+    }
+    least
+}
+
+/// A station heard besides the main one, and its sound that hasn't been played yet.
+priv struct Ear { station_hz: u32, rx: morcego.tuner.Receiver, due: Vec<f32> = [] }
+
+/// More sound than this waiting, left and right by turns, is only delay: 50 ms.
+priv const MOST_DUE: u64 = 4_800
+
+/// The receiver of a station from those there are, or a new one in step with `old`.
+priv fn hired(pool: Vec<Ear>, want: morcego.desk.Want, centre_hz: u32, old: morcego.tuner.Receiver) -> Ear fails { morcego.fm.Error } {
+    for e in pool { if e.station_hz == want.station_hz { return Ear { station_hz: e.station_hz, rx: e.rx.clone(), due: e.due.clone() } } }
+    let rx = receiver(want, centre_hz)?
+    rx.follow(old)
+    Ear { station_hz: want.station_hz, rx: move rx }
+}
+
+/// Where a station comes from when `all` are heard at once: how much of it goes left, and right. The
+/// lowest is on the left and the highest on the right, as on the screen.
+pub fn placed(all: Vec<u32>, station_hz: u32) -> (f32, f32) {
+    let below: u64 = 0
+    for hz in all { if hz < station_hz { below += 1 } }
+    let across = below.to_f64() / std.num.max(all.len() - 1, 1).to_f64()
+    let (right, left) = ((0.1 + 0.8 * across) * std.f64.PI / 2.0).sin_cos()
+    // Music from all of them adds up. Voices rarely speak at once.
+    let level = if morcego.dial.of(station_hz).speaks() { 1.2 } else { 1.4 / all.len().to_f64().sqrt() }
+    ((left * level).to_f32(), (right * level).to_f32())
+}
+
+/// Mixes the others into `sound`, which has the main station's.
+priv fn blend(mut sound: Vec<f32>, station_hz: u32, mut ears: Vec<Ear>, re: [f32], im: [f32], speed: f64) {
+    if ears.is_empty() { return }
+    let all: Vec<u32> = [station_hz]
+    for e in ears { all.push(e.station_hz) }
+    let n = sound.len() / 2
+    let (left, right) = placed(all, station_hz)
+    for i in 0..n {
+        let x = (sound[i * 2] + sound[i * 2 + 1]) / 2.0
+        sound[i * 2] = x * left
+        sound[i * 2 + 1] = x * right
+    }
+    for e in mut ears {
+        e.rx.set_speed(speed)
+        let fresh: Vec<f32> = []
+        e.rx.push(re, im, mut fresh)
+        e.due.append_cloned(fresh)
+        let (l, r) = placed(all, e.station_hz)
+        // One may come a sample later than another. Then it stays that much behind.
+        let have = std.num.min(n, e.due.len() / 2)
+        for i in 0..have {
+            let x = (e.due[i * 2] + e.due[i * 2 + 1]) / 2.0
+            sound[i * 2] = sound[i * 2] + x * l
+            sound[i * 2 + 1] = sound[i * 2 + 1] + x * r
+        }
+        let left_over = e.due.len() - have * 2
+        let skip = if left_over > MOST_DUE { left_over } else { 0 }
+        for i in 0..left_over - skip { e.due[i] = e.due[have * 2 + skip + i] }
+        e.due.truncate(left_over - skip)
+    }
+    for x in mut sound { x = std.f32.clamp(x, -1.0, 1.0) }
+}
+
 priv fn receiver(want: morcego.desk.Want, centre_hz: u32) -> morcego.tuner.Receiver fails { morcego.fm.Error } {
     morcego.tuner.Receiver.new(RATE, centre_hz, want.station_hz, want.deemphasis_us.to_f64(), want.width_hz, want.squelch_db)?
 }
@@ -60,6 +151,9 @@ priv fn tuned_to(want: morcego.desk.Want, centre_hz: u32, past: morcego.past.Pas
     }
     .Some(move rx)
 }
+
+/// Whether `crowd` are the stations heard already, the main one and the ears.
+priv fn same(crowd: Vec<u32>, station_hz: u32, ears: Vec<Ear>) -> bool { crowd.len() == ears.len() + 1 && crowd.all({ hz => hz == station_hz || ears.any({ e => e.station_hz == hz }) }) }
 
 /// How long the hunt stays on a channel after the last word, on one that turns out to be empty, and
 /// on one that never stops. In bytes.
@@ -96,6 +190,7 @@ fails { morcego.fm.Error, morcego.spectrum.Error, morcego.radio.Error, morcego.s
     let centre = at
     let gain = tuned.gain
     let rx = receiver(on, centre)?
+    let ears: Vec<Ear> = []
     let lines = morcego.spectrum.Flow.new(BINS, LINE_FFTS)?
     let out = morcego.speaker.Speaker.open(morcego.fm.AUDIO_RATE, CUSHION)?
     defer morcego.speaker.Speaker.close(move out)
@@ -151,7 +246,7 @@ fails { morcego.fm.Error, morcego.spectrum.Error, morcego.radio.Error, morcego.s
             let home = centre
             if desk.hunt && desk.prowling && (!hunting || hunt.band != morcego.dial.of(want.station_hz).prey()) { hunt = morcego.hunt.Hunt.new(morcego.dial.of(want.station_hz).prey())? }
             // The hunt catches a voice where the dongle is now, so it need not move again.
-            centre = if canned { at } else { centre_for(want.station_hz, if prowling && want.station_hz != on.station_hz { at } else { centre }, desk.can.rolling) }
+            centre = if canned { at } else { centre_among(desk.heard(want.station_hz), if prowling && want.station_hz != on.station_hz { at } else { centre }, desk.can.rolling) }
             // The receiver kept running through the sweep, so it starts afresh.
             let landed = prowling && !desk.prowling
             if landed {
@@ -159,8 +254,10 @@ fails { morcego.fm.Error, morcego.spectrum.Error, morcego.radio.Error, morcego.s
                 silent = 0
                 spoke = false
             }
-            // A hunt is one long recording, from voice to voice.
-            if want.station_hz != on.station_hz && (!desk.hunt || morcego.dial.of(want.station_hz) != morcego.dial.of(on.station_hz)) { desk.tape.cut() }
+            let others: Vec<Ear> = []
+            let crowd = desk.heard(want.station_hz)
+            // A hunt is one long recording, from voice to voice. Going from ear to ear changes nothing either.
+            if want.station_hz != on.station_hz && !same(crowd, on.station_hz, ears) && (!desk.hunt || morcego.dial.of(want.station_hz) != morcego.dial.of(on.station_hz)) { desk.tape.cut() }
             hunting = desk.hunt
             prowling = desk.prowling
             let goal = if sweeping { sweep.centre_hz() } else if prowling { hunt.centre_hz() } else { centre }
@@ -175,12 +272,20 @@ fails { morcego.fm.Error, morcego.spectrum.Error, morcego.radio.Error, morcego.s
                 stale = STALE_BYTES
             }
             if want.gain != on.gain { gain = morcego.radio.Radio.set_gain(dev, want.gain)? }
-            if landed || want.station_hz != on.station_hz || centre != home || want.deemphasis_us != on.deemphasis_us || want.width_hz != on.width_hz {
-                let next = receiver(want, centre)?
-                next.follow(rx)
-                rx = next
+            let afresh = landed || centre != home || want.deemphasis_us != on.deemphasis_us || want.width_hz != on.width_hz
+            if afresh || want.station_hz != on.station_hz || !same(crowd, on.station_hz, ears) {
+                // Whoever was heard already goes on without a break, and knows its name.
+                let pool: Vec<Ear> = []
+                if !afresh {
+                    for e in ears { pool.push(e.clone()) }
+                    pool.push(Ear { station_hz: on.station_hz, rx: rx.clone() })
+                }
+                for hz in crowd { if hz != want.station_hz { others.push(hired(pool, morcego.desk.Want { station_hz: hz, ..want }, centre, rx)?) } }
+                rx = hired(pool, want, centre, rx)?.rx.clone()
+                ears = others
             }
             rx.set_squelch(squelch(want, hunting))
+            for e in mut ears { e.rx.set_squelch(want.squelch_db) }
             on = want
             desk.applied(on.station_hz, centre, gain, on.muted)
         }
@@ -234,6 +339,7 @@ fails { morcego.fm.Error, morcego.spectrum.Error, morcego.radio.Error, morcego.s
                 }
             }
             rx.push(re.view_of()[..count], im.view_of()[..count], mut live)
+            blend(mut live, on.station_hz, mut ears, re.view_of()[..count], im.view_of()[..count], speed)
             let _ = morcego.iq.decode_cu8(old.view_of()[..n], mut re, mut im)
             if was == 0 || was != echo_centre {
                 for x in mut re { x = 0.0 }
@@ -244,12 +350,15 @@ fails { morcego.fm.Error, morcego.spectrum.Error, morcego.radio.Error, morcego.s
         } else {
             echo = .None
             rx.push(re.view_of()[..count], im.view_of()[..count], mut live)
+            blend(mut live, on.station_hz, mut ears, re.view_of()[..count], im.view_of()[..count], speed)
             for x in live { sound.push(x) }
         }
         // The silence between voices is left out.
-        if !sweeping && !prowling && stale == 0 && rx.open() { desk.tape.push(live) }
+        if !sweeping && !prowling && stale == 0 && (rx.open() || ears.any({ e => e.rx.open() })) { desk.tape.push(live) }
         if !sweeping && !prowling && stale == 0 && echo.is_none() {
-            desk.hear(!rx.open(), rx.card())
+            let others: Vec<morcego.wire.Ear> = []
+            for e in ears { others.push(morcego.wire.Ear { station_hz: e.station_hz, quiet: !e.rx.open(), card: e.rx.card() }) }
+            desk.hear(!rx.open(), rx.card(), others)
             if !canned && rx.astray() is .Some(off) { desk.ppm = crystal(desk.ppm, trim.to_f64() - off / on.station_hz.to_f64() * 1.0e6) }
             if hunting {
                 stayed += n

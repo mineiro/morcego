@@ -28,6 +28,7 @@ blood build
 ./morcego devices
 ./morcego 88.9                                     # just listen; Ctrl-C stops
 ./morcego tune 100.8                               # from another terminal
+./morcego also 89.5                                # hear that one too; see Several at once
 ./morcego raw --seconds 60                         # keep all the air; see Raw recordings
 ./morcego open                                     # list those, or play one
 ./morcego status --json
@@ -78,6 +79,8 @@ station you asked for until the radio confirms it.
 | Shift-S | Record all the air, not just this station; again to save |
 | O | Choose a raw recording to play, or go back to the air |
 | G | Bring out the knobs, or put them away |
+| A | Keep an ear on this station while you go elsewhere, or take it back; with Shift, take all back |
+| Shift with a click | Hear that station too, without leaving yours, or stop hearing it |
 | K | Tie a knot at this station to keep it, or untie it |
 | N | Give this station a name, which also ties a knot; an empty one takes it back |
 | Hold R | Hear again what is under the pointer, up to 8 seconds back |
@@ -129,6 +132,23 @@ In a hunt, an open squelch counts as the usual one, or the hunt would never move
 `play --gain` is only for that time, and holds for every band until you turn the knob.
 In the command line, `./morcego knob` shows them all, and
 `./morcego knob gain auto` or `./morcego knob width usual` turns one.
+
+## Several at once
+
+Press A to leave an ear on a station, and go on to another: you hear both. Or hold Shift
+and click a signal to add it to the one you hear. A small bat hangs at each, awake while
+there is something to hear, and all you hear is orange. Shift-A goes back to one.
+
+The lowest station comes from the left and the highest from the right, as on the screen,
+so you can tell them apart with your eyes closed. This is best for voices: leave ears on
+a few walkie-talkie channels, or on a tower and its ground control, and the line above
+says who is speaking. Two FM stations at once is mostly noise, but try it.
+
+Up to 8 stations fit, all within the 1.8 MHz that the dongle hears at once. Going too far
+from one lets go of it, and so does a hunt. The ears share the band's squelch and width,
+a recording has everything you hear in it, and it all works inside a raw recording too.
+Everyone listening hears the same. In the command line, `./morcego also 89.5` adds one,
+`--off` takes it back, and without a station it lists them.
 
 ## Recording
 
@@ -241,7 +261,7 @@ Claude Code:
 
     claude mcp add morcego -- /path/to/morcego mcp
 
-It has eight tools: `status`, `scan`, `hunt`, `play`, `replay`, `adjust`, `mute` and `stop`. An agent
+It has nine tools: `status`, `scan`, `hunt`, `play`, `also`, `replay`, `adjust`, `mute` and `stop`. An agent
 gives orders but never keeps the sound going. If the radio is off, `play` opens
 the window, so there is always something you can close. Everyone listening sees
 which agent chose the station.
@@ -306,8 +326,8 @@ dongle itself, so it can't run while something is playing.
 11. Knobs: gain, squelch and width.
 12. Names for stations and channels.
 13. Raw recordings.
-14. Later: several signals at once,
-    media keys, opening at login, 8.33 kHz channels, ADS-B.
+14. Several signals at once.
+15. Later: media keys, opening at login, 8.33 kHz channels, ADS-B.
 
 macOS comes first, then Linux.
 

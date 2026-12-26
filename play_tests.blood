@@ -389,3 +389,81 @@ test "a new measure of the crystal counts only if it is sensible and different" 
     assert crystal(0, 48.2) == 48 && crystal(48, 49.0) == 48 && crystal(48, 45.0) == 45
     assert crystal(3, 900.0) == 3 && crystal(3, -900.0) == 3
 }
+
+test "several stations fit around a centre that is clear of all of them" {
+    // Staying put is best.
+    assert centre_among([98_300_000, 97_500_000], 98_000_000) == 98_000_000
+    let crowds: Vec<Vec<u32>> = [[98_300_000, 98_000_000], [98_000_000, 99_800_000], [98_000_000, 98_900_000, 99_800_000], [98_100_000, 97_900_000, 98_300_000, 98_500_000]]
+    for all in crowds {
+        let c = centre_among(all, 98_000_000)
+        for hz in all { assert (hz.to_i64() - c.to_i64()).abs() <= 900_000 }
+    }
+    let c = centre_among([98_300_000, 98_000_000], 98_000_000)
+    assert (98_300_000 - c.to_i64()).abs() >= 200_000 && (98_000_000 - c.to_i64()).abs() >= 200_000
+}
+
+test "the lowest station comes from the left and the highest from the right" {
+    let all: Vec<u32> = [462_600_000, 462_562_500, 462_700_000]
+    let (l, r) = placed(all, 462_562_500)
+    assert l > r * 4.0
+    let (ml, mr) = placed(all, 462_600_000)
+    assert (ml - mr).abs() < 0.001
+    let (hl, hr) = placed(all, 462_700_000)
+    assert hr > hl * 4.0
+}
+
+/// Speakers that notice the pitch on each side.
+priv layer morcego.speaker.Speaker.Ears(left: view std.cell.Cell<u64>, right: view std.cell.Cell<u64>, least: view std.cell.Cell<u64>): morcego.speaker.Speaker {
+    fn open(_rate: u32, _cushion: u64) -> morcego.speaker.Output { morcego.speaker.Output { handle: 1 } }
+    fn write(_out: morcego.speaker.Output, samples: [f32]) -> u64 {
+        let frames = samples.len() / 2
+        for (side, pitch) in [(0u64, left), (1, right)] {
+            let rises: u64 = 0
+            for i in 1..std.num.max(frames, 1) { if samples[2 * i - 2 + side] < 0.0 && samples[2 * i + side] >= 0.0 { rises += 1 } }
+            if frames > 0 { pitch.set(rises * 48_000 / frames) }
+        }
+        least.set(std.num.min(least.get(), frames))
+        frames
+    }
+    fn queued(_out: morcego.speaker.Output) -> u64 { 9_600 }
+    fn gaps(_out: morcego.speaker.Output) -> u64 { 0 }
+    fn close(move out: morcego.speaker.Output) { let morcego.speaker.Output { .. } = out }
+}
+
+test "an ear stays on one station while the other plays, each on its side, and changing places breaks nothing" {
+    let desk = morcego.desk.Desk.new()
+    let turn = std.cell.Cell.new<u64>(0)
+    let sent = std.cell.Cell.new<u64>(0)
+    let left = std.cell.Cell.new<u64>(0)
+    let right = std.cell.Cell.new<u64>(0)
+    let least = std.cell.Cell.new<u64>(100_000)
+    let good = std.cell.Cell.new<u64>(0)
+    let first = morcego.desk.Want { device: 0, station_hz: 98_000_000, gain: .Auto, deemphasis_us: 75, muted: false }
+    desk.want = .Some(first)
+    provide { morcego.radio.Radio.Whistles(sent), morcego.speaker.Speaker.Ears(left, right, least) } {
+        play(mut desk, first) { mut d =>
+            turn.set(turn.get() + 1)
+            let t = turn.get()
+            let apart = about(left.get(), 2_000) && about(right.get(), 3_000)
+            let ok = match t {
+                89 => about(left.get(), 3_000) && about(right.get(), 3_000),
+                100 => apart && d.now.ears.len() == 1 && !d.now.ears[0].quiet,
+                // Right after changing places too.
+                112 | 113 | 119 => apart && d.now.station_hz == 97_400_000 && d.now.ears.len() == 2,
+                130 => about(left.get(), 2_000) && about(right.get(), 2_000),
+                _ => false,
+            }
+            if ok { good.set(good.get() + 1) }
+            if t == 90 { d.ears = [97_400_000] }
+            if t == 110 && d.want is .Some(w) {
+                d.ears = [97_400_000, 98_000_000]
+                d.want = .Some(morcego.desk.Want { station_hz: 97_400_000, ..w })
+            }
+            if t == 120 { d.ears = [] }
+            if t == 90 || t == 110 || t == 120 { d.changed = true }
+            if t == 132 { d.want = .None }
+        }?
+    }
+    assert good.get() == 6
+    assert least.get() > 700
+}

@@ -327,6 +327,8 @@ pub fn draw(p: Panel, mut v: ui.View<Msg>) {
     v.key(.Char { ch: 'b' }, none, .Do(.Cross { up: true }))
     v.key(.Char { ch: 'b' }, ui.Mods { shift: true }, .Do(.Cross { up: false }))
     v.key(.Char { ch: 'k' }, none, .Do(.Knot))
+    v.key(.Char { ch: 'a' }, none, .Do(.Stay))
+    v.key(.Char { ch: 'a' }, ui.Mods { shift: true }, .Do(.Alone))
     v.key(.Char { ch: 'n' }, none, .Do(.Name))
     v.key(.Char { ch: 's' }, none, .Do(.Tape))
     v.key(.Char { ch: 's' }, ui.Mods { shift: true }, .Do(.Keep))
