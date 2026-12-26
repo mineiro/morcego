@@ -38,11 +38,6 @@ pub fn on(mut p: Pane, move m: morcego.app.Msg, move cmds: ui.Cmds<morcego.app.M
 
 priv fn mono() -> ui.Font { ui.Font { face: ui.FACE_TABULAR_MONO, size_pt: 13.0, explicit_face: true } }
 
-/// Distance between the marks on the ruler.
-priv fn ruler_step(span: f64) -> f64 {
-    if span > 1.2e6 { 200_000.0 } else if span > 5.0e5 { 100_000.0 } else { 50_000.0 }
-}
-
 pub fn draw(p: Pane, mut v: ui.View<morcego.app.Msg>) {
     let a = p.app
     let art = p.art
@@ -97,7 +92,7 @@ pub fn draw(p: Pane, mut v: ui.View<morcego.app.Msg>) {
                 if y < art.fall_h { playhead(a, mut v, e, fall_y + y) }
             }
             v.image("spectrum", ui.Size { w: vp.w, h: ruler_y }, art.spectrum)
-            let step = ruler_step(a.view.span)
+            let step = morcego.band.ruler_step(a.view.span)
             let mark = (a.view.lo / step).ceil() * step
             let pointed = a.pointed_hz ?? 0
             let i: u64 = 0
@@ -154,19 +149,11 @@ pub fn draw(p: Pane, mut v: ui.View<morcego.app.Msg>) {
     v.key(.Char { ch: 'w' }, ui.Mods { cmd: true }, .Quit)
 }
 
-/// Names on the band map: first what is under the pointer, then where you are, then whatever fits,
-/// strongest first.
+/// Names on the band map, as many as fit.
 priv fn map_labels(a: morcego.app.App, mut v: ui.View<morcego.app.Msg>, quiet: ui.StyleId, plain: ui.StyleId) {
     let w = v.vp().w
-    let order: Vec<u32> = []
-    if a.surveyed_hz is .Some(hz) { order.push(hz) }
-    order.push(a.station_hz)
-    for k in a.book.knots { order.push(k) }
-    let found = a.book.found.clone()
-    found.sort_by { x, y => if x.db > y.db { .Less } else if x.db < y.db { .Greater } else { .Equal } }
-    for f in found { order.push(f.hz) }
     let taken: Vec<f32> = []
-    for hz in order {
+    for hz in a.named() {
         let x = std.f32.clamp((morcego.paint.on_map(hz.to_f64()) * w.to_f64()).to_f32(), 22.0, w - 26.0)
         if taken.any({ t => (t - x).abs() < 34.0 }) { continue }
         v.col_ix(taken.len(), ui.Box { pad: ui.Insets { left: x - 15.0, top: morcego.paint.MAP_H.to_f32() + 2.0, right: 0.0, bottom: 0.0 } }) { mut v =>

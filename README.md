@@ -7,8 +7,8 @@ It is a calmer, more modern take on what
 [SDR++](https://github.com/AlexandreRouma/SDRPlusPlus) does: one large spectrum
 and waterfall, direct manipulation, and settings that stay hidden until needed.
 
-**Status:** plays FM stations live, in mono, in a window with a spectrum and
-waterfall or from the command line. Also records from the dongle, finds signals
+**Status:** plays FM stations live, in mono, with a spectrum and waterfall, in a
+window or a terminal. Works from the command line and for agents too. Also records from the dongle, finds signals
 in recordings and turns them into WAV files.
 
 ## Try it
@@ -16,6 +16,7 @@ in recordings and turns them into WAV files.
 ```sh
 blood build
 ./morcego                                          # the window
+./morcego tui                                      # the same, in this terminal
 ./morcego scan                                     # find stations
 ./morcego devices
 ./morcego play 88900000                            # Ctrl-C stops
@@ -65,6 +66,15 @@ station you were on. While you hold R, move the pointer to go to another moment
 or another station. Away from the waterfall, R repeats the last 4 seconds. The
 sound is shared, so everyone hears the replay.
 
+## The terminal
+
+`./morcego tui` has the same bat, waterfall, mouse and keys, and Q quits. It needs
+at least 60 by 20 characters, and looks best at 100 by 36 or more, in a terminal
+with 24-bit colour. Both can be open at once, and they share the sound.
+
+Few terminals report when a key is released. In the others, a replay ends a moment
+after R stops repeating.
+
 ## Agents
 
 `./morcego mcp` is an MCP server on standard input and output. To add it to
@@ -103,8 +113,12 @@ dongle itself, so it can't run while something is playing.
 - `past.blood`: the last seconds of raw samples, for replays.
 - `agent.blood`: the MCP server.
 - `find.blood`, `book.blood`: finding stations, and remembering them.
+- `app.blood`: what a front end shows and what each action does, for the window and the terminal.
+- `seat.blood`: a front end's connection to the helper, and what it remembers.
 - `paint.blood`, `screen.blood`: the window's pictures, contents and input, testable without a window.
-- `window.blood`, `native/comfort_macos.c`: the window itself.
+- `term.blood`: the terminal interface.
+- `window.blood`: the window itself.
+- `comfort.blood`, `native/comfort_macos.c`: the accent colour and Reduce Motion.
 - `main.blood`: the command line.
 
 ## Roadmap

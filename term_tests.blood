@@ -1,0 +1,129 @@
+/// Drives the real terminal screen with keys and clicks, with no terminal, helper or dongle.
+namespace morcego.term
+
+priv struct Rig { t: Term, s: terminal.Screen, now: u64 }
+
+priv fn rig(w: u16, h: u16) -> Rig {
+    let app = morcego.app.App.new(NAME, .Some(98_300_000))
+    let r = Rig { t: Term.new(move app), s: terminal.Screen.new(terminal.Look { theme: ui.tokens.Theme.Dark, depth: terminal.ColorDepth.Truecolor }, w, h), now: 1 }
+    r.t.app.hear(.State { state: morcego.wire.State { playing: true, station_hz: 98_300_000, centre_hz: 98_000_000, listeners: 1, tuned_by: NAME } })
+    r.t.app.outbox.clear()
+    r.t.paint(mut r.s.grid)
+    r
+}
+
+/// Sends what a terminal would, and returns whether to stay.
+priv fn Rig.send(mut r: Rig, bytes: str, releases: bool = false) -> bool {
+    let stay = true
+    r.s.keys_from_start()
+    loop {
+        let ev = r.s.read_event_at(std.bytes.of_str(bytes), r.now)
+        if ev is .None { break }
+        stay = r.t.hear(ev, r.now, releases) && stay
+    }
+    r.t.paint(mut r.s.grid)
+    stay
+}
+
+priv fn Rig.row(r: Rig, y: u64) -> str {
+    let out = ""
+    for x in 0..r.s.grid.cols { out.push(terminal.cell_text(r.s.grid, x, y)) }
+    out
+}
+
+priv fn Rig.asked(mut r: Rig) -> Vec<morcego.wire.Request> { std.mem.take(mut r.t.app.outbox) }
+
+/// A mouse report at a cell, counted from 0.
+priv fn mouse(button: u64, x: u64, y: u64, up: bool = false) -> str { "\u{1b}[<$button;${x + 1};${y + 1}${if up { "m" } else { "M" }}" }
+
+test "keys tune, mute and quit" {
+    let r = rig(120, 44)
+    let _ = r.send("\u{1b}[C")
+    assert r.asked() == [.Tune { station_hz: 98_400_000 }]
+    let _ = r.send("889")
+    assert r.t.app.number() == "889_"
+    let _ = r.send("\r")
+    assert r.asked() == [.Tune { station_hz: 88_900_000 }]
+    let _ = r.send(" ")
+    assert r.asked() == [.Mute { on: true }]
+    assert r.send("x") && !r.send("q") && !r.send("\u{3}")
+}
+
+test "a click tunes to the signal under it, and on the band map to the station near it" {
+    let r = rig(120, 44)
+    // 98 MHz is in the middle of a view 2.048 MHz wide.
+    let x = ((97.5f64 - 98.0) / 2.048 * 120.0 + 60.0).to_u64()
+    let _ = r.send(mouse(0, x, r.t.plan.stage_y + 12))
+    let _ = r.send(mouse(0, x, r.t.plan.stage_y + 12, true))
+    assert r.asked() == [.Tune { station_hz: 97_500_000 }]
+    r.t.app.book.found.push(morcego.find.Found { hz: 88_900_000, db: 40.0 })
+    let _ = r.send(mouse(0, (morcego.paint.on_map(88_900_000.0) * 119.0).to_u64() + 1, r.t.plan.map_y))
+    assert r.asked() == [.Tune { station_hz: 88_900_000 }]
+    // The number and the keys aren't for clicking.
+    let _ = r.send(mouse(0, 4, 2))
+    let _ = r.send(mouse(0, 4, 43))
+    assert r.asked().is_empty()
+}
+
+/// Gives the waterfall 4 seconds of quiet.
+priv fn Rig.listen(mut r: Rig) {
+    let db: Vec<f32> = Vec.filled(morcego.play.BINS, -90.0)
+    for i in 0..250u64 { r.t.app.heard.push(98_000_000, 98_300_000, false, db, (i + 1) * 32_768) }
+}
+
+test "holding r replays until its release, or until its repeats stop" {
+    let r = rig(120, 44)
+    r.listen()
+    let _ = r.send("\u{1b}[114u", true)
+    assert r.asked().len() == 1 && r.t.app.echo.is_some()
+    r.now += 5_000_000_000
+    r.t.tick(r.now)
+    assert r.t.app.echo.is_some()
+    let _ = r.send("\u{1b}[114;1:3u", true)
+    assert r.asked() == [.Live]
+
+    let _ = r.send("r")
+    for _ in 0..20u64 {
+        r.now += 80_000_000
+        r.t.tick(r.now)
+        let _ = r.send("r")
+    }
+    assert r.asked().len() == 1
+    r.now += 300_000_000
+    r.t.tick(r.now)
+    assert r.asked() == [.Live]
+}
+
+test "it draws at any size" {
+    for (w, h) in [(1u16, 1u16), (60, 20), (61, 29), (80, 24), (100, 30), (300, 100), (20, 90)] {
+        let r = rig(w, h)
+        r.t.app.book.found.push(morcego.find.Found { hz: 76_000_000, db: 90.0 })
+        r.t.app.book.found.push(morcego.find.Found { hz: 108_000_000, db: 6.0 })
+        r.listen()
+        r.t.app.pointed_hz = .Some(97_000_000)
+        r.t.app.wanted_hz = .Some(99_000_000)
+        r.t.app.state.echo = .Some(morcego.wire.Echo { station_hz: 99_000_000, behind: 1_000_000 })
+        for hz in [90_000_000.0f64, 97_000_000.0, 98_000_000.0, 99_020_000.0, 105_000_000.0] {
+            r.t.app.bat_hz = hz
+            for flying in [false, true] {
+                r.t.app.flying = flying
+                r.t.paint(mut r.s.grid)
+            }
+        }
+        r.t.app.state.scanning = true
+        r.t.app.reached_hz = .Some(100_000_000)
+        r.t.app.calling = 3.0
+        r.t.paint(mut r.s.grid)
+        let last = r.row(h.to_u64() - 1)
+        assert last.contains("step") == (w >= 60 && h >= 20)
+    }
+}
+
+test "a long complaint stays on screen" {
+    let r = rig(60, 20)
+    r.t.app.trouble = "é".repeat(200)
+    r.t.app.state.tuned_by = "someone with a very long name indeed"
+    r.t.paint(mut r.s.grid)
+    assert r.row(3).contains("éé")
+    assert r.row(1).contains("tuned by")
+}

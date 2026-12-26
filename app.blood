@@ -419,3 +419,16 @@ pub fn App.aside(a: App) -> str {
     if !a.state.tuned_by.is_empty() && a.state.tuned_by != a.name { return "tuned by ${a.state.tuned_by}" }
     if a.state.listeners > 1 { "${a.state.listeners} listening" } else if a.playing_hz().is_some() { "live" } else { "" }
 }
+
+/// The stations to name on the band map, the most important first: what is under the pointer, where
+/// you are, the knots, and then the strongest.
+pub fn App.named(a: App) -> Vec<u32> {
+    let order: Vec<u32> = []
+    if a.surveyed_hz is .Some(hz) { order.push(hz) }
+    order.push(a.station_hz)
+    for k in a.book.knots { order.push(k) }
+    let found = a.book.found.clone()
+    found.sort_by { x, y => if x.db > y.db { .Less } else if x.db < y.db { .Greater } else { .Equal } }
+    for f in found { order.push(f.hz) }
+    order
+}

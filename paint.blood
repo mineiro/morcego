@@ -33,6 +33,12 @@ pub fn Pix.new(w: u64, h: u64) -> Pix { Pix { w, h, px: Vec.filled(w * h * 4, 0)
 
 pub fn Pix.clear(mut p: Pix) { for x in mut p.px { x = 0 } }
 
+/// The colour of a pixel, whatever its alpha.
+pub fn Pix.rgb(p: Pix, x: u64, y: u64) -> u32 {
+    let at = (y * p.w + x) * 4
+    (p.px[at].to_u32() << 16) | (p.px[at + 1].to_u32() << 8) | p.px[at + 2].to_u32()
+}
+
 /// A square dot; big ones lose their corners and look round.
 pub fn Pix.dot(mut p: Pix, x: i64, y: i64, size: i64, rgb: u32, a: f32) {
     let alpha = (std.f32.clamp(a, 0.0, 1.0) * 255.0).to_u8()
@@ -51,7 +57,8 @@ pub fn Pix.dot(mut p: Pix, x: i64, y: i64, size: i64, rgb: u32, a: f32) {
     }
 }
 
-priv fn glyph(c: u8) -> [u8; 7] {
+/// The rows of a character, 5 dots wide.
+pub fn glyph(c: u8) -> [u8; 7] {
     match c {
         '0' => [14, 27, 27, 27, 27, 27, 14],
         '1' => [12, 28, 12, 12, 12, 12, 30],
@@ -100,23 +107,30 @@ priv const WINGS_DOWN: [str; 10] = ["  #", "  ##", "####", "#o#####", "#########
 @derive(Copy, Eq)
 pub enum Pose { Asleep, Awake, WingsUp, WingsDown }
 
-pub fn bat(mut p: Pix, pose: Pose, accent: u32) {
-    p.clear()
-    let mid = BAT_W.to_i64()
+/// One dot of the bat. `x` counts from its middle: 0 is the first to the right, -1 the first to the left.
+@derive(Copy)
+pub struct Speck { pub x: i64, pub y: i64, pub rgb: u32, pub light: f32 }
+
+pub fn specks(pose: Pose, accent: u32) -> Vec<Speck> {
+    let out: Vec<Speck> = []
     let flying = (pose is .WingsUp) || (pose is .WingsDown)
-    let rows: u64 = if flying { 10 } else { 19 }
-    let top: i64 = match pose { .WingsUp => 40, .WingsDown => 26, _ => 0 }
-    for y in 0..rows {
+    for y in 0..(if flying { 10u64 } else { 19 }) {
         let line: str = match pose { .WingsUp => WINGS_UP[y].clone(), .WingsDown => WINGS_DOWN[y].clone(), _ => HANG[y].clone() }
         for x in 0..line.len() {
             let c = line.byte(x)
             if c == ' ' { continue }
             let rgb = if pose is .Asleep { DIM } else if c == 'o' { accent } else { MOON }
             let light: f32 = match c { '+' => 0.55, '-' => 0.25, _ => 1.0 }
-            let out = x.to_i64() * BAT_CELL
-            for left in [mid + out, mid - out - BAT_CELL] { p.dot(left, top + y.to_i64() * BAT_CELL, BAT_CELL - 2, rgb, light) }
+            for side in [x.to_i64(), -1 - x.to_i64()] { out.push(Speck { x: side, y: y.to_i64(), rgb, light }) }
         }
     }
+    out
+}
+
+pub fn bat(mut p: Pix, pose: Pose, accent: u32) {
+    p.clear()
+    let top: i64 = match pose { .WingsUp => 40, .WingsDown => 26, _ => 0 }
+    for s in specks(pose, accent) { p.dot(BAT_W.to_i64() + s.x * BAT_CELL, top + s.y * BAT_CELL, BAT_CELL - 2, s.rgb, s.light) }
 }
 
 priv fn channel(rgb: u32, shift: u32) -> f32 { ((rgb >> shift) & 255).to_f32() }
@@ -139,38 +153,47 @@ pub fn ramps(accent: u32) -> Vec<u8> {
     out
 }
 
-/// The waterfall. It only draws the lines it hasn't drawn yet, unless the view moved.
+/// The waterfall. It only draws the lines it hasn't drawn yet, unless the view moved. Each row of
+/// pixels blends `every` lines.
 pub struct Fall {
     pub pix: Pix
     priv ramp: Vec<u8>
     priv view: morcego.band.View
+    priv every: u64
+    /// Rows ever drawn.
     priv count: u64
 }
 
-pub fn Fall.new(accent: u32) -> Fall { Fall { pix: Pix.new(1, 1), ramp: ramps(accent), view: morcego.band.View.around(0), count: 0 } }
+pub fn Fall.new(accent: u32) -> Fall { Fall { pix: Pix.new(1, 1), ramp: ramps(accent), view: morcego.band.View.around(0), every: 1, count: 0 } }
 
-pub fn Fall.draw(mut f: Fall, heard: morcego.band.Heard, v: morcego.band.View, w: u64, h: u64) {
-    let fresh = heard.count - std.num.min(f.count, heard.count)
-    let all = v != f.view || w != f.pix.w || h != f.pix.h || fresh >= h
+pub fn Fall.draw(mut f: Fall, heard: morcego.band.Heard, v: morcego.band.View, w: u64, h: u64, every: u64) {
+    let count = heard.count / every
+    let fresh = count - std.num.min(f.count, count)
+    let all = v != f.view || every != f.every || w != f.pix.w || h != f.pix.h || fresh >= h
     if w != f.pix.w || h != f.pix.h { f.pix = Pix.new(w, h) }
     if !all && fresh > 0 { f.pix.px.copy_within(fresh * w * 4, 0, (h - fresh) * w * 4) }
+    f.every = every
     for y in 0..(if all { h } else { fresh }) { f.line(heard, v, y) }
     f.view = v
-    f.count = heard.count
+    f.count = count
 }
 
 priv fn Fall.line(mut f: Fall, heard: morcego.band.Heard, v: morcego.band.View, y: u64) {
     let w = f.pix.w
     let step = v.span / w.to_f64()
-    let line = heard.line(y)
+    // Rows blend whole groups of lines, so what is drawn never changes as it falls.
+    let youngest = heard.count % f.every + y * f.every
+    let lines: Vec<morcego.band.Line> = []
+    for i in 0..f.every { if heard.line(youngest + i) is .Some(l) { lines.push(l) } }
     for x in 0..w {
+        let hz = v.lo + step * x.to_f64()
         let shade: u64 = 0
-        if line is .Some(l) {
-            let hz = v.lo + step * x.to_f64()
-            shade = (heard.shade(l, hz, hz + step) ?? 0).to_u64()
-            // Only what was heard at that moment is in the accent.
-            if l.station_hz != 0 && (hz - l.station_hz.to_f64()).abs() < morcego.fm.HALF_CHANNEL_HZ { shade += 256 }
-        }
+        for l in lines { shade += (heard.shade(l, hz, hz + step) ?? 0).to_u64() }
+        shade /= f.every
+        // Coarse pixels show the brightest of many bins, which would all glow white.
+        if f.every > 1 { shade = shade * 3 / 4 }
+        // Only what was heard at that moment is in the accent.
+        if !lines.is_empty() && lines[0].station_hz != 0 && (hz - lines[0].station_hz.to_f64()).abs() < morcego.fm.HALF_CHANNEL_HZ { shade += 256 }
         let at = (y * w + x) * 4
         for c in 0..4u64 { f.pix.px[at + c] = f.ramp[shade * 4 + c] }
     }
@@ -181,7 +204,8 @@ pub const SPECTRUM_H: u64 = 264
 pub const PERCH_H: u64 = 104
 
 priv const PITCH: u64 = 8
-priv const TALLEST_DB: f32 = 50.0
+/// The signal that fills the spectrum.
+pub const TALLEST_DB: f32 = 50.0
 
 /// Height of the band map in points, without its labels.
 pub const MAP_H: u64 = 26

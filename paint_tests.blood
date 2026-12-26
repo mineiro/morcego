@@ -7,11 +7,11 @@ test "scrolling the waterfall gives the same picture as drawing it all" {
     for i in 0..60u64 {
         let station: u32 = if i < 30 { 98_300_000 } else { 97_500_000 }
         h.push(98_000_000, station, i % 7 == 0, morcego.band.scenery(98_000_000, 98_300_000, 10.0 + (i % 13).to_f32()))
-        if i % 4 == 0 { step.draw(h, v, 200, 40) }
+        if i % 4 == 0 { step.draw(h, v, 200, 40, 1) }
     }
-    step.draw(h, v, 200, 40)
+    step.draw(h, v, 200, 40, 1)
     let whole = Fall.new(FRUIT)
-    whole.draw(h, v, 200, 40)
+    whole.draw(h, v, 200, 40, 1)
     assert step.pix.px == whole.pix.px
 }
 
@@ -22,7 +22,7 @@ test "only what was heard at that moment is in the accent" {
     h.push(98_000_000, 98_300_000, true, db)
     h.push(98_000_000, 97_500_000, false, db)
     let f = Fall.new(FRUIT)
-    f.draw(h, morcego.band.View.around(98_000_000), 2048, 3)
+    f.draw(h, morcego.band.View.around(98_000_000), 2048, 3, 1)
     // Column of 98.3 MHz: listening elsewhere, muted, listening.
     let blue: Vec<u8> = []
     for y in 0..3u64 { blue.push(f.pix.px[(y * 2048 + 1324) * 4 + 2]) }

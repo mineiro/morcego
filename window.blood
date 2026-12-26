@@ -1,11 +1,6 @@
 /// The window itself: moves news from the helper to `screen`, and pictures to the display.
 namespace morcego.window
 
-pub extern service ComfortSys {
-    priv fn reduce_motion() -> i32 = "morcego_reduce_motion";
-    priv fn accent() -> i32 = "morcego_accent";
-}
-
 @derive(Copy, Eq, Show)
 pub enum Error { NoWindow }
 
@@ -17,11 +12,6 @@ pub struct Options {
 }
 
 bundle Local = { std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Unix }
-
-priv fn accent() -> u32 needs { ComfortSys } {
-    let picked = ComfortSys.accent()
-    morcego.paint.accent(if picked < 0 { .None } else { .Some(picked.to_u32()) })
-}
 
 /// The pictures on display, uploaded when they change.
 priv struct Easel {
@@ -42,7 +32,7 @@ priv fn Easel.paint(mut e: Easel, mut p: morcego.screen.Pane, mut sh: ui.Window,
     let w = std.f32.max(size.w, 64.0).to_u64()
     p.art.fall_h = std.f32.max(size.h - morcego.screen.HEAD_H - morcego.screen.FOOT_H - morcego.screen.RULER_H - morcego.screen.BAND_H - morcego.paint.SPECTRUM_H.to_f32(), 60.0)
     p.app.fall_lines = std.num.min(p.art.fall_h.to_u64(), morcego.band.LINES)
-    e.fall.draw(p.app.heard, p.app.view, w, p.app.fall_lines)
+    e.fall.draw(p.app.heard, p.app.view, w, p.app.fall_lines, 1)
     p.art.fall = sh.replace_image(p.art.fall, e.fall.pix.px, e.fall.pix.w, e.fall.pix.h)
 
     if e.spectrum.w != w * 2 { e.spectrum = morcego.paint.Pix.new(w * 2, morcego.paint.SPECTRUM_H * 2) }
@@ -71,13 +61,13 @@ priv fn Easel.paint(mut e: Easel, mut p: morcego.screen.Pane, mut sh: ui.Window,
     }
 }
 
-pub fn run(place: morcego.helper.Place, o: Options) needs { Local, ComfortSys, ui.WindowHost } fails { Error, std.sys.IoError } {
+pub fn run(place: morcego.helper.Place, o: Options) needs { Local, morcego.comfort.ComfortSys, ui.WindowHost } fails { Error, std.sys.IoError } {
     let sh = ui.Window.open(1180.0, 760.0, "Morcego", .Dark, ui.SurfaceMode.Standard { unified_toolbar: true, min_w_pt: 760.0, min_h_pt: 560.0 })
     if !sh.is_open() { fail .NoWindow }
     defer sh.close()
     let w = ui.Scene.open<morcego.app.Msg>(256, 1180.0, 760.0)
     let p = morcego.screen.Pane { app: morcego.seat.open(place, morcego.screen.NAME, o.station_hz) }
-    let easel = Easel.new(accent())
+    let easel = Easel.new(morcego.comfort.accent())
     p.app.accent = easel.accent
     let events: buf<ui.engine.HostEvent> = std.buf.filled<ui.engine.HostEvent>(16, ui.engine.HostEvent { kind: 0u32, mods: 0u32, a: 0, b: 0, t_ns: 0u64 })
     let line: Option<morcego.client.Line> = .None
@@ -94,8 +84,8 @@ pub fn run(place: morcego.helper.Place, o: Options) needs { Local, ComfortSys, u
         let seconds = std.f64.min((now - before).to_f64() / 1.0e9, 0.05)
         before = now
         if now >= comfort_at {
-            p.app.calm = ComfortSys.reduce_motion() != 0
-            let picked = accent()
+            p.app.calm = morcego.comfort.calm()
+            let picked = morcego.comfort.accent()
             if picked != easel.accent {
                 easel.accent = picked
                 p.app.accent = picked

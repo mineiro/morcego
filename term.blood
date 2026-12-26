@@ -1,0 +1,502 @@
+/// The terminal front end: `app` drawn with characters, and which click or key means what.
+namespace morcego.term
+
+/// How this front end signs its requests.
+pub const NAME: str = "morcego terminal"
+
+@derive(Copy, Eq, Show)
+pub enum Error { NoTerminal }
+
+bundle Local = { std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Unix }
+bundle Tty = { std.os.ExitCleanup, std.os.Libc, terminal.HostSys }
+
+priv const LEAST_W: u64 = 60
+priv const LEAST_H: u64 = 20
+
+/// How close to a station on the band map a click has to be, in columns.
+priv const NEAR: f32 = 1.5
+
+/// Between frames. Terminals are slow, and text can't show more anyway.
+priv const FRAME_NS: u64 = 33_000_000
+
+/// What the waterfall should span, about 8 seconds: as far back as a replay can go.
+priv const FALL_LINES: u64 = 500
+
+/// A terminal that doesn't report releases repeats a held key instead. The first repeat takes a while.
+priv const FIRST_REPEAT_NS: u64 = 700_000_000
+priv const NEXT_REPEAT_NS: u64 = 250_000_000
+
+/// Which rows hold what.
+priv struct Plan {
+    w: u64
+    h: u64
+    top: u64
+    map_y: u64
+    stage_y: u64
+    /// Rows for the bat, and for the signals below it.
+    perch: u64
+    peaks: u64
+    ruler_y: u64
+    fall_y: u64
+    fall_h: u64
+}
+
+priv fn Plan.of(w: u64, h: u64) -> Plan {
+    let top: u64 = if h >= 30 { 1 } else { 0 }
+    let map_y = top + 5
+    let stage_y = map_y + 3
+    // Below the map there are also the ruler and the keys.
+    let rest = h - std.num.min(stage_y + 2, h)
+    let perch: u64 = if rest >= 24 { 10 } else { 5 }
+    let peaks = std.num.clamp(rest / 5, 2, 9)
+    let ruler_y = stage_y + perch + peaks
+    let fall_y = ruler_y + 1
+    Plan { w, h, top, map_y, stage_y, perch, peaks, ruler_y, fall_y, fall_h: h - std.num.min(fall_y + 1, h) }
+}
+
+priv fn Plan.fits(p: Plan) -> bool { p.w >= LEAST_W && p.h >= LEAST_H }
+
+/// Where the pointer is.
+@derive(Copy, Eq)
+priv enum Place { Nowhere, Map, Stage }
+
+pub struct Term {
+    pub app: morcego.app.App
+    priv plan: Plan
+    priv fall: morcego.paint.Fall
+    /// There are no colours.
+    pub plain: bool = false
+    priv over: Place = .Nowhere
+    priv dragging: bool = false
+    /// When to take R as let go, or 0 to wait for the terminal to say so.
+    priv until: u64 = 0
+}
+
+pub fn Term.new(move app: morcego.app.App) -> Term { Term { app: move app, plan: Plan.of(0, 0), fall: morcego.paint.Fall.new(morcego.paint.FRUIT) } }
+
+/// Draws with `accent` from now on.
+pub fn Term.dress(mut t: Term, accent: u32) {
+    if t.app.accent == accent { return }
+    t.app.accent = accent
+    t.fall = morcego.paint.Fall.new(accent)
+    t.app.dirty = true
+}
+
+/// A colour seen through the night.
+priv fn shade(rgb: u32, light: f32) -> u32 {
+    let out: u32 = 0
+    for shift in [16u32, 8, 0] {
+        let low = ((morcego.paint.NIGHT >> shift) & 255).to_f32()
+        let high = ((rgb >> shift) & 255).to_f32()
+        out |= (low + (high - low) * std.f32.clamp(light, 0.0, 1.0)).to_u32() << shift
+    }
+    out
+}
+
+priv fn on_night(rgb: u32) -> terminal.Style { terminal.style_fg_bg(terminal.hex_color(rgb), terminal.hex_color(morcego.paint.NIGHT)) }
+
+/// Two square pixels in one cell. Without colours, anything that isn't the night is solid.
+priv fn pair(mut g: terminal.Grid, col: u64, row: u64, upper: u32, lower: u32, plain: bool) {
+    let night = morcego.paint.NIGHT
+    let (c, ink, back): (u32, u32, u32) = if upper == night && lower == night { (32, upper, night) }
+        else if upper == lower || (plain && upper != night && lower != night) { (0x2588, upper, night) }
+        else if upper == night { (0x2584, lower, night) }
+        else { (0x2580, upper, lower) }
+    terminal.put_char(mut g, col, row, std.text.Char(c), terminal.style_fg_bg(terminal.hex_color(ink), terminal.hex_color(back)))
+}
+
+/// Dots finer than cells, 2 by 4 in each. A cell has one colour, that of its last dot.
+priv struct Dots { w: u64, h: u64, masks: Vec<u8>, inks: Vec<u32> }
+
+priv fn Dots.new(w: u64, h: u64) -> Dots { Dots { w, h, masks: Vec.filled(w * h, 0), inks: Vec.filled(w * h, 0) } }
+
+priv fn Dots.dot(mut d: Dots, x: i64, y: i64, ink: u32) {
+    if x < 0 || y < 0 || x >= d.w.to_i64() * 2 || y >= d.h.to_i64() * 4 { return }
+    let at = (y.to_u64() / 4) * d.w + x.to_u64() / 2
+    d.masks[at] |= 1u8 << (y.to_u64() % 4 * 2 + x.to_u64() % 2).to_u8()
+    d.inks[at] = ink
+}
+
+priv fn Dots.draw(d: Dots, mut g: terminal.Grid, top: u64) {
+    for row in 0..d.h {
+        for col in 0..d.w {
+            let at = row * d.w + col
+            if d.masks[at] == 0 { continue }
+            let c = if g.glyphs is .Ascii { terminal.ascii_dots_char(d.masks[at]) } else { terminal.braille_char(d.masks[at]) }
+            terminal.put_char(mut g, col, top + row, std.text.Char(c), on_night(d.inks[at]))
+        }
+    }
+}
+
+/// Draws everything for a terminal the size of `g`.
+pub fn Term.paint(mut t: Term, mut g: terminal.Grid) {
+    t.plan = Plan.of(g.cols, g.rows)
+    terminal.hide_cursor(mut g)
+    terminal.fill_rect(mut g, terminal.rect(0, 0, g.cols, g.rows), std.text.Char(32), on_night(morcego.paint.NIGHT))
+    if !t.plan.fits() {
+        let _ = terminal.put_str_clipped(mut g, 1, g.rows / 2, g.cols, "a little more room, please.", on_night(morcego.paint.DIM))
+        return
+    }
+    t.head(mut g)
+    t.map(mut g)
+    t.stage(mut g)
+    t.ruler(mut g)
+    t.waterfall(mut g)
+    t.foot(mut g)
+}
+
+priv fn Term.head(t: Term, mut g: terminal.Grid) {
+    let a = t.app
+    let top = t.plan.top
+    let number = a.number()
+    let ink = if a.typed.is_empty() { morcego.paint.MOON } else { a.accent }
+    for i in 0..number.len() {
+        let dots = morcego.paint.glyph(number.byte(i))
+        for row in 0..4u64 {
+            for x in 0..5u64 {
+                let column = (4 - x).to_u8()
+                let upper = if (dots[row * 2] >> column) & 1 == 1 { ink } else { morcego.paint.NIGHT }
+                let lower = if row < 3 && (dots[row * 2 + 1] >> column) & 1 == 1 { ink } else { morcego.paint.NIGHT }
+                pair(mut g, 2 + i * 6 + x, top + row, upper, lower, t.plain)
+            }
+        }
+    }
+    let x = 2 + number.len() * 6 + 1
+    let _ = terminal.put_str(mut g, x, top + 2, "MHz", on_night(morcego.paint.MOON))
+    let _ = terminal.put_str_fit(mut g, x, top + 3, t.plan.w - x - 1, a.caption(), on_night(morcego.paint.DIM), .Right)
+    let tag = " MORCEGO "
+    let _ = terminal.put_str(mut g, t.plan.w - 2 - tag.len(), top, tag, terminal.style_fg_bg(terminal.hex_color(morcego.paint.NIGHT), terminal.hex_color(morcego.paint.MOON)))
+    let aside = a.aside()
+    let room = t.plan.w - x - 6
+    let wide = std.num.min(std.text.str_width(aside), room)
+    let _ = terminal.put_str_fit(mut g, t.plan.w - 2 - wide, top + 1, wide, aside, on_night(morcego.paint.DIM), .Right)
+}
+
+/// The column of a frequency on the band map.
+priv fn Plan.on_map(p: Plan, hz: f64) -> u64 { (morcego.paint.on_map(hz) * (p.w - 1).to_f64()).round().to_u64() }
+
+/// The whole band as a wire, with the stations standing on it.
+priv fn Term.map(t: Term, mut g: terminal.Grid) {
+    let a = t.app
+    let p = t.plan
+    let mark = if a.playing_hz().is_some() { a.accent } else { morcego.paint.MOON }
+    let from = p.on_map(a.view.goal)
+    let to = p.on_map(a.view.goal + a.view.span)
+    let head = p.on_map((a.reached_hz ?? morcego.find.HIGH_HZ).to_f64())
+    for x in 0..p.w {
+        let light: f32 = if a.reached_hz.is_some() { if x <= head { 0.8 } else { 0.2 } } else if x >= from && x <= to { 0.9 } else { 0.35 }
+        terminal.put_braille(mut g, x, p.map_y + 1, 0x03, on_night(shade(morcego.paint.MOON, light)))
+    }
+    for f in a.book.found {
+        let ink = if f.hz == a.station_hz { mark } else { morcego.paint.MOON }
+        terminal.put_eighth_v(mut g, p.on_map(f.hz.to_f64()), p.map_y, std.f32.clamp(f.db / 5.0, 1.0, 8.0).to_u8(), on_night(ink))
+    }
+    if a.reached_hz.is_none() { terminal.put_braille(mut g, p.on_map(a.station_hz.to_f64()), p.map_y + 1, 0x0F, on_night(mark)) }
+    for k in a.book.knots { terminal.put_braille(mut g, p.on_map(k.to_f64()), p.map_y + 1, 0xFF, on_night(if k == a.station_hz { mark } else { morcego.paint.MOON })) }
+    let taken: Vec<u64> = []
+    for hz in a.named() {
+        let x = std.num.clamp(p.on_map(hz.to_f64()), 3, p.w - 4)
+        if taken.any({ o => std.num.max(o, x) - std.num.min(o, x) < 7 }) { continue }
+        let name = morcego.app.mhz(hz)
+        let ink = if hz == a.station_hz || a.surveyed_hz == .Some(hz) { morcego.paint.MOON } else { morcego.paint.DIM }
+        let _ = terminal.put_str(mut g, x - name.len() / 2, p.map_y + 2, name, on_night(ink))
+        taken.push(x)
+    }
+}
+
+/// The wire, the bat, and the signals under it.
+priv fn Term.stage(t: Term, mut g: terminal.Grid) {
+    let a = t.app
+    let p = t.plan
+    let d = Dots.new(p.w, p.perch + p.peaks)
+    let wide = (p.w * 2).to_f64()
+    let floor = (d.h * 4).to_i64()
+    let tall = (p.peaks * 4).to_f32()
+    for x in 0..(p.w * 2).to_i64() {
+        d.dot(x, 0, shade(morcego.paint.MOON, 0.35))
+        let hz = a.view.hz(x.to_f64() / wide)
+        let lit = a.heard.level_between(hz, hz + a.view.span / wide) / morcego.paint.TALLEST_DB * tall
+        let mine = a.playing_hz() is .Some(s) && (hz - s.to_f64()).abs() < morcego.fm.HALF_CHANNEL_HZ
+        for r in 0..std.f32.clamp(lit, 0.0, tall).to_i64() {
+            let near = 1.0 - (lit - r.to_f32()) / (tall * 0.9)
+            d.dot(x, floor - 1 - r, shade(if mine { a.accent } else { morcego.paint.MOON }, 0.25 + 0.75 * near * near))
+        }
+    }
+    for (hz, ink) in [(a.pointed_hz, shade(morcego.paint.MOON, 0.45)), (a.wanted_hz, a.accent)] {
+        let .Some(at) = hz else { continue }
+        let x = (a.view.across(at.to_f64()) * wide).to_i64()
+        for y in (p.perch * 4).to_i64()..floor { if y % 2 == 0 { d.dot(x, y, ink) } }
+    }
+    let mid = a.view.across(a.bat_hz) * wide
+    if a.state.scanning && !a.calm { calls(mut d, mid, (p.perch * 2).to_f64(), a.calling) }
+    let pose = a.pose()
+    let small = p.perch < 10
+    let drop: i64 = match pose { .WingsUp => 4, .WingsDown => 3, _ => 1 }
+    let inside = mid > -4.0 && mid < wide + 4.0
+    if small && inside {
+        let half: i64 = if (pose is .WingsUp) || (pose is .WingsDown) { 14 } else { 6 }
+        let at = std.num.clamp(mid.to_i64(), half, (p.w * 2).to_i64() - half)
+        // The eyes come last, to colour their cells.
+        for eyes in [false, true] {
+            for s in morcego.paint.specks(pose, a.accent) { if s.light > 0.3 && (s.rgb == a.accent) == eyes { d.dot(at + s.x, drop + s.y, shade(s.rgb, 0.5 + s.light / 2.0)) } }
+        }
+    }
+    d.draw(mut g, p.stage_y)
+    if !small && inside { big_bat(mut g, p, pose, (mid / 2.0).to_i64(), a.accent, t.plain) }
+}
+
+/// The bat in square pixels, two to a cell.
+priv fn big_bat(mut g: terminal.Grid, p: Plan, pose: morcego.paint.Pose, mid: i64, accent: u32, plain: bool) {
+    let flying = (pose is .WingsUp) || (pose is .WingsDown)
+    let half: u64 = if flying { 14 } else { 6 }
+    let at = std.num.clamp(mid, half.to_i64(), (p.w - half).to_i64())
+    let drop: i64 = match pose { .WingsUp => 4, .WingsDown => 3, _ => 0 }
+    let px: Vec<u32> = Vec.filled(half * 2 * 20, morcego.paint.NIGHT)
+    for s in morcego.paint.specks(pose, accent) {
+        let y = s.y + drop
+        if y < 20 { px[y.to_u64() * half * 2 + (s.x + half.to_i64()).to_u64()] = shade(s.rgb, s.light) }
+    }
+    for row in 0..10u64 {
+        for x in 0..half * 2 {
+            let upper = px[row * 2 * half * 2 + x]
+            let lower = px[(row * 2 + 1) * half * 2 + x]
+            if upper != morcego.paint.NIGHT || lower != morcego.paint.NIGHT { pair(mut g, (at - half.to_i64()).to_u64() + x, p.stage_y + row, upper, lower, plain) }
+        }
+    }
+}
+
+/// Rings of sound leaving the bat while it calls.
+priv fn calls(mut d: Dots, x: f64, y: f64, age: f64) {
+    let reach = d.w.to_f64() * 1.2
+    for i in 0..4u64 {
+        let t = age / 2.0 - i.to_f64() * 0.25
+        if t < 0.0 { continue }
+        let near = t - t.floor()
+        let r = 8.0 + reach * near
+        let steps = (r * std.f64.PI / 3.0).to_u64() + 1
+        let ink = shade(morcego.paint.MOON, (0.8 * (1.0 - near) * (1.0 - near)).to_f32())
+        for k in 0..steps + 1 {
+            let (sin, cos) = (std.f64.PI * k.to_f64() / steps.to_f64()).sin_cos()
+            d.dot((x + r * cos).to_i64(), (y + r * sin).to_i64(), ink)
+        }
+    }
+}
+
+priv fn Term.ruler(t: Term, mut g: terminal.Grid) {
+    let v = t.app.view
+    let p = t.plan
+    let step = morcego.band.ruler_step(v.span)
+    let pointed = t.app.pointed_hz ?? 0
+    let mark = (v.lo / step).ceil() * step
+    let next: u64 = 1
+    while mark < v.lo + v.span {
+        let name = std.text.fmt_f64_fixed(mark / 1.0e6, if step < 100_000.0 { 2 } else { 1 })
+        let x = (v.across(mark) * p.w.to_f64()).to_u64()
+        let clear = pointed == 0 || (v.across(mark) - v.across(pointed.to_f64())).abs() * p.w.to_f64() > 7.0
+        if clear && x >= next + name.len() / 2 && x + 4 < p.w {
+            next = terminal.put_str(mut g, x - name.len() / 2, p.ruler_y, name, on_night(morcego.paint.DIM)) + 2
+        }
+        mark += step
+    }
+    if pointed != 0 {
+        let name = morcego.app.mhz(pointed)
+        let x = std.f64.clamp(v.across(pointed.to_f64()) * p.w.to_f64(), 3.0, (p.w - 4).to_f64()).to_u64()
+        let _ = terminal.put_str(mut g, x - name.len() / 2, p.ruler_y, name, on_night(morcego.paint.MOON))
+    }
+}
+
+priv fn Term.waterfall(mut t: Term, mut g: terminal.Grid) {
+    let p = t.plan
+    let h = p.fall_h * 2
+    let every = std.num.clamp(FALL_LINES / h, 4, 16)
+    t.app.fall_lines = h * every
+    t.fall.draw(t.app.heard, t.app.view, p.w, h, every)
+    for row in 0..p.fall_h {
+        for x in 0..p.w {
+            // The past sinks into the dark.
+            let light = 1.0 - 0.6 * row.to_f32() / p.fall_h.to_f32()
+            let upper = t.fall.pix.rgb(x, row * 2)
+            if t.plain {
+                let bright = ((upper >> 16) & 255).to_u64() * 4 / 256
+                terminal.put_char(mut g, x, p.fall_y + row, std.text.Char(" .+#".byte(bright).to_u32()), on_night(upper))
+            } else { pair(mut g, x, p.fall_y + row, shade(upper, light), shade(t.fall.pix.rgb(x, row * 2 + 1), light), false) }
+        }
+    }
+    let a = t.app
+    let .Some(e) = a.state.echo else { return }
+    let .Some(age) = a.heard.age(e.behind) else { return }
+    let row = age * p.fall_h / a.fall_lines
+    let at = a.view.across(e.station_hz.to_f64())
+    if row >= p.fall_h || at < 0.0 || at > 1.0 { return }
+    let wide = p.w.to_f64()
+    let left = std.f64.clamp(a.view.across(e.station_hz.to_f64() - morcego.fm.HALF_CHANNEL_HZ) * wide, 0.0, wide - 1.0).to_u64()
+    let right = std.f64.clamp(a.view.across(e.station_hz.to_f64() + morcego.fm.HALF_CHANNEL_HZ) * wide, 0.0, wide - 1.0).to_u64()
+    for x in left..right + 1 { terminal.put_char(mut g, x, p.fall_y + row, std.text.Char(0x2501), on_night(a.accent)) }
+    let when = morcego.app.ago(e)
+    let x = if right + when.len() + 3 < p.w { right + 2 } else { left - std.num.min(when.len() + 1, left) }
+    let _ = terminal.put_str(mut g, x, p.fall_y + row, when, on_night(a.accent))
+}
+
+priv fn Term.foot(t: Term, mut g: terminal.Grid) {
+    let hush = if t.app.state.playing && !t.app.state.muted { "mute" } else { "listen" }
+    let x: u64 = 2
+    // The most useful first, for as long as there is room.
+    for (k, what, wide) in [("←→", "step", 2u64), ("⇧←→", "station", 3), ("0-9", "go to", 3), ("f", "find", 1), ("space", hush, 5), ("hold r", "again", 6), ("k", "knot", 1), ("q", "quit", 1), ("↑↓", "zoom", 2)] {
+        if x + wide + 1 + what.len() > t.plan.w - 1 { break }
+        let _ = terminal.put_str(mut g, x, t.plan.h - 1, k, on_night(morcego.paint.MOON))
+        let _ = terminal.put_str(mut g, x + wide + 1, t.plan.h - 1, what, on_night(morcego.paint.DIM))
+        x += wide + what.len() + 4
+    }
+}
+
+/// Does what a key, a click or the terminal asks. Returns false to quit. `releases` is whether the
+/// terminal tells when a key goes up.
+pub fn Term.hear(mut t: Term, ev: terminal.Event, now: u64, releases: bool) -> bool {
+    match ev {
+        .Key { code, mods, kind, key, .. } => {
+            if kind == terminal.KEY_RELEASE {
+                if key == 'r' || code == 'r' || code == 'R' { t.let_go() }
+                return true
+            }
+            if mods & terminal.MOD_CTRL != 0 { return code != 'c' }
+            if code == 'r' || code == 'R' {
+                t.until = if releases { 0 } else { now + (if t.app.echo.is_some() { NEXT_REPEAT_NS } else { FIRST_REPEAT_NS }) }
+                return t.app.act(.Again)
+            }
+            let held = kind == terminal.KEY_REPEAT
+            let shift = mods & terminal.MOD_SHIFT != 0
+            let m: morcego.app.Msg = if code == terminal.KEY_LEFT || code == terminal.KEY_RIGHT {
+                let up = code == terminal.KEY_RIGHT
+                if shift { .Leap { up } } else { .Step { by: if up { 1 } else { -1 } } }
+            } else if code == terminal.KEY_UP { .Zoom { x: 0.5, w: 1.0, by: -60.0 } }
+            else if code == terminal.KEY_DOWN { .Zoom { x: 0.5, w: 1.0, by: 60.0 } }
+            else if code == terminal.KEY_BACKSPACE { .Rub }
+            else if held { return true }
+            else if code == terminal.KEY_ENTER { .Go }
+            else if code == terminal.KEY_ESCAPE { .Forget }
+            else if (code >= '0' && code <= '9') || code == '.' { .Type { c: code.to_u8() } }
+            else if code == ' ' { .Mute }
+            else if code == 'f' || code == 'F' { .Find }
+            else if code == 'k' || code == 'K' { .Knot }
+            else if code == 'q' || code == 'Q' { .Quit }
+            else { return true }
+            t.app.act(m)
+        },
+        .Mouse { kind, button, col, row, sub_x, sub_y, .. } => {
+            if !t.plan.fits() { return true }
+            t.pointer(kind, button, col.to_f32() + sub_x.to_f32() / 256.0, row.to_f32() + sub_y.to_f32() / 256.0)
+            true
+        },
+        .Focus { gained } => {
+            if !gained { t.let_go() }
+            true
+        },
+        .Resize { .. } => {
+            t.app.dirty = true
+            true
+        },
+        _ => true,
+    }
+}
+
+priv fn Term.let_go(mut t: Term) {
+    t.until = 0
+    t.app.let_go()
+}
+
+/// Lets go of R if its repeats have stopped.
+pub fn Term.tick(mut t: Term, now: u64) { if t.until != 0 && now >= t.until { t.let_go() } }
+
+priv fn Term.pointer(mut t: Term, kind: u8, button: u8, x: f32, y: f32) {
+    let p = t.plan
+    let w = p.w.to_f32()
+    let row = y.to_u64()
+    let over: Place = if kind == terminal.MOUSE_LEAVE { .Nowhere } else if t.dragging || (row >= p.stage_y && row + 1 < p.h) { .Stage } else if row >= p.map_y && row < p.stage_y { .Map } else { .Nowhere }
+    if over != t.over {
+        t.over = over
+        let _ = t.app.act(.Away)
+    }
+    let m: morcego.app.Msg = if kind == terminal.MOUSE_RELEASE {
+        t.dragging = false
+        .Release
+    } else if kind == terminal.MOUSE_PRESS {
+        if button != 0 { return }
+        match over {
+            .Map => .Pick { x, w, near: NEAR },
+            .Stage => {
+                t.dragging = true
+                .Press { x, w }
+            },
+            .Nowhere => return,
+        }
+    } else if kind == terminal.MOUSE_MOVE || kind == terminal.MOUSE_DRAG {
+        match over {
+            .Map => .Survey { x, w, near: NEAR },
+            .Stage => .Point { x, y: (y - p.fall_y.to_f32()) / p.fall_h.to_f32(), w },
+            .Nowhere => return,
+        }
+    } else if over is .Stage {
+        if kind == terminal.MOUSE_SCROLL_UP { .Zoom { x, w, by: -20.0 } }
+        else if kind == terminal.MOUSE_SCROLL_DOWN { .Zoom { x, w, by: 20.0 } }
+        else if kind == terminal.MOUSE_SCROLL_LEFT { .Slide { by: -0.03 } }
+        else if kind == terminal.MOUSE_SCROLL_RIGHT { .Slide { by: 0.03 } }
+        else { return }
+    } else { return }
+    let _ = t.app.act(m)
+}
+
+/// Runs in the terminal until the user quits or the terminal goes away.
+pub fn run(place: morcego.helper.Place, station_hz: Option<u32>) needs { Local, Tty, std.sys.Env, morcego.comfort.ComfortSys } fails { Error, std.sys.IoError } {
+    let host = terminal.Host.open()
+    defer { let _ = terminal.Host.close(move host) }
+    if !host.is_tty() { fail .NoTerminal }
+    let size = host.size()
+    let s = terminal.Screen.from_caps(terminal.caps_from_env(), .Dark, size.ws_col, size.ws_row)
+    let t = Term.new(morcego.seat.open(place, NAME, station_hz))
+    t.plain = s.look.depth is .Mono
+    let line: Option<morcego.client.Line> = .None
+    defer { if move line is .Some(l) { morcego.client.Line.close(move l) } }
+    let input: [u8; 4096] = [0; 4096]
+    let before = std.sys.Clock.now()
+    let frame_at: u64 = 0
+    let comfort_at: u64 = 0
+    let frames: u64 = 0
+    let open = true
+    while open {
+        let now = std.sys.Clock.now()
+        if now >= comfort_at {
+            t.app.calm = morcego.comfort.calm()
+            t.dress(morcego.comfort.accent())
+            comfort_at = now + 1_000_000_000
+        }
+        t.tick(now)
+        // The first frame goes up before the radio wakes, which takes a moment.
+        if frames > 0 { line = morcego.seat.keep_in_touch(move line, place, mut t.app) }
+        let bytes: u64 = 0
+        if now >= frame_at {
+            t.app.advance(std.f64.min((now - before).to_f64() / 1.0e9, 0.05))
+            before = now
+            frame_at = now + FRAME_NS
+            if t.app.dirty {
+                t.app.dirty = false
+                t.paint(mut s.grid)
+                frames += 1
+                bytes = s.present(frames)
+            }
+        }
+        if !host.show(mut s, bytes) { break }
+        morcego.seat.save(place, mut t.app)
+        // While the radio is off, only the person can bring news.
+        let nap: u64 = if (t.app.radio is .Off) && !t.app.dirty { 100_000_000 } else { 0 }
+        let until = std.perf.now_ns() + std.num.max(frame_at - std.num.min(now, frame_at), nap)
+        let got = host.read(s.wait_deadline(until), mut input)
+        if got < 0 { break }
+        s.keys_from_host(host)
+        while open {
+            let ev = s.read_event(input[..got.to_u64()])
+            if ev is .None { break }
+            open = t.hear(ev, now, s.keys.form.kitty_active)
+        }
+    }
+    morcego.seat.leave(place, t.app)?
+}
