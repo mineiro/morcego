@@ -1,0 +1,24 @@
+namespace morcego.speaker
+
+/// Speakers with no sound card. `open` fails if `broken`; `heard` counts the frames written.
+pub layer Speaker.Fake(broken: bool, heard: view std.cell.Cell<u64>, opens: view std.cell.Cell<u64>, closes: view std.cell.Cell<u64>): Speaker {
+    fn open(_rate: u32, _cushion: u64) -> Output fails { Error } {
+        if broken { fail Error { code: -50 } }
+        opens.set(opens.get() + 1)
+        Output { handle: 1 }
+    }
+    fn write(_out: Output, frames: [f32]) -> u64 {
+        heard.set(heard.get() + frames.len())
+        frames.len()
+    }
+    fn queued(_out: Output) -> u64 { 9_600 }
+    fn gaps(_out: Output) -> u64 { 0 }
+    fn close(move out: Output) {
+        let Output { .. } = out
+        closes.set(closes.get() + 1)
+    }
+}
+
+test "the message names the system error" {
+    assert Error { code: -50 }.message().contains("-50")
+}

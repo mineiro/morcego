@@ -1,0 +1,80 @@
+/// Live FM: dongle to speakers.
+namespace morcego.play
+
+pub const RATE: u32 = 2_048_000
+/// The dongle adds a false signal at its centre frequency, so tune it this far below the station.
+pub const OFFSET_HZ: u32 = 300_000
+/// Sound kept in hand to cover delays: 0.2 seconds.
+pub const CUSHION: u64 = 9_600
+/// 16 ms of samples.
+priv const BLOCK_BYTES: u64 = 65_536
+
+/// Keeps the speaker queue near `CUSHION`. The dongle and the sound card have their own clocks, and
+/// without this the queue would slowly run dry or overflow.
+@derive(Copy)
+pub struct Pace { priv level: f64 = 9_600.0 }
+
+/// How fast to play next, given the frames queued now. At most 0.5% off, too little to hear.
+pub fn Pace.speed(mut p: Pace, queued: u64) -> f64 {
+    let target = CUSHION.to_f64()
+    p.level += 0.02 * (queued.to_f64() - p.level)
+    1.0 + std.f64.clamp(0.01 * (p.level - target) / target, -0.005, 0.005)
+}
+
+@derive(Copy)
+pub struct Options {
+    pub device: u32
+    pub station_hz: u32
+    pub gain: morcego.radio.Gain
+    pub deemphasis_us: f64
+    /// Stop after this much sound; `None` plays until Ctrl-C.
+    pub frames: Option<u64>
+}
+
+/// What happened while playing.
+@derive(Copy, Eq, Show)
+pub struct Report { pub frames: u64, pub gaps: u64, pub lost_bytes: u64 }
+
+/// Plays a station until Ctrl-C or `frames`. Calls `started` once tuned, and `clipped` with the
+/// clipped share of the first second.
+pub fn play(o: Options, started: morcego.radio.Tuned -> (), clipped: f64 -> ()) -> Report
+needs { morcego.radio.Radio, morcego.speaker.Speaker, std.sys.Signals }
+fails { morcego.fm.Error, morcego.radio.Error, morcego.speaker.Error, std.sys.IoError } {
+    let rx = morcego.fm.Receiver.new(RATE, OFFSET_HZ.to_f64(), o.deemphasis_us)?
+    let interrupt = std.sys.Signals.open([.Int, .Term])?
+    defer std.sys.Signals.close(move interrupt)?
+    let dev = morcego.radio.Radio.open(o.device)?
+    defer morcego.radio.Radio.close(move dev)
+    let tuned = morcego.radio.Radio.configure(dev, morcego.radio.Settings { freq_hz: o.station_hz - OFFSET_HZ, rate_hz: RATE, gain: o.gain })?
+    let out = morcego.speaker.Speaker.open(morcego.fm.AUDIO_RATE, CUSHION)?
+    defer morcego.speaker.Speaker.close(move out)
+    let stream = morcego.radio.Radio.start(dev)?
+    defer morcego.radio.Radio.stop(move stream)
+    started(tuned)
+
+    let bytes: Vec<u8> = Vec.filled(BLOCK_BYTES, 0)
+    let re: Vec<f32> = Vec.filled(BLOCK_BYTES / 2, 0.0)
+    let im: Vec<f32> = Vec.filled(BLOCK_BYTES / 2, 0.0)
+    let sound: Vec<f32> = []
+    let pace = Pace {}
+    let idle: u64 = 0
+    let played: u64 = 0
+    let seen: u64 = 0
+    let clipped_bytes: f64 = 0.0
+    while played < (o.frames ?? std.u64.MAX) {
+        if std.sys.Signals.try_recv(interrupt)? is .Some(_) { break }
+        let n = morcego.radio.take(stream, mut bytes.items.slice_mut(0, BLOCK_BYTES), mut idle)?
+        let fresh = bytes.view_of()[..n]
+        if seen < RATE.to_u64() * 2 {
+            clipped_bytes += morcego.iq.clipped(fresh) * n.to_f64()
+            seen += n
+            if seen >= RATE.to_u64() * 2 { clipped(clipped_bytes / seen.to_f64()) }
+        }
+        let count = morcego.iq.decode_cu8(fresh, mut re, mut im)
+        rx.set_speed(pace.speed(morcego.speaker.Speaker.queued(out)))
+        sound.clear()
+        rx.push(re.view_of()[..count], im.view_of()[..count], mut sound)
+        played += morcego.speaker.Speaker.write(out, sound)
+    }
+    Report { frames: played, gaps: morcego.speaker.Speaker.gaps(out), lost_bytes: morcego.radio.Radio.dropped(stream) }
+}

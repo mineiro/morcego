@@ -7,7 +7,9 @@ Package {
         symbols: ["rtlsdr_*", "morcego_*"]
         common: Link { libs: ["rtlsdr"], c_sources: ["native/stream.c"] }
         macos: Link {
+            c_sources: ["native/speaker_macos.c"]
             c_flags: ["-I/opt/homebrew/include"]
+            frameworks: ["AudioToolbox"]
             ld_flags: ["-L/opt/homebrew/lib"]
         }
     }

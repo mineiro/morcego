@@ -7,14 +7,16 @@ It is a calmer, more modern take on what
 [SDR++](https://github.com/AlexandreRouma/SDRPlusPlus) does: one large spectrum
 and waterfall, direct manipulation, and settings that stay hidden until needed.
 
-**Status:** records from the dongle, finds signals in recordings and turns FM
-stations into WAV files. No live audio or window yet.
+**Status:** plays FM stations live from the command line, in mono. Also records
+from the dongle, finds signals in recordings and turns them into WAV files. No
+window yet.
 
 ## Try it
 
 ```sh
 blood build
 ./morcego devices
+./morcego play 88900000                            # Ctrl-C stops
 ./morcego record --freq 88600000 --gain 30 captures/fm.cu8   # 1 second at 2.048 MS/s
 ./morcego peaks --freq 88600000 captures/fm.cu8
 ./morcego demod --freq 88600000 --tune 88900000 captures/fm.cu8 captures/fm.wav
@@ -28,7 +30,9 @@ itself, not from the air.
 
 - `iq.blood`, `spectrum.blood`, `fm.blood`: signal processing, with no device or file access.
 - `radio.blood`: the `Radio` service, and recording through it.
-- `rtlsdr.blood`: `Radio` on librtlsdr. The only file that calls C.
+- `rtlsdr.blood`, `native/stream.c`: `Radio` on librtlsdr.
+- `speaker.blood`, `native/speaker_macos.c`: the `Speaker` service, on Core Audio.
+- `play.blood`: live FM, from `Radio` to `Speaker`.
 - `main.blood`: the command line.
 
 ## Roadmap

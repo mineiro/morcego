@@ -1,0 +1,88 @@
+namespace morcego.play
+
+/// Half an hour of 16 ms blocks from a dongle whose clock is `ppm` fast. Returns the least and the
+/// most sound queued once it settles.
+priv fn simulate(ppm: f64) -> (f64, f64) {
+    let pace = Pace {}
+    let queued = CUSHION.to_f64()
+    let least = queued
+    let most = queued
+    for _ in 0..112_500u64 {
+        let speed = pace.speed(queued.to_u64())
+        queued += 768.0 * (1.0 + ppm / 1.0e6) / speed - 768.0
+        least = std.f64.min(least, queued)
+        most = std.f64.max(most, queued)
+    }
+    (least, most)
+}
+
+test "the queue stays near its target when the clocks disagree" {
+    // Cheap dongles are off by up to about 100 ppm. Uncorrected, that is 8640 frames in half an hour.
+    for ppm in [-200.0f64, -50.0, 0.0, 50.0, 200.0] {
+        let (least, most) = simulate(ppm)
+        assert least > 9_000.0 && most < 10_200.0
+    }
+}
+
+test "the correction is never large enough to hear" {
+    let pace = Pace {}
+    for _ in 0..1000 { assert pace.speed(0) >= 0.995 }
+    for _ in 0..1000 { assert pace.speed(65_536) <= 1.005 }
+}
+
+@derive(Copy)
+priv struct Outcome { ok: bool, started: bool, heard: u64, radio: (u64, u64), speaker: (u64, u64) }
+
+/// Plays 0.5 s through a fake radio and speaker. The radio pairs are opens and closes.
+priv fn rehearse(fault: morcego.radio.Fault, broken: bool, interrupt: bool) -> Outcome needs { std.sys.Signals, std.sys.Signals.TestControl } fails { morcego.fm.Error, morcego.radio.Error, std.sys.IoError } {
+    let opens = std.cell.Cell.new<u64>(0)
+    let closes = std.cell.Cell.new<u64>(0)
+    let sent = std.cell.Cell.new<u64>(0)
+    let running = std.cell.Cell.new<bool>(false)
+    let heard = std.cell.Cell.new<u64>(0)
+    let sopens = std.cell.Cell.new<u64>(0)
+    let scloses = std.cell.Cell.new<u64>(0)
+    let started = std.cell.Cell.new<bool>(false)
+    let ok = false
+    provide { morcego.radio.Radio.Fake(fault, opens, closes, sent, running), morcego.speaker.Speaker.Fake(broken, heard, sopens, scloses) } {
+        let o = Options { device: 0, station_hz: 98_000_000, gain: .Auto, deemphasis_us: 75.0, frames: .Some(24_000) }
+        let got = try {
+            let _ = play(o, { _ =>
+                started.set(true)
+                if interrupt { std.sys.Signals.TestControl.inject(.Int) }
+            }, { _ => () })?
+            true
+        } catch {
+            morcego.radio.Error.Busy { .. } | morcego.radio.Error.Refused { .. } | morcego.radio.Error.Driver { .. } | morcego.radio.Error.Lost => false,
+            morcego.speaker.Error { .. } => false,
+            _ => ?,
+        }
+        ok = got
+    }
+    Outcome { ok, started: started.get(), heard: heard.get(), radio: (opens.get(), closes.get()), speaker: (sopens.get(), scloses.get()) }
+}
+
+test "playing stops after the sound asked for, or at once on Ctrl-C, and closes everything" {
+    provide { std.sys.Signals.Test } {
+        let full = rehearse(morcego.radio.Fault.None, false, false)?
+        assert full.ok && full.started
+        assert full.heard >= 24_000 && full.heard < 25_000
+        assert full.radio == (1, 1) && full.speaker == (1, 1)
+        let cut = rehearse(morcego.radio.Fault.None, false, true)?
+        assert cut.ok && cut.heard == 0
+        assert cut.radio == (1, 1) && cut.speaker == (1, 1)
+    }
+}
+
+test "a failure anywhere still closes what was opened" {
+    provide { std.sys.Signals.Test } {
+        for fault in [morcego.radio.Fault.Open, morcego.radio.Fault.Configure, morcego.radio.Fault.Start, morcego.radio.Fault.Take, morcego.radio.Fault.Silent] {
+            let got = rehearse(fault, false, false)?
+            assert !got.ok
+            assert got.radio.0 == got.radio.1 && got.speaker.0 == got.speaker.1
+        }
+        let mute = rehearse(morcego.radio.Fault.None, true, false)?
+        assert !mute.ok && !mute.started
+        assert mute.radio == (1, 1)
+    }
+}

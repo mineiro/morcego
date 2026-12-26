@@ -69,6 +69,29 @@ priv fn Fir.push(mut f: Fir, input: [f32], mut out: Vec<f32>) {
     f.held.truncate(left)
 }
 
+/// Plays a signal slightly faster or slower, by reading between its samples.
+@derive(Copy)
+priv struct Stretch {
+    a: f32 = 0.0
+    b: f32 = 0.0
+    c: f32 = 0.0
+    d: f32 = 0.0
+    /// Where the next output falls, in samples past `b`.
+    at: f64 = 0.0
+}
+
+priv fn Stretch.push(mut s: Stretch, x: f32, speed: f64, mut out: Vec<f32>) {
+    s.a = s.b
+    s.b = s.c
+    s.c = s.d
+    s.d = x
+    while s.at < 1.0 {
+        out.push(audio.hermite4(s.a, s.b, s.c, s.d, s.at.to_f32()))
+        s.at += speed
+    }
+    s.at -= 1.0
+}
+
 pub struct Receiver {
     /// Turns per input sample that bring the station to 0 Hz, and the turns so far.
     priv step: f64
@@ -80,6 +103,8 @@ pub struct Receiver {
     priv gain: f32
     priv deemphasis: f32
     priv smooth: f32
+    priv speed: f64
+    priv stretch: Stretch
     priv resampler: audio.MonoResampler
     priv audio: Fir
     priv dc: f32
@@ -112,11 +137,17 @@ pub fn Receiver.new(rate: u32, offset_hz: f64, deemphasis_us: f64) -> Receiver f
         gain: (FULL_LEVEL * cr / (std.f64.TAU * DEVIATION_HZ)).to_f32()
         deemphasis: (1.0 - (-1.0e6 / (deemphasis_us * cr)).exp()).to_f32()
         smooth: 0.0
+        speed: 1.0
+        stretch: Stretch {}
         resampler: audio.MonoResampler.new(channel_rate, AUDIO_RATE)
         audio: Fir.lowpass(AUDIO_RATE.to_f64(), AUDIO_CUTOFF_HZ, AUDIO_EDGE_HZ, 1)
         dc: 0.0
     }
 }
+
+/// Makes the audio play this many times faster from the next `push` on: 1.001 gives 0.1% less of it.
+/// Live playback uses this to keep the dongle's clock and the sound card's in step.
+pub fn Receiver.set_speed(mut r: Receiver, speed: f64) { r.speed = std.f64.clamp(speed, 0.5, 2.0) }
 
 /// Takes the next samples, in blocks of any size, and appends the audio they complete to `out`.
 pub fn Receiver.push(mut r: Receiver, re: [f32], im: [f32], mut out: Vec<f32>) {
@@ -145,7 +176,7 @@ pub fn Receiver.push(mut r: Receiver, re: [f32], im: [f32], mut out: Vec<f32>) {
         r.last_re = x
         r.last_im = y
         r.smooth += r.deemphasis * (turn * r.gain - r.smooth)
-        wide.push(r.smooth)
+        r.stretch.push(r.smooth, r.speed, mut wide)
     }
 
     let narrow: Vec<f32> = []
