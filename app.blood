@@ -2,9 +2,6 @@
 /// talks to the radio only through `outbox` and `hear`, so it runs in tests on its own.
 namespace morcego.app
 
-/// Where to start before anything was heard.
-priv const FIRST_FM_HZ: u32 = 98_000_000
-
 /// How long good news stays up, in seconds.
 priv const NOTICE_S: f64 = 6.0
 
@@ -36,8 +33,8 @@ pub enum Msg {
     Leap { up: bool }
     /// Find stations, or hunt for voices.
     Find
-    /// Go to the other band.
-    Cross
+    /// Go to the band above, or below, going round at the ends.
+    Cross { up: bool }
     Knot
     /// Hear again what is under the pointer, until `App.let_go`.
     Again
@@ -76,8 +73,8 @@ pub struct App {
     pub trouble: str = ""
     /// The station to ask for when the radio is off.
     pub station_hz: u32
-    /// The last station in the other band.
-    pub away_hz: Option<u32> = .None
+    /// The last station in each of the other bands.
+    pub away: Vec<u32> = []
     pub wanted_hz: Option<u32> = .None
     pub pointed_hz: Option<u32> = .None
     pub typed: str = ""
@@ -131,7 +128,7 @@ pub struct App {
 
 /// `station_hz` is the last station heard. Without one, start silent instead of blasting noise.
 pub fn App.new(name: str, station_hz: Option<u32>) -> App {
-    let hz: u32 = station_hz ?? FIRST_FM_HZ
+    let hz: u32 = station_hz ?? morcego.dial.Band.Fm.home()
     let app = App {
         name: name.clone()
         heard: morcego.band.Heard.new()
@@ -228,7 +225,7 @@ pub fn App.hear(mut a: App, r: morcego.wire.Reply) {
             if !state.card.name.is_empty() && a.book.learn(state.station_hz, state.card.name) { a.unsaved = true }
             a.trouble = ""
             if state.station_hz != a.station_hz && !a.shy { a.notice = "" }
-            if morcego.dial.of(state.station_hz) != morcego.dial.of(a.station_hz) { a.away_hz = .Some(a.station_hz) }
+            if morcego.dial.of(state.station_hz) != morcego.dial.of(a.station_hz) { a.remember(a.station_hz) }
             a.station_hz = state.station_hz
             if a.wanted_hz == .Some(state.station_hz) { a.wanted_hz = .None }
             // Don't pull the ground from under someone dragging.
@@ -389,7 +386,7 @@ priv fn App.on_map(a: App, across: f64, near: f64) -> u32 {
 priv fn typed_hz(typed: str) -> Option<f64> {
     let mhz = std.num.parse_f64(typed) catch { std.Malformed { .. } => return .None }
     let hz = mhz * 1.0e6
-    for _ in 0..(if typed.contains(".") { 1u64 } else { 4 }) {
+    for _ in 0..(if typed.contains(".") { 1u64 } else { 5 }) {
         if hz < 1.0e9 && morcego.dial.covers(hz.round().to_u32()) { return .Some(hz) }
         hz /= 10.0
     }
@@ -425,21 +422,21 @@ pub fn App.act(mut a: App, m: Msg) -> bool {
         .Pick { x, w, near } => a.ask(a.on_map((x / w).to_f64(), (near / w).to_f64()).to_f64()),
         .Survey { x, w, near } => a.surveyed_hz = .Some(a.on_map((x / w).to_f64(), (near / w).to_f64())),
         .Leap { up } => if a.book.next(a.wanted_hz ?? a.station_hz, up) is .Some(hz) { a.ask(hz.to_f64()) } else {
-            a.notice = if morcego.dial.of(a.station_hz) is .Air { "no voices yet. f to hunt for them." } else { "no stations yet. f to find them." }
+            a.notice = if morcego.dial.of(a.station_hz).speaks() { "no voices yet. f to hunt for them." } else { "no stations yet. f to find them." }
             a.notice_left = NOTICE_S
         },
         .Find => if a.state.playing {
             a.trouble = ""
             if a.state.hunting { a.outbox.push(.Hunt { on: false }) }
-            else if morcego.dial.of(a.station_hz) is .Air { a.hunt() }
+            else if morcego.dial.of(a.station_hz).speaks() { a.hunt() }
             else if !a.state.scanning { a.outbox.push(.Scan) }
         },
-        .Cross => {
-            let air = morcego.dial.of(a.station_hz) is .Air
-            let new = a.away_hz.is_none()
-            a.ask((a.away_hz ?? (if air { a.best_fm() } else { morcego.dial.EMERGENCY_HZ })).to_f64())
+        .Cross { up } => {
+            let to = morcego.dial.of(a.wanted_hz ?? a.station_hz).next(up)
+            let known = a.last_in(to)
+            a.ask((known ?? (if to.speaks() { to.home() } else { a.best_fm() })).to_f64())
             // Someone new to this has no idea where the voices are.
-            if new && !air { a.hunt() }
+            if known.is_none() && to.speaks() { a.hunt() }
         },
         .Knot => {
             let tied = a.book.knot(a.station_hz)
@@ -460,7 +457,7 @@ pub fn App.act(mut a: App, m: Msg) -> bool {
             a.echo = .None
             a.outbox.push(.Stop)
         } else { return a.act(.Mute) },
-        .Type { c } => if a.typed.len() < 7 {
+        .Type { c } => if a.typed.len() < 8 {
             a.trouble = ""
             let one: [u8; 1] = [c]
             a.typed.push(std.text.from_utf8_lossy(one))
@@ -472,7 +469,7 @@ pub fn App.act(mut a: App, m: Msg) -> bool {
         .Go => {
             if a.typed.is_empty() {
                 if a.radio is .Off { a.wake() }
-            } else if typed_hz(a.typed) is .Some(hz) { a.ask(hz) } else { a.trouble = "FM is from 64 to 108 MHz, and aircraft from 118 to 137." }
+            } else if typed_hz(a.typed) is .Some(hz) { a.ask(hz) } else { a.trouble = "nothing there. try 88.9, 121.5, 146.52, 156.8 or 462.5625." }
             a.typed = ""
         },
         .Forget => if a.typed.is_empty() && a.state.hunting { a.outbox.push(.Hunt { on: false }) } else if a.typed.is_empty() && a.state.scanning { a.ask(a.station_hz.to_f64()) } else { a.typed = "" },
@@ -500,6 +497,19 @@ pub fn App.act(mut a: App, m: Msg) -> bool {
     true
 }
 
+/// The last station in a band.
+pub fn App.last_in(a: App, band: morcego.dial.Band) -> Option<u32> {
+    for hz in a.away { if morcego.dial.of(hz) == band { return .Some(hz) } }
+    .None
+}
+
+/// Keeps a station as the last in its band.
+pub fn App.remember(mut a: App, station_hz: u32) {
+    let band = morcego.dial.of(station_hz)
+    a.away.retain { hz => morcego.dial.of(hz) != band }
+    a.away.push(station_hz)
+}
+
 /// Hunts for voices, out loud.
 priv fn App.hunt(mut a: App) {
     if a.state.muted { a.outbox.push(.Mute { on: false }) }
@@ -508,7 +518,7 @@ priv fn App.hunt(mut a: App) {
 
 /// The strongest FM station known.
 priv fn App.best_fm(a: App) -> u32 {
-    let best = morcego.find.Found { hz: FIRST_FM_HZ, db: 0.0 }
+    let best = morcego.find.Found { hz: morcego.dial.Band.Fm.home(), db: 0.0 }
     for f in a.book.found { if f.db > best.db { best = f } }
     best.hz
 }
@@ -536,7 +546,7 @@ pub fn App.caption(a: App) -> str {
     if a.shy { return "click a peak to listen." }
     if a.state.muted { return "muted. space to listen." }
     if a.flying { return "on the wing." }
-    if morcego.dial.of(a.station_hz) is .Air {
+    if morcego.dial.of(a.station_hz).speaks() {
         if a.state.quiet { return if a.state.hunting { "waiting for an answer." } else { "quiet. waiting for a voice." } }
         let what = if a.state.hunting { "someone is speaking." } else { "a signal." }
         return "$what ${std.text.fmt_f32_fixed(a.strength, 0)} dB above the noise."
@@ -584,4 +594,4 @@ pub fn App.tape_word(a: App) -> str { if a.state.taping.is_some() { "save it" } 
 
 /// What F does here, and where B goes.
 pub fn App.find_word(a: App) -> str { if morcego.dial.of(a.station_hz) is .Fm { "find" } else if a.state.hunting { "stop" } else { "hunt" } }
-pub fn App.cross_word(a: App) -> str { if morcego.dial.of(a.station_hz) is .Fm { "aircraft" } else { "FM" } }
+pub fn App.cross_word(a: App) -> str { morcego.dial.of(a.station_hz).next(true).name() }

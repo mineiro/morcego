@@ -30,7 +30,7 @@ priv fn sweep(mut h: Hunt, mut seed: u64, voices: [(u32, f64)], burst: bool = fa
 }
 
 test "the hunt catches who starts to speak, not what is always there" {
-    let h = Hunt.new()?
+    let h = Hunt.new(.Air)?
     let seed: u64 = 1
     let hum = (119_300_000u32, 0.05f64)
     let none: Vec<u32> = []
@@ -46,7 +46,7 @@ test "the hunt catches who starts to speak, not what is always there" {
 }
 
 test "the first and the last channel count, and noise across many channels doesn't" {
-    let h = Hunt.new()?
+    let h = Hunt.new(.Air)?
     let seed: u64 = 1
     let quiet: [(u32, f64); 0] = []
     let none: Vec<u32> = []
@@ -54,4 +54,23 @@ test "the first and the last channel count, and noise across many channels doesn
     assert sweep(mut h, mut seed, quiet, true)? == none
     for _ in 0..3u64 { assert sweep(mut h, mut seed, quiet)? == none }
     assert sweep(mut h, mut seed, [(118_000_000, 0.01), (136_975_000, 0.01)])? == [118_000_000u32, 136_975_000]
+}
+
+test "every band can be hunted, to the exact channel" {
+    let quiet: [(u32, f64); 0] = []
+    for (band, hz) in [(morcego.dial.Band.Ham, 146_520_000u32), (.Sea, 156_800_000), (.HamHigh, 439_005_000), (.Walkie, 467_712_500)] {
+        let h = Hunt.new(band)?
+        let seed: u64 = 1
+        assert sweep(mut h, mut seed, quiet)?.is_empty()
+        // The wait is the same for every band, and slow to act out.
+        for x in mut h.silent { x = h.patience }
+        // One of two sweeps may have the dongle's false signal in the way.
+        let got = sweep(mut h, mut seed, [(hz, 0.01)])?
+        if got.is_empty() { got = sweep(mut h, mut seed, [(hz, 0.01)])? }
+        assert got == [hz]
+        h.resume(true)
+        got = sweep(mut h, mut seed, [(hz, 0.01)])?
+        if got.is_empty() { got = sweep(mut h, mut seed, [(hz, 0.01)])? }
+        assert got == [hz]
+    }
 }

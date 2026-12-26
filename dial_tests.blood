@@ -10,3 +10,15 @@ test "a frequency says how to listen to it, and lands on a channel" {
 test "names are as short as they can be" {
     for (hz, name) in [(88_900_000u32, "88.9"), (121_500_000, "121.5"), (118_350_000, "118.35"), (118_025_000, "118.025"), (100_000_000, "100.0")] { assert mhz(hz) == name }
 }
+
+test "every band starts on one of its channels, and they go round" {
+    let b = Band.Fm
+    for _ in BANDS {
+        let (low, high) = b.reach()
+        assert covers(b.home()) && b.snap(b.home().to_f64()) == b.home() && of(low) == b && of(high) == b
+        assert b.next(true).next(false) == b && (named(b.name()) == .Some(b)) == b.speaks()
+        b = b.next(true)
+    }
+    assert (b is .Fm) && named("ham-uhf") == .Some(Band.HamHigh) && named("ham") == .Some(Band.Ham) && named("x").is_none()
+    assert Band.Walkie.snap(462_563_000.0) == 462_562_500 && mhz(462_562_500) == "462.5625" && mhz(146_520_000) == "146.52"
+}

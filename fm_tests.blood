@@ -147,15 +147,15 @@ test "a station is steady and noise is not" {
 }
 
 /// A stereo station with 1 kHz on the left, 2.5 kHz on the right and RDS noise-free, plus this much
-/// receiver noise. Returns two seconds of sound and the receiver.
-priv fn listen_to(noise: f64, pilot: f64) -> (Receiver, Vec<f32>) fails { Error } {
-    let rx = Receiver.new(256_000, 0.0, 75.0)?
+/// receiver noise. The receiver expects it `off` Hz away. Returns the sound and the receiver.
+priv fn listen_to(noise: f64, pilot: f64, off: f64 = 0.0, seconds: u64 = 2) -> (Receiver, Vec<f32>) fails { Error } {
+    let rx = Receiver.new(256_000, off, 75.0)?
     let out: Vec<f32> = []
     let turns: f64 = 0.0
     let seed: u64 = 5
     let re: Vec<f32> = []
     let im: Vec<f32> = []
-    for i in 0..512_000u64 {
+    for i in 0..256_000 * seconds {
         let t = i.to_f64() / 256_000.0
         // Off by 1.5 Hz and at any angle, as real ones are.
         let p = std.f64.TAU * (19_001.5 * t + 0.3).fract()
@@ -189,4 +189,13 @@ test "left and right come apart, if the station is in stereo and clear enough" {
         let (a, b) = (ear(same, 0), ear(same, 1))
         assert (level_at(a.view_of()[late..], 1000.0) - level_at(b.view_of()[late..], 1000.0)).abs() < 0.02
     }
+}
+
+test "a clear station tells how far off the dongle is, after a while" {
+    let (rx, _) = listen_to(0.0, 0.09, 4_300.0, 10)?
+    assert rx.astray() is .Some(hz) && (hz + 4_300.0).abs() < 60.0
+    let (early, _) = listen_to(0.0, 0.09, 4_300.0)?
+    assert early.astray().is_none()
+    let (mono, _) = listen_to(0.0, 0.0, 4_300.0, 10)?
+    assert mono.astray().is_none()
 }

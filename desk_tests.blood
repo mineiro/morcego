@@ -85,7 +85,7 @@ test "impossible requests are refused and change nothing" {
     tell(mut d, a, .Tune { station_hz: 98_000_000 })
     assert heard(mut d, a).contains("nothing is playing")
     tell(mut d, a, listen(5))
-    assert heard(mut d, a).contains("FM stations are from")
+    assert heard(mut d, a).contains("FM stations from")
     assert d.want.is_none()
     tell(mut d, a, listen(98_000_000))
     obey(mut d)
@@ -256,7 +256,7 @@ test "a hunt goes on until someone chooses a station, and picks its own gain" {
     assert d.want is .Some(w) && w.gain == .Tenths(200)
     let _ = heard(mut d, a)
     tell(mut d, a, .Tune { station_hz: 112_000_000 })
-    assert heard(mut d, a).contains("aircraft from 118")
+    assert heard(mut d, a).contains("aircraft from 118 to 136.975")
 }
 
 test "joining changes nothing for the others" {

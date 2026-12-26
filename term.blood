@@ -390,7 +390,7 @@ pub fn Term.hear(mut t: Term, ev: terminal.Event, now: u64, releases: bool) -> b
             else if (code >= '0' && code <= '9') || code == '.' { .Type { c: code.to_u8() } }
             else if code == ' ' { .Mute }
             else if code == 'f' || code == 'F' { .Find }
-            else if code == 'b' || code == 'B' { .Cross }
+            else if code == 'b' || code == 'B' { .Cross { up: !shift && code == 'b' } }
             else if code == 'k' || code == 'K' { .Knot }
             else if code == 's' || code == 'S' { .Tape }
             else if code == 't' || code == 'T' { .Dress }

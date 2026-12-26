@@ -1,4 +1,4 @@
-namespace morcego.am
+namespace morcego.voice
 
 priv const RATE: u32 = 2_048_000
 
@@ -39,7 +39,7 @@ priv fn loudness(xs: [f32], hz: f64) -> (f64, f64) {
 
 test "a voice is clear and equally loud near and far, and even when the station sits off its channel" {
     for (level, drift) in [(0.4f64, 0.0f64), (0.01, 0.0), (0.05, 5_000.0), (0.05, -5_000.0)] {
-        let rx = Receiver.new(RATE, 300_000.0)?
+        let rx = Receiver.new(RATE, 300_000.0, .Am)?
         let out: Vec<f32> = []
         let re: Vec<f32> = Vec.filled(1_024_000, 0.0)
         let im: Vec<f32> = Vec.filled(1_024_000, 0.0)
@@ -54,7 +54,7 @@ test "a voice is clear and equally loud near and far, and even when the station 
 }
 
 test "without a voice there is silence, as long as the voice was" {
-    let rx = Receiver.new(RATE, 300_000.0)?
+    let rx = Receiver.new(RATE, 300_000.0, .Am)?
     let re: Vec<f32> = Vec.filled(1_024_000, 0.0)
     let im: Vec<f32> = Vec.filled(1_024_000, 0.0)
     let sky = Sky {}
@@ -77,4 +77,45 @@ test "without a voice there is silence, as long as the voice was" {
     rx.push(re, im, mut out)
     assert !rx.open()
     for x in out.view_of()[before + 6_000..] { assert x.abs() < 0.001 }
+}
+
+/// A voice in narrow FM that whistles `hz`, over a repeater's hum, in the same noise as `Sky`.
+priv fn whistle(mut re: Vec<f32>, mut im: Vec<f32>, offset: f64, level: f64, hz: f64, swing: f64, hum: f64 = 0.0) {
+    let sky = Sky {}
+    sky.fill(mut re, mut im, 0.0, 0.0)
+    let turns: f64 = 0.0
+    for i in 0..re.len() {
+        let t = i.to_f64() / RATE.to_f64()
+        turns = (turns + (offset + swing * (std.f64.TAU * (hz * t).fract()).sin() + hum * (std.f64.TAU * (100.0 * t).fract()).sin()) / RATE.to_f64()).fract()
+        let (sin, cos) = (std.f64.TAU * turns).sin_cos()
+        re[i] += (level * cos).to_f32()
+        im[i] += (level * sin).to_f32()
+    }
+}
+
+test "a voice in narrow FM is clear and equally loud, however far it swings, off its channel or over a hum" {
+    for (way, level, drift, swing, hum) in [(Way.Fm { tight: false }, 0.3f64, 0.0f64, 3_000.0f64, 0.0f64), (Way.Fm { tight: false }, 0.02, 0.0, 3_000.0, 0.0), (Way.Fm { tight: false }, 0.05, 1_500.0, 1_200.0, 0.0), (Way.Fm { tight: true }, 0.05, 0.0, 1_500.0, 500.0)] {
+        let rx = Receiver.new(RATE, 300_000.0, way)?
+        let out: Vec<f32> = []
+        let re: Vec<f32> = Vec.filled(1_024_000, 0.0)
+        let im: Vec<f32> = Vec.filled(1_024_000, 0.0)
+        whistle(mut re, mut im, 300_000.0 + drift, level, 1_000.0, swing, hum)
+        rx.push(re, im, mut out)
+        let (tone, all) = loudness(out, 1000.0)
+        assert rx.open() && tone > 0.28 && tone < 0.4
+        assert (all * all - tone * tone / 2.0) < 0.1 * tone * tone
+    }
+}
+
+test "in narrow FM too, the next channel is somebody else's, and nobody is silence" {
+    for level in [0.0f64, 0.1] {
+        let rx = Receiver.new(RATE, 300_000.0, .Fm { tight: false })?
+        let out: Vec<f32> = []
+        let re: Vec<f32> = Vec.filled(1_024_000, 0.0)
+        let im: Vec<f32> = Vec.filled(1_024_000, 0.0)
+        whistle(mut re, mut im, 325_000.0, level, 1_000.0, 3_000.0)
+        rx.push(re, im, mut out)
+        assert !rx.open()
+        for x in out { assert x == 0.0 }
+    }
 }

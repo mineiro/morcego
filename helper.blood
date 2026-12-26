@@ -32,6 +32,8 @@ pub fn Place.find() -> Place needs { std.sys.Env } fails { Homeless } {
 
 pub fn Place.socket(p: Place) -> str { std.path.join(p.dir, "radio.sock") }
 pub fn Place.recordings(p: Place) -> str { if p.music.is_empty() { std.path.join(p.dir, "recordings") } else { p.music.clone() } }
+/// How far off the dongle's crystal is, in millionths.
+priv fn Place.crystal(p: Place) -> str { std.path.join(p.dir, "dongle-ppm") }
 pub fn Place.log(p: Place) -> str { std.path.join(p.dir, "helper.log") }
 
 priv linear struct Link { id: u64, fd: std.os.Fd, sent: u64 = 0 }
@@ -48,11 +50,14 @@ priv linear struct Hub {
     events: Vec<std.sys.PollEvent>
     reel: morcego.tape.Reel
     recordings: str
+    /// Where the dongle's mistake is remembered, and what is written there.
+    memory: str
+    ppm: i32
 }
 
 priv fn token(raw: u64) -> std.sys.Token { std.sys.Token { raw } }
 
-priv fn Hub.open(path: str, recordings: str) -> Hub needs { std.sys.Unix, std.sys.Net, std.sys.Poll, std.sys.Signals } fails { std.sys.IoError } {
+priv fn Hub.open(path: str, recordings: str, memory: str, ppm: i32) -> Hub needs { std.sys.Unix, std.sys.Net, std.sys.Poll, std.sys.Signals } fails { std.sys.IoError } {
     // Only this user can connect: the system checks the mode.
     let listener = std.sys.Unix.listen_with_mode(path, 16, 0o600)?
     errdefer std.sys.Net.close_quiet(move listener)
@@ -60,7 +65,7 @@ priv fn Hub.open(path: str, recordings: str) -> Hub needs { std.sys.Unix, std.sy
     let poller = std.sys.Poll.open()?
     std.sys.Poll.register_fd(mut poller, listener.borrow(), token(LISTENER), std.sys.Interest.of(.Readable))?
     let signals = std.sys.Signals.open([.Int, .Term])?
-    Hub { listener, signals, poller, links: Vec.new_linear<Link>(), events: [], reel: morcego.tape.Reel {}, recordings: recordings.clone() }
+    Hub { listener, signals, poller, links: Vec.new_linear<Link>(), events: [], reel: morcego.tape.Reel {}, recordings: recordings.clone(), memory: memory.clone(), ppm }
 }
 
 priv fn Hub.close(move h: Hub) needs { std.sys.Net, std.sys.Poll, std.sys.Signals } fails { std.sys.IoError } {
@@ -144,10 +149,16 @@ priv fn Hub.flush(mut h: Hub, mut desk: morcego.desk.Desk) needs { std.sys.Net, 
     }
 }
 
-/// Writes what was recorded.
+/// Writes what was recorded and learned.
 priv fn Hub.wind(mut h: Hub, mut desk: morcego.desk.Desk) needs { std.sys.Clock, std.sys.Fs } {
     let folder = h.recordings.clone()
     if h.reel.wind(mut desk.tape, folder) is .Some(saved) { desk.filed(saved) }
+    if desk.ppm != h.ppm {
+        h.ppm = desk.ppm
+        let memory = h.memory.clone()
+        // If this fails, it is measured again next time.
+        let _kept: Option<()> = try std.sys.write_text(memory, "${desk.ppm}\n")
+    }
 }
 
 /// Moves messages both ways, first waiting up to `wait_ns` for something to happen.
@@ -197,11 +208,15 @@ needs { morcego.radio.Radio, morcego.speaker.Speaker, std.sys.Clock, std.sys.Fs,
     }
     defer std.sys.Fs.Lock.release(move lock)
     if std.sys.Fs.exists(place.socket())? { std.sys.Fs.remove(place.socket())? }
-    let hub = Hub.open(place.socket(), place.recordings())?
+    let known: Option<str> = try std.sys.Fs.read_text(place.crystal())
+    let parsed: Option<i64> = try std.num.parse_i64((known ?? "").trim())
+    let ppm = std.num.clamp(parsed ?? 0, -200, 200).to_i32()
+    let hub = Hub.open(place.socket(), place.recordings(), place.crystal(), ppm)?
     defer { let _ = try std.sys.Fs.remove(place.socket()) }
     defer Hub.close(move hub)?
 
     let desk = morcego.desk.Desk.new()
+    desk.ppm = ppm
     let alone_since = std.sys.Clock.now()
     while !desk.quit {
         if desk.want is .Some(want) {

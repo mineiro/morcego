@@ -4,7 +4,7 @@ namespace morcego.wire
 
 /// Raise this when a message changes meaning. `Hello`, `Quit` and `Welcome` must never change,
 /// because versions use them to replace each other.
-pub const PROTOCOL: u32 = 6
+pub const PROTOCOL: u32 = 7
 
 /// Longer lines are a mistake or an attack.
 pub const MAX_LINE: u64 = 65_536
@@ -33,7 +33,8 @@ pub enum Request {
     /// Look for stations across the whole band. The sound pauses for about 4 seconds, and `Finds`
     /// arrive as it goes. Choosing a station ends it early.
     Scan
-    /// Sweep the airband until someone speaks, listen until they are done, and go on. Choosing a
+    /// Sweep the station's band until someone speaks, listen until they are done, and go on. Among FM
+    /// stations that means the aircraft. Choosing a
     /// station ends it, and so does `on: false`.
     Hunt { on: bool }
     /// Start a recording, with the last 8 seconds in it, or finish it. The answer to `on: false` comes
@@ -83,9 +84,9 @@ pub struct State {
     pub muted: bool = false
     /// Looking for stations, so nothing is heard for now.
     pub scanning: bool = false
-    /// Hunting for voices in the airband. While `scanning` too, there is none yet.
+    /// Hunting for voices in the station's band. While `scanning` too, there is none yet.
     pub hunting: bool = false
-    /// There is nothing to hear on this aircraft channel. FM is never quiet.
+    /// Nobody speaks on this channel. FM stations are never quiet.
     pub quiet: bool = false
     pub card: Card = Card {}
     /// The past is heard instead of the present.
@@ -100,6 +101,8 @@ pub struct State {
     pub frames: u64 = 0
     pub gaps: u64 = 0
     pub lost_samples: u64 = 0
+    /// How many millionths too fast the dongle's crystal runs, going by the FM stations heard.
+    pub ppm: i32 = 0
     /// The clipped share of the first second.
     pub clipped: f64 = 0.0
     /// Why the sound stopped, if something went wrong.

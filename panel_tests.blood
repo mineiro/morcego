@@ -157,7 +157,7 @@ test "the band map and the other band are a click away" {
     assert r.panel.app.outbox == [morcego.wire.Request.Tune { station_hz: 88_900_000 }]
     r.panel.app.outbox.clear()
     r.click(W - 25.0, H - 24.0)
-    assert morcego.wire.Request.Tune { station_hz: morcego.dial.EMERGENCY_HZ } == r.panel.app.outbox[0]
+    assert morcego.wire.Request.Tune { station_hz: 121_500_000 } == r.panel.app.outbox[0]
 }
 
 test "escape closes the panel, but first forgets what was typed" {
@@ -179,6 +179,6 @@ test "nothing redraws once everything is still" {
 
 test "the dot records" {
     let r = rig()
-    r.click(261.0, 294.0)
+    r.click(251.0, 294.0)
     assert r.panel.app.outbox == [morcego.wire.Request.Record { on: true }]
 }

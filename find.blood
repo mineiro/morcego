@@ -34,13 +34,13 @@ pub struct Found {
     pub db: f32
 }
 
-/// The same for aircraft, whose carrier is a spike that does count.
-priv const AIR_CORE_HZ: f64 = 5_000.0
+/// The same for voices, whose carrier is a spike that does count.
+priv const VOICE_CORE_HZ: f64 = 5_000.0
 
 /// How far the channel at `station_hz` rises above `floor`, or `None` if it isn't in the spectrum.
 pub fn height(db: [f32], floor: f32, station_hz: f64, centre_hz: f64, rate_hz: f64) -> Option<f32> {
     let bin = rate_hz / db.len().to_f64()
-    let (half, spikes): (f64, u64) = match morcego.dial.band(station_hz) { .Fm => (CORE_HZ, SPIKE_BINS), .Air => (AIR_CORE_HZ, 0) }
+    let (half, spikes): (f64, u64) = match morcego.dial.band(station_hz) { .Fm => (CORE_HZ, SPIKE_BINS), _ => (VOICE_CORE_HZ, 0) }
     let low = (station_hz - half - centre_hz + rate_hz / 2.0) / bin
     let high = low + 2.0 * half / bin
     if low < 0.0 || high > db.len().to_f64() || high - low <= spikes.to_f64() + 1.0 { return .None }

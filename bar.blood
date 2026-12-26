@@ -77,10 +77,11 @@ priv fn Easel.paint(mut e: Easel, mut p: morcego.panel.Panel, mut sh: ui.Window)
     let number = p.number()
     let typed = !p.app.typed.is_empty()
     if number != e.number || typed != e.typed {
-        let drawn = morcego.paint.digits(number, if typed { look.accent } else { look.ink }, 9)
+        let drawn = morcego.paint.digits(number, if typed { look.accent } else { look.ink }, if number.len() > 6 { 6 } else { 9 })
         sh.release_image(p.art.digits)
         p.art.digits = sh.upload_image(drawn.px, drawn.w, drawn.h)
         p.art.digits_w = drawn.w.to_f32() / 2.0
+        p.art.digits_h = drawn.h.to_f32() / 2.0
         e.number = move number
         e.typed = typed
     }

@@ -2,27 +2,29 @@
 namespace morcego.tuner
 
 /// One of these holds the receiver, and the other is empty.
-pub struct Receiver { priv fm: Vec<morcego.fm.Receiver> = [], priv am: Vec<morcego.am.Receiver> = [] }
+pub struct Receiver { priv fm: Vec<morcego.fm.Receiver> = [], priv voice: Vec<morcego.voice.Receiver> = [] }
 
 /// Receives `station_hz` from samples taken at `rate` around `centre_hz`.
 pub fn Receiver.new(rate: u32, centre_hz: u32, station_hz: u32, deemphasis_us: f64) -> Receiver fails { morcego.fm.Error } {
     let offset = station_hz.to_f64() - centre_hz.to_f64()
     match morcego.dial.of(station_hz) {
         .Fm => Receiver { fm: [morcego.fm.Receiver.new(rate, offset, deemphasis_us)?] },
-        .Air => Receiver { am: [morcego.am.Receiver.new(rate, offset)?] },
+        .Air => Receiver { voice: [morcego.voice.Receiver.new(rate, offset, .Am)?] },
+        .Walkie => Receiver { voice: [morcego.voice.Receiver.new(rate, offset, .Fm { tight: true })?] },
+        _ => Receiver { voice: [morcego.voice.Receiver.new(rate, offset, .Fm { tight: false })?] },
     }
 }
 
 /// Makes the audio play this many times faster, to keep the dongle's clock and the sound card's in step.
 pub fn Receiver.set_speed(mut r: Receiver, speed: f64) {
     for x in mut r.fm { x.set_speed(speed) }
-    for x in mut r.am { x.set_speed(speed) }
+    for x in mut r.voice { x.set_speed(speed) }
 }
 
 /// Appends the audio to `out`, left and right by turns.
 pub fn Receiver.push(mut r: Receiver, re: [f32], im: [f32], mut out: Vec<f32>) {
     for x in mut r.fm { x.push(re, im, mut out) }
-    for x in mut r.am {
+    for x in mut r.voice {
         let voice: Vec<f32> = []
         x.push(re, im, mut voice)
         for v in voice {
@@ -32,20 +34,23 @@ pub fn Receiver.push(mut r: Receiver, re: [f32], im: [f32], mut out: Vec<f32>) {
     }
 }
 
-/// What the station says about itself. Aircraft say nothing.
+/// What the station says about itself. The others say nothing.
 pub fn Receiver.card(r: Receiver) -> morcego.wire.Card {
     if r.fm.is_empty() { return morcego.wire.Card {} }
     let (name, message) = r.fm[0].words()
     morcego.wire.Card { stereo: r.fm[0].stereo(), name, message }
 }
 
-/// Takes over from `old`. Sound comes 50 ms at a time among aircraft, and without this every change of
+/// Takes over from `old`. Voices come 50 ms at a time, and without this every change of
 /// channel would lose some, until the speakers run dry.
 pub fn Receiver.follow(mut r: Receiver, old: Receiver) {
-    if old.am.is_empty() { return }
-    let pending = old.am[0].pending()
-    for x in mut r.am { x.owe(pending) }
+    if old.voice.is_empty() { return }
+    let pending = old.voice[0].pending()
+    for x in mut r.voice { x.owe(pending) }
 }
 
 /// Whether there is something to hear. FM never stops.
-pub fn Receiver.open(r: Receiver) -> bool { r.am.is_empty() || r.am[0].open() }
+pub fn Receiver.open(r: Receiver) -> bool { r.voice.is_empty() || r.voice[0].open() }
+
+/// How far a station is from where it should be, in Hz, once it is sure. Only for clear FM stations.
+pub fn Receiver.astray(r: Receiver) -> Option<f64> { if r.fm.is_empty() { .None } else { r.fm[0].astray() } }

@@ -4,7 +4,7 @@ namespace morcego.agent
 
 bundle Local = { std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Unix }
 
-priv const GUIDE: str = "Morcego is a radio for FM stations and aircraft voices on the user's computer, with a real antenna. The user hears what it plays; you can't. Start with `status`. `scan` finds what is on the air. Changing the station or replaying is heard by everyone listening, and the window shows that it was you. Frequencies are in MHz, like 88.9."
+priv const GUIDE: str = "Morcego is a radio for FM stations, aircraft, radio amateurs, boats and walkie-talkies on the user's computer, with a real antenna. The user hears what it plays; you can't. Start with `status`. `scan` finds what is on the air. Changing the station or replaying is heard by everyone listening, and the window shows that it was you. Frequencies are in MHz, like 88.9."
 
 /// How long the window gets to start the radio.
 priv const START_NS: u64 = 12_000_000_000
@@ -38,9 +38,9 @@ pub struct Report {
     pub stereo: bool = false
     pub muted: bool = false
     pub scanning: bool = false
-    /// Hunting for voices among aircraft. While `scanning` too, there is none yet.
+    /// Hunting for voices in the band of the station. While `scanning` too, there is none yet.
     pub hunting: bool = false
-    /// There is nothing to hear on this aircraft channel now.
+    /// Nobody speaks on this channel now.
     pub quiet: bool = false
     pub replaying: bool = false
     /// The user is recording. Another station would end that.
@@ -51,7 +51,7 @@ pub struct Report {
     pub listeners: u64 = 0
     /// What the last scan found.
     pub stations: Vec<Station> = []
-    /// Aircraft channels where someone was heard speaking.
+    /// Channels where someone was heard speaking.
     pub voices: Vec<Station> = []
     /// Frequencies the user marked as favourites.
     pub favourites: Vec<f64> = []
@@ -72,6 +72,10 @@ priv struct PlayArgs { mhz: f64 }
 @std.Json(deny_unknown_fields)
 priv struct SwitchArgs { on: bool }
 
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+priv struct HuntArgs { on: bool, band: Option<str> = .None }
+
 @derive(Copy, std.Json)
 @std.Json(deny_unknown_fields)
 priv struct ReplayArgs { seconds_ago: f64, seconds: Option<f64> = .None, mhz: Option<f64> = .None }
@@ -86,7 +90,7 @@ priv fn tool(s: Sign) -> mcp.Tool fails { mcp.Error } {
         .with_annotations(mcp.Tool.Annotations { read_only_hint: .Some(s.reads), destructive_hint: .Some(false), idempotent_hint: .Some(true), open_world_hint: .Some(false) })
 }
 
-priv const MHZ: str = "{\"type\":\"number\",\"minimum\":64,\"maximum\":137,\"description\":\"Frequency in MHz: FM stations from 64 to 108, like 88.9, or aircraft from 118 to 136.975, like 121.5\"}"
+priv const MHZ: str = "{\"type\":\"number\",\"minimum\":64,\"maximum\":468,\"description\":\"Frequency in MHz: FM stations from 64 to 108, like 88.9, aircraft from 118 to 136.975, amateurs from 144 to 148 and 430 to 440, boats from 156 to 163, or walkie-talkies from 462.55 to 467.725\"}"
 
 pub fn catalog() -> mcp.Catalog fails { mcp.Error } {
     mcp.Catalog.new(mcp.Catalog.Spec { tools: [
@@ -95,20 +99,21 @@ pub fn catalog() -> mcp.Catalog fails { mcp.Error } {
         tool(Sign { name: "play", title: "Play a station", about: "Tune to a station. If the radio is off, this opens Morcego's window, which plays it until the user closes it. The answer says how well the station comes in.", properties: "\"mhz\":$MHZ", required: "\"mhz\"" })?,
         tool(Sign { name: "replay", title: "Hear again", about: "Play again what was on the air up to 8 seconds ago, for the user to hear, then return to live. `mhz` can be another station within about 1 MHz of the one playing. Answers when the replay is over.", properties: "\"seconds_ago\":{\"type\":\"number\",\"exclusiveMinimum\":0,\"maximum\":8},\"seconds\":{\"type\":\"number\",\"exclusiveMinimum\":0,\"maximum\":30,\"description\":\"How long to replay; as long as seconds_ago if left out\"},\"mhz\":$MHZ", required: "\"seconds_ago\"" })?,
         tool(Sign { name: "mute", title: "Mute", about: "Silence the radio, or bring the sound back, without changing the station.", properties: "\"on\":{\"type\":\"boolean\",\"description\":\"true for silence\"}", required: "\"on\"" })?,
-        tool(Sign { name: "hunt", title: "Hunt for aircraft", about: "Sweep the aircraft band, 118 to 137 MHz, until someone speaks, stay until they are done, and go on. It starts in the background: ask `status` later what it found. Playing a station also ends it.", properties: "\"on\":{\"type\":\"boolean\",\"description\":\"false to stop hunting\"}", required: "\"on\"" })?,
+        tool(Sign { name: "hunt", title: "Hunt for voices", about: "Sweep a band, `aircraft` unless you name another, until someone speaks, stay until they are done, and go on. It starts in the background: ask `status` later what it found. Playing a station also ends it.", properties: "\"on\":{\"type\":\"boolean\",\"description\":\"false to stop hunting\"},\"band\":{\"type\":\"string\",\"enum\":[\"aircraft\",\"ham\",\"marine\",\"ham UHF\",\"walkies\"]}", required: "\"on\"" })?,
         tool(Sign { name: "stop", title: "Stop the radio", about: "Turn the radio off for everyone listening. To be quiet for a while, mute instead." })?,
     ] })?
 }
 
-priv fn to_mhz(hz: u32) -> f64 { (hz.to_f64() / 1.0e3).round() / 1000.0 }
+priv fn to_mhz(hz: u32) -> f64 { (hz.to_f64() / 1.0e2).round() / 10_000.0 }
 priv fn tenth(x: f32) -> f64 { (x.to_f64() * 10.0).round() / 10.0 }
 
-/// The station's frequency in Hz, to the kHz.
+/// The station's frequency in Hz.
 priv fn to_hz(mhz: f64) -> u32 fails { morcego.client.Error } {
-    let hz = if mhz > 0.0 && mhz < 1000.0 { (mhz * 1.0e3).round().to_u32() * 1000 } else { 0 }
-    if !morcego.dial.covers(hz) { fail morcego.client.Error.Refused { why: "FM stations are from 64 to 108 MHz, and aircraft from 118 to 136.975 MHz" } }
-    // Channels are 25 kHz apart, and callers may round them.
-    match morcego.dial.of(hz) { .Fm => hz, .Air => morcego.dial.Band.Air.snap(hz.to_f64()) }
+    let hz = if mhz > 0.0 && mhz < 1000.0 { (mhz * 1.0e4).round().to_u32() * 100 } else { 0 }
+    if !morcego.dial.covers(hz) { fail morcego.client.Error.Refused { why: morcego.dial.WHERE.clone() } }
+    // Callers may round the channels.
+    let band = morcego.dial.of(hz)
+    if band.speaks() { band.snap(hz.to_f64()) } else { hz }
 }
 
 priv fn some(s: str) -> Option<str> { if s.is_empty() { .None } else { .Some(s.clone()) } }
@@ -226,10 +231,13 @@ pub fn answer(place: morcego.helper.Place, name: str, call: mcp.Tool.Call) -> mc
                 mcp.Tool.Result.structured(report(place, name)?)?
             },
             "hunt" => {
-                let a = call.decode<SwitchArgs>()?
+                let a = call.decode<HuntArgs>()?
+                let band = morcego.dial.named(a.band ?? "aircraft")
                 {
                     let line = reach(place, name)?
                     defer morcego.client.Line.close(move line)
+                    let now = line.ask(.Status)?
+                    if a.on && band is .Some(b) && morcego.dial.of(now.station_hz) != b && now.playing { let _ = line.ask(.Tune { station_hz: b.home() })? }
                     let s = line.ask(.Hunt { on: a.on })?
                     if a.on && s.muted { let _ = line.ask(.Mute { on: false })? }
                 }

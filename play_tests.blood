@@ -384,3 +384,8 @@ test "a recording has the present, even while it is muted or the past is heard" 
     assert n > 36_000 && n < 40_000
     assert (rises * 48_000 / n).to_i64() > 2_970 && (rises * 48_000 / n).to_i64() < 3_030
 }
+
+test "a new measure of the crystal counts only if it is sensible and different" {
+    assert crystal(0, 48.2) == 48 && crystal(48, 49.0) == 48 && crystal(48, 45.0) == 45
+    assert crystal(3, 900.0) == 3 && crystal(3, -900.0) == 3
+}

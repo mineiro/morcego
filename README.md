@@ -7,7 +7,7 @@ It is a calmer, more modern take on what
 [SDR++](https://github.com/AlexandreRouma/SDRPlusPlus) does: one large spectrum
 and waterfall, direct manipulation, and settings that stay hidden until needed.
 
-**Status:** plays FM stations live, in stereo and with their names, and listens for aircraft, with a spectrum and waterfall, in a
+**Status:** plays FM stations live, in stereo and with their names, and listens for aircraft, amateurs, boats and walkie-talkies, with a spectrum and waterfall, in a
 window, the Mac's menu bar or a terminal. Works from the command line and for agents too. Also records from the dongle, finds signals
 in recordings and turns them into WAV files.
 
@@ -20,6 +20,7 @@ blood build
 ./morcego tui                                      # the same, in this terminal
 ./morcego scan                                     # find FM stations
 ./morcego hunt                                     # listen for aircraft
+./morcego hunt walkies                             # or ham, marine, ham-uhf
 ./morcego save                                     # keep the last 8 seconds
 ./morcego save --seconds 60                        # and the next minute
 ./morcego devices
@@ -57,12 +58,12 @@ station you asked for until the radio confirms it.
 | Do | To |
 |---|---|
 | Click or drag, anywhere | Tune |
-| Left, right | Step to the next channel: 0.1 MHz in FM, 25 kHz among aircraft |
+| Left, right | Step to the next channel |
 | Scroll, or up and down | Zoom |
 | Scroll sideways | Move the view |
 | Type `88.9` or `889`, then Return | Go there |
-| F | Find stations, or hunt for aircraft voices; Escape ends it early |
-| B | Go to the aircraft, and back to FM |
+| F | Find stations, or hunt for voices; Escape ends it early |
+| B | Go to the next band; with Shift, back |
 | Click the band map | Go to the nearest station found there |
 | Shift with left or right | Go to the next station found or knotted |
 | S | Record, from 8 seconds ago; again to save |
@@ -100,7 +101,7 @@ So to keep something you just heard, press it twice. Recordings are WAV files in
 
 They always have the station as it is now, even while it is muted or you are hearing
 the past. Going to another station ends the recording and saves it, and so does
-closing the last window that listens. A hunt for aircraft is one long recording,
+closing the last window that listens. A hunt for voices is one long recording,
 without the silence between the voices.
 
 Agents can see that you are recording, but they can't start or end one yet.
@@ -120,26 +121,49 @@ its arrows; hold Command and drag it to a better place.
 | Click the waterfall, or drag down it | Hear that moment again, until you press *now* |
 | The round button, or Space | Sleep, which stops the sound everywhere and frees the dongle; or wake |
 | The dot | Record, from 8 seconds ago; again to save |
-| *FM* or *Aircraft* | Go to the other band |
+| The name of the band | Go to the next one |
 | Escape, or click elsewhere | Close the panel |
 
 The window's other keys work too, except zooming and R.
 
-## Aircraft
+## Voices
 
-Pilots and control towers speak in AM between 118 and 137 MHz, and most of the
-time nobody does. So Morcego is silent there until a voice rises above the noise.
-B takes you there, and starts a hunt the first time: it sweeps the band every few
-seconds, stops where someone starts to speak, waits a moment for the answer, and
-goes on. Channels where someone spoke stay on the wire at the bottom.
+Besides FM stations, Morcego hears people speaking on the radio. B goes from band to
+band, and Shift-B goes back. You can also type any frequency.
+
+| Band | MHz | Channels |
+|---|---|---|
+| Aircraft and control towers, in AM | 118 to 136.975 | 25 kHz apart |
+| Radio amateurs (ham), 2 metres | 144 to 148 | 5 kHz |
+| Boats, and the weather in North America | 156 to 163 | 25 kHz |
+| Radio amateurs (ham UHF), 70 centimetres | 430 to 440 | 5 kHz |
+| Walkie-talkies of the Americas, FRS and GMRS | 462.55 to 467.725 | 12.5 kHz |
+
+All but the aircraft are in narrow FM. Many radios now speak in digital modes, which
+Morcego can't decode: they sound like a buzz. What you may listen to depends on the
+country.
+
+Most of the time nobody speaks, so Morcego is silent until a voice rises above the
+noise. The first time you go to a band it starts a hunt, and F starts another: it
+sweeps the band over and over, stops where someone starts to speak, waits a moment
+for the answer, and goes on. Channels where someone spoke stay on the wire at the
+bottom.
 
 The hunt skips what was already there when it started, since that is usually
-interference. That includes the recorded weather some airports send all day; tune
-to it by hand. Channels are 25 kHz apart. In Europe, where some are 8.33 kHz
-apart, those in between can't be picked yet.
+interference. That includes recorded weather; tune to it by hand. In Europe some
+aircraft channels are 8.33 kHz apart, and those in between can't be picked yet.
 
 Aircraft are far away and quiet. An antenna by a window, about 60 cm long and
-upright, hears much more than one indoors.
+upright, hears much more than one indoors. For walkie-talkies, 16 cm is best.
+
+### The dongle's crystal
+
+Cheap dongles tune a little beside the mark: 50 millionths is common. An FM station
+doesn't mind, but among walkie-talkies that is a whole channel. FM stations are
+exact, so Morcego measures the mistake by itself whenever one comes in clearly in
+stereo for 8 seconds, corrects it the next time the dongle moves, and remembers it.
+So with a new dongle, listen to a good FM station first. `./morcego status --json`
+shows it as `ppm`.
 
 ## The terminal
 
@@ -180,7 +204,7 @@ dongle itself, so it can't run while something is playing.
 ## Code
 
 - `iq.blood`, `spectrum.blood`, `fm.blood`: signal processing, with no device or file access.
-- `am.blood`: aircraft voices, with the squelch. `tuner.blood` picks between it and FM.
+- `voice.blood`: voices in AM and narrow FM, with the squelch. `tuner.blood` picks between it and FM stations.
 - `dial.blood`: the bands, their limits and channels.
 - `hunt.blood`: sweeping the airband for voices.
 - `rds.blood`: station names and messages.
@@ -219,7 +243,8 @@ dongle itself, so it can't run while something is playing.
 7. Stereo, station names and messages.
 8. The menu bar, and a Mac app.
 9. Recording.
-10. Later: narrow FM, media keys, opening at login, 8.33 kHz channels, ADS-B.
+10. Narrow FM: amateurs, boats and walkie-talkies.
+11. Later: media keys, opening at login, 8.33 kHz channels, ADS-B.
 
 macOS comes first, then Linux.
 

@@ -1,5 +1,14 @@
-/// Aircraft voices: IQ samples in, 48 kHz audio out, silent while nobody speaks. Pure code.
-namespace morcego.am
+/// Voices, in AM or narrow FM: IQ samples in, 48 kHz audio out, silent while nobody speaks. Pure code.
+namespace morcego.voice
+
+/// How a voice is sent.
+@derive(Copy, Eq, Show)
+pub enum Way {
+    /// In the strength of the carrier.
+    Am
+    /// In its frequency. `tight` channels have less room.
+    Fm { tight: bool }
+}
 
 /// The channel comes out of the first filter at no less than this.
 priv const MIN_CHANNEL_RATE: u64 = 48_000
@@ -8,6 +17,8 @@ priv const FIRST_EDGE_HZ: f64 = 26_000.0
 /// Wide enough for ground stations that share a channel by sitting up to 7.5 kHz off it.
 priv const VOICE_CHANNEL_HZ: f64 = 8_000.0
 priv const VOICE_EDGE_HZ: f64 = 4_000.0
+priv const TIGHT_CHANNEL_HZ: f64 = 6_500.0
+priv const TIGHT_EDGE_HZ: f64 = 3_000.0
 /// Speech on the radio has nothing above this.
 priv const AUDIO_CUTOFF_HZ: f64 = 3_600.0
 priv const AUDIO_EDGE_HZ: f64 = 1_200.0
@@ -22,10 +33,21 @@ priv const CLOSE_DB: f32 = 3.5
 /// How much of the channel to compare, and how much around it.
 priv const CORE_HZ: f64 = 6_000.0
 priv const AROUND_HZ: f64 = 16_000.0
+/// In FM a voice fills its channel, so look farther to find the noise.
+priv const FM_AROUND_HZ: f64 = 24_000.0
+
+/// FM radios send high sounds stronger. Above this they are turned down again.
+priv const EMPHASIS_HZ: f64 = 300.0
+/// Tones that open a repeater hum below this.
+priv const HUM_HZ: f64 = 280.0
+/// The loudness of a voice in FM, and the swing in Hz below which it isn't made louder any more.
+priv const LOUDNESS: f32 = 0.25
+priv const LEAST_SWING_HZ: f32 = 500.0
 /// Windows without a voice before it counts as quiet: half a second.
 priv const PATIENCE: u64 = 10
 
 pub struct Receiver {
+    priv way: Way
     priv step: f64
     priv turns: f64
     priv first_re: morcego.fm.Fir
@@ -49,22 +71,31 @@ pub struct Receiver {
     priv resampler: audio.MonoResampler
     priv audio: morcego.fm.Fir
     priv dc: f32 = 0.0
+    /// For FM: the last sample, the voice on its way through three simple filters, and how far it swings.
+    priv last_re: f32 = 0.0
+    priv last_im: f32 = 0.0
+    priv smooth: f32 = 0.0
+    priv hum: f32 = 0.0
+    priv drone: f32 = 0.0
+    priv swing: f32 = 0.0
 }
 
 /// Receives the channel `offset_hz` from the centre of samples taken at `rate`.
-pub fn Receiver.new(rate: u32, offset_hz: f64) -> Receiver fails { morcego.fm.Error } {
+pub fn Receiver.new(rate: u32, offset_hz: f64, way: Way) -> Receiver fails { morcego.fm.Error } {
     let r = rate.to_f64()
     if rate.to_u64() < MIN_CHANNEL_RATE { fail .BadRate }
     if offset_hz.abs() + 12_500.0 > r / 2.0 { fail .OutOfBand }
     let every = morcego.fm.decimation(rate, MIN_CHANNEL_RATE)
     let cr = (rate.to_u64() / every).to_f64()
+    let (wide, edge) = if way == (Way.Fm { tight: true }) { (TIGHT_CHANNEL_HZ, TIGHT_EDGE_HZ) } else { (VOICE_CHANNEL_HZ, VOICE_EDGE_HZ) }
     Receiver {
+        way
         step: -offset_hz / r
         turns: 0.0
         first_re: morcego.fm.Fir.lowpass(r, FIRST_CUTOFF_HZ, FIRST_EDGE_HZ, every)
         first_im: morcego.fm.Fir.lowpass(r, FIRST_CUTOFF_HZ, FIRST_EDGE_HZ, every)
-        channel_re: morcego.fm.Fir.lowpass(cr, VOICE_CHANNEL_HZ, VOICE_EDGE_HZ, 1)
-        channel_im: morcego.fm.Fir.lowpass(cr, VOICE_CHANNEL_HZ, VOICE_EDGE_HZ, 1)
+        channel_re: morcego.fm.Fir.lowpass(cr, wide, edge, 1)
+        channel_im: morcego.fm.Fir.lowpass(cr, wide, edge, 1)
         rate: cr
         window: (cr * WINDOW_S).to_u64() / FFT * FFT
         resampler: audio.MonoResampler.new(cr.to_u32(), morcego.fm.AUDIO_RATE)
@@ -103,9 +134,14 @@ priv fn Receiver.height(r: Receiver) -> f32 fails { morcego.spectrum.Error } {
     let db = avg.to_db()
     let bin = r.rate / FFT.to_f64()
     let middle = FFT / 2
-    let around = (AROUND_HZ / bin).to_u64()
+    let around = ((if r.way is .Am { AROUND_HZ } else { FM_AROUND_HZ }) / bin).to_u64()
     let core = (CORE_HZ / bin).to_u64()
-    let floor = morcego.spectrum.noise_floor(db.view_of()[middle - around..middle + around + 1])
+    let sides = db.view_of()[middle - around..middle + around + 1].to_vec()
+    // The voice, and one on the next channel, can fill half of it.
+    let floor = if r.way is .Am { morcego.spectrum.noise_floor(sides) } else {
+        sides.sort_by { a, b => if a < b { .Less } else if a > b { .Greater } else { .Equal } }
+        sides[sides.len() / 4]
+    }
     let power: f64 = 0.0
     for i in middle - core..middle + core + 1 { power += std.f64.pow(10.0, (db[i] - floor).to_f64() / 10.0) }
     (10.0 * std.f64.log10(power / (2 * core + 1).to_f64())).to_f32()
@@ -144,12 +180,17 @@ pub fn Receiver.push(mut r: Receiver, re: [f32], im: [f32], mut out: Vec<f32>) {
     }
 }
 
-/// Turns one window of the channel into sound: the voice is how the carrier's strength wavers.
+/// Turns one window of the channel into sound.
 priv fn Receiver.voice(mut r: Receiver, mut wide: Vec<f32>) {
     let chan_re: Vec<f32> = []
     let chan_im: Vec<f32> = []
     r.channel_re.push(r.re.view_of()[..r.window], mut chan_re)
     r.channel_im.push(r.im.view_of()[..r.window], mut chan_im)
+    if r.way is .Fm { .. } {
+        r.swinging(chan_re, chan_im, mut wide)
+        return
+    }
+    // The voice is how the carrier's strength wavers.
     let sizes: Vec<f32> = Vec.with_capacity(chan_re.len())
     let sum: f64 = 0.0
     for i in 0..chan_re.len() {
@@ -166,5 +207,38 @@ priv fn Receiver.voice(mut r: Receiver, mut wide: Vec<f32>) {
         let carrier = was + (mean - was) * i.to_f32() / sizes.len().to_f32()
         r.gate = std.f32.clamp(r.gate + (if r.heard { fade } else { -fade }), 0.0, 1.0)
         r.stretch.push((sizes[i] / carrier - 1.0) * FULL_LEVEL * r.gate, r.speed, mut wide)
+    }
+}
+
+/// The same in FM: the voice is how the carrier's frequency wavers.
+priv fn Receiver.swinging(mut r: Receiver, re: [f32], im: [f32], mut wide: Vec<f32>) {
+    let hz = (r.rate / std.f64.TAU).to_f32()
+    let soften = (1.0 - (-std.f64.TAU * EMPHASIS_HZ / r.rate).exp()).to_f32()
+    let steady = (1.0 - (-std.f64.TAU * HUM_HZ / r.rate).exp()).to_f32()
+    let xs: Vec<f32> = Vec.with_capacity(re.len())
+    let sum: f64 = 0.0
+    for i in 0..re.len() {
+        let turn = std.f32.atan2(im[i] * r.last_re - re[i] * r.last_im, re[i] * r.last_re + im[i] * r.last_im)
+        r.last_re = re[i]
+        r.last_im = im[i]
+        // A tone of 1 kHz comes out as strong as it went in.
+        r.smooth += soften * (turn * hz * 3.5 - r.smooth)
+        // Twice, since a hum can be as strong as the voice. This also forgives a radio that is off its channel.
+        r.hum += steady * (r.smooth - r.hum)
+        let less = r.smooth - r.hum
+        r.drone += steady * (less - r.drone)
+        let x = less - r.drone
+        sum += (x * x).to_f64()
+        xs.push(x)
+    }
+    let now = (sum / std.num.max(xs.len(), 1).to_f64()).sqrt().to_f32()
+    // Some radios swing twice as far as others. Louder at once, quieter over a second or two.
+    let was = if r.gate == 0.0 { now } else { r.swing }
+    r.swing = std.f32.max(now, was * 0.97)
+    let fade = (1.0 / (0.005 * r.rate)).to_f32()
+    for i in 0..xs.len() {
+        let swing = std.f32.max(was + (r.swing - was) * i.to_f32() / xs.len().to_f32(), LEAST_SWING_HZ)
+        r.gate = std.f32.clamp(r.gate + (if r.heard { fade } else { -fade }), 0.0, 1.0)
+        r.stretch.push(std.f32.clamp(xs[i] / swing * LOUDNESS, -1.0, 1.0) * r.gate, r.speed, mut wide)
     }
 }

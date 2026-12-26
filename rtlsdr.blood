@@ -9,6 +9,7 @@ pub extern service RtlSys {
     priv fn close(handle: u64) -> i32 = "rtlsdr_close";
     priv fn set_freq(handle: u64, hz: u32) -> i32 = "rtlsdr_set_center_freq";
     priv fn get_freq(handle: u64) -> u32 = "rtlsdr_get_center_freq";
+    priv fn set_correction(handle: u64, ppm: i32) -> i32 = "rtlsdr_set_freq_correction";
     priv fn set_rate(handle: u64, hz: u32) -> i32 = "rtlsdr_set_sample_rate";
     priv fn get_rate(handle: u64) -> u32 = "rtlsdr_get_sample_rate";
     priv fn set_gain_mode(handle: u64, manual: i32) -> i32 = "rtlsdr_set_tuner_gain_mode";
@@ -101,6 +102,9 @@ pub layer Radio.RtlSdr: Radio needs { RtlSys } {
     }
 
     fn tune(dev: Device, freq_hz: u32) -> u32 fails { Error } { tune_to(dev.handle, freq_hz)? }
+
+    // It also refuses the correction it already has, which is fine.
+    fn correct(dev: Device, ppm: i32) { let _ = RtlSys.set_correction(dev.handle, ppm) }
 
     fn set_gain(dev: Device, want: Gain) -> Gain fails { Error } { gain_to(dev.handle, want)? }
 

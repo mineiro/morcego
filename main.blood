@@ -80,7 +80,7 @@ pub enum Command {
     Play {
         @cli.Command(positional: true, help: "Station frequency in Hz")
         station: u32
-        @cli.Command(short: "g", help: "Tuner gain in dB; 30 for FM and 40 for aircraft unless you pick one")
+        @cli.Command(short: "g", help: "Tuner gain in dB; 30 for FM stations and 40 for voices unless you pick one")
         gain: Option<f64>
         @cli.Command(short: "s", help: "Stop after this many seconds")
         seconds: Option<u32>
@@ -99,8 +99,10 @@ pub enum Command {
         @cli.Command(short: "s", help: "Also record this many seconds from now on; Ctrl-C ends it early", default: "0")
         seconds: u32
     }
-    /// Hunt for aircraft voices until Ctrl-C: sweep the airband, stop where someone speaks, and go on.
+    /// Hunt for voices until Ctrl-C: sweep a band, stop where someone speaks, and go on.
     Hunt {
+        @cli.Command(positional: true, help: "aircraft, ham, marine, ham-uhf or walkies", default: "aircraft")
+        band: str
         @cli.Command(short: "s", help: "Stop after this many seconds")
         seconds: Option<u32>
     }
@@ -281,18 +283,21 @@ pub fn play(o: Listen) needs { Local } fails { Invalid, morcego.client.Error, st
 }
 
 /// Prints a line for every voice.
-pub fn hunt(seconds: Option<u32>) needs { Local } fails { Invalid, morcego.client.Error, std.sys.IoError } {
+pub fn hunt(name: str, seconds: Option<u32>) needs { Local } fails { Invalid, morcego.client.Error, std.sys.IoError } {
+    let .Some(band) = morcego.dial.named(name) else { fail Invalid { why: "there is no band called $name; try aircraft, ham, marine, ham-uhf or walkies" } }
     let interrupt = std.sys.Signals.open([.Int, .Term])?
     defer std.sys.Signals.close(move interrupt)?
     let .Some(line) = morcego.client.connect(place()?, "morcego hunt", true)? else { return }
     defer morcego.client.Line.close(move line)
-    let _ = if line.ask(.Status)?.playing {
+    let was = line.ask(.Status)?
+    let _ = if was.playing {
+        if morcego.dial.of(was.station_hz) != band { let _ = line.ask(.Tune { station_hz: band.home() })? }
         line.ask(.Mute { on: false })?
     } else {
-        line.ask(.Play { station_hz: morcego.dial.EMERGENCY_HZ, gain_tenths: .None, deemphasis_us: .None, device: .None, muted: .Some(false) })?
+        line.ask(.Play { station_hz: band.home(), gain_tenths: .None, deemphasis_us: .None, device: .None, muted: .Some(false) })?
     }
     let _ = line.ask(.Hunt { on: true })?
-    std.sys.Stdio.eprintln("Hunting from 118 to 137 MHz. Press Ctrl-C to stop.")
+    std.sys.Stdio.eprintln("Hunting from ${morcego.dial.mhz(band.reach().0)} to ${morcego.dial.mhz(band.reach().1)} MHz. Press Ctrl-C to stop.")
 
     let now = std.sys.Clock.now()
     let until = match seconds { .Some(n) => now + n.to_u64() * 1_000_000_000, .None => std.u64.MAX }
@@ -427,7 +432,7 @@ priv fn run(c: Command) needs { morcego.radio.Radio, morcego.speaker.Speaker, mo
         .Play { station, gain, seconds, deemphasis, device } => play(Listen { station, gain, seconds, deemphasis, device })?,
         .Tune { station } => tune(station)?,
         .Save { seconds } => save(seconds)?,
-        .Hunt { seconds } => hunt(seconds)?,
+        .Hunt { band, seconds } => hunt(band, seconds)?,
         .Scan { json } => scan(json)?,
         .Status { json } => status(json)?,
         .Stop => stop()?,

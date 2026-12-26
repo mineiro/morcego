@@ -2,8 +2,8 @@
 /// and `play` moves the radio.
 namespace morcego.desk
 
-/// Gain unless someone picks one. FM stations are strong, and aircraft are far.
-priv fn usual_gain(station_hz: u32) -> morcego.radio.Gain { match morcego.dial.of(station_hz) { .Fm => .Tenths(300), .Air => .Tenths(400) } }
+/// Gain unless someone picks one. FM stations are strong, and voices are far.
+priv fn usual_gain(station_hz: u32) -> morcego.radio.Gain { match morcego.dial.of(station_hz) { .Fm => .Tenths(300), _ => .Tenths(400) } }
 
 /// A client that lets this much pile up has stopped reading.
 priv const MAX_UNREAD: u64 = 1024 * 1024
@@ -49,6 +49,8 @@ pub struct Desk {
     priv echo_for: u64 = 0
     pub now: morcego.wire.State = morcego.wire.State {}
     pub tape: morcego.tape.Tape
+    /// How many millionths too fast the dongle's crystal runs.
+    pub ppm: i32 = 0
     pub quit: bool = false
     priv tuned_by: str = ""
     priv last_id: u64 = 0
@@ -76,6 +78,7 @@ priv fn Desk.listeners(d: Desk) -> u64 {
 pub fn Desk.state(d: Desk) -> morcego.wire.State {
     let s = d.now.clone()
     s.listeners = d.listeners()
+    s.ppm = d.ppm
     if d.now.taping is .Some(t) { s.taping = .Some(morcego.wire.Taping { seconds: d.tape.seconds(), by: t.by.clone() }) }
     s
 }
@@ -171,7 +174,7 @@ priv fn Desk.handle(mut d: Desk, i: u64, r: morcego.wire.Request) {
             .Some(w) => {
                 if on {
                     d.tuned_by = d.clients[i].name.clone()
-                    if !d.gain_picked { d.want = .Some(Want { gain: usual_gain(morcego.dial.AIR_LOW_HZ), ..w }) }
+                    if !d.gain_picked { d.want = .Some(Want { gain: usual_gain(morcego.dial.Band.Air.home()), ..w }) }
                 }
                 d.hunt = on
                 d.prowling = on
@@ -265,7 +268,7 @@ priv fn tidy(name: str) -> str {
 /// Asks the radio for `w`. Returns whether it makes sense.
 priv fn Desk.choose(mut d: Desk, i: u64, w: Want) -> bool {
     if !morcego.dial.covers(w.station_hz) {
-        d.say(i, .Refused { why: "FM stations are from 64 to 108 MHz, and aircraft from 118 to 136.975 MHz" })
+        d.say(i, .Refused { why: morcego.dial.WHERE.clone() })
         return false
     }
     if w.deemphasis_us == 0 {
@@ -334,7 +337,7 @@ pub fn Desk.applied(mut d: Desk, station_hz: u32, centre_hz: u32, gain: morcego.
     d.changed = false
     // A new station is quiet until its receiver says otherwise.
     if d.now.station_hz != station_hz || !d.now.playing { 
-        d.now.quiet = morcego.dial.of(station_hz) is .Air
+        d.now.quiet = morcego.dial.of(station_hz).speaks()
         d.now.card = morcego.wire.Card {}
     }
     d.now.playing = true

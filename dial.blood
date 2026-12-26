@@ -5,32 +5,119 @@ namespace morcego.dial
 pub enum Band {
     /// Broadcast FM.
     Fm
-    /// Aircraft and control towers, in AM.
+    /// Aircraft and control towers, in AM. The bands below are in narrow FM.
     Air
+    /// Radio amateurs, 2 metres.
+    Ham
+    /// Boats and harbours, and the weather in North America.
+    Sea
+    /// Radio amateurs, 70 centimetres.
+    HamHigh
+    /// Walkie-talkies of the Americas: FRS and GMRS.
+    Walkie
 }
+
+/// In the order of their frequencies.
+pub const BANDS: [Band; 6] = [Band.Fm, Band.Air, Band.Ham, Band.Sea, Band.HamHigh, Band.Walkie]
 
 pub const FM_LOW_HZ: u32 = 64_000_000
 pub const FM_HIGH_HZ: u32 = 108_000_000
-pub const AIR_LOW_HZ: u32 = 118_000_000
-pub const AIR_HIGH_HZ: u32 = 136_975_000
-/// The emergency channel, the same everywhere.
-pub const EMERGENCY_HZ: u32 = 121_500_000
+
+/// Why a frequency was refused.
+pub const WHERE: str = "Morcego hears FM stations from 64 to 108 MHz, aircraft from 118 to 136.975, amateurs from 144 to 148 and 430 to 440, boats from 156 to 163, and walkie-talkies from 462.55 to 467.725"
 
 /// The band `hz` is in, or the nearest one.
-pub fn band(hz: f64) -> Band { if hz < (FM_HIGH_HZ + AIR_LOW_HZ).to_f64() / 2.0 { .Fm } else { .Air } }
+pub fn band(hz: f64) -> Band {
+    let best = Band.Fm
+    let gap = std.f64.MAX
+    for b in BANDS {
+        let (low, high) = b.reach()
+        let off = std.f64.max(std.f64.max(low.to_f64() - hz, hz - high.to_f64()), 0.0)
+        if off < gap {
+            gap = off
+            best = b
+        }
+    }
+    best
+}
 
 pub fn of(hz: u32) -> Band { band(hz.to_f64()) }
 
 /// The lowest and the highest frequency to tune to.
-pub fn Band.reach(b: Band) -> (u32, u32) { match b { .Fm => (FM_LOW_HZ, FM_HIGH_HZ), .Air => (AIR_LOW_HZ, AIR_HIGH_HZ) } }
+pub fn Band.reach(b: Band) -> (u32, u32) {
+    match b {
+        .Fm => (FM_LOW_HZ, FM_HIGH_HZ),
+        .Air => (118_000_000, 136_975_000),
+        .Ham => (144_000_000, 148_000_000),
+        .Sea => (156_000_000, 163_000_000),
+        .HamHigh => (430_000_000, 440_000_000),
+        .Walkie => (462_550_000, 467_725_000),
+    }
+}
 
 /// What the band map shows.
-pub fn Band.span(b: Band) -> (u32, u32) { match b { .Fm => (morcego.find.LOW_HZ, morcego.find.HIGH_HZ), .Air => (AIR_LOW_HZ, 137_000_000) } }
+pub fn Band.span(b: Band) -> (u32, u32) {
+    match b {
+        .Fm => (morcego.find.LOW_HZ, morcego.find.HIGH_HZ),
+        .Air => (118_000_000, 137_000_000),
+        .Walkie => (462_500_000, 467_750_000),
+        _ => b.reach(),
+    }
+}
 
 /// The distance between channels.
-pub fn Band.grid(b: Band) -> f64 { match b { .Fm => 100_000.0, .Air => 25_000.0 } }
+pub fn Band.grid(b: Band) -> f64 {
+    match b {
+        .Fm => 100_000.0,
+        .Air | .Sea => 25_000.0,
+        .Ham | .HamHigh => 5_000.0,
+        .Walkie => 12_500.0,
+    }
+}
 
-pub fn Band.half_channel(b: Band) -> f64 { match b { .Fm => morcego.fm.HALF_CHANNEL_HZ, .Air => 12_500.0 } }
+pub fn Band.half_channel(b: Band) -> f64 {
+    match b {
+        .Fm => morcego.fm.HALF_CHANNEL_HZ,
+        .Air => 12_500.0,
+        .Walkie => 6_250.0,
+        _ => 8_000.0,
+    }
+}
+
+/// Whether people speak here, one at a time and seldom. FM stations never stop.
+pub fn Band.speaks(b: Band) -> bool { b != .Fm }
+
+/// Where to start: the channel where people call each other, if there is one.
+pub fn Band.home(b: Band) -> u32 {
+    match b {
+        .Fm => 98_000_000,
+        // The emergency channel, the same everywhere.
+        .Air => 121_500_000,
+        .Ham => 146_520_000,
+        .Sea => 156_800_000,
+        .HamHigh => 433_500_000,
+        .Walkie => 462_562_500,
+    }
+}
+
+/// What to call it on a button.
+pub fn Band.name(b: Band) -> str {
+    match b {
+        .Fm => "FM",
+        .Air => "aircraft",
+        .Ham => "ham",
+        .Sea => "marine",
+        .HamHigh => "ham UHF",
+        .Walkie => "walkies",
+    }
+}
+
+/// The band above this one, or below it, going round at the ends.
+pub fn Band.next(b: Band, up: bool) -> Band {
+    let n = BANDS.len()
+    for i in 0..n { if BANDS[i] == b { return BANDS[(i + (if up { 1 } else { n - 1 })) % n] } }
+    b
+}
 
 pub fn covers(hz: u32) -> bool {
     let (low, high) = of(hz).reach()
@@ -43,8 +130,14 @@ pub fn Band.snap(b: Band, hz: f64) -> u32 {
     std.f64.clamp((hz / b.grid()).round() * b.grid(), low.to_f64(), high.to_f64()).to_u32()
 }
 
-/// A frequency in MHz, as short as it can be: 88.9, 121.5, 118.025.
+/// A frequency in MHz, as short as it can be: 88.9, 121.5, 118.025, 462.5625.
 pub fn mhz(hz: u32) -> str {
-    let digits: u64 = if hz % 100_000 == 0 { 1 } else if hz % 10_000 == 0 { 2 } else { 3 }
+    let digits: u64 = if hz % 100_000 == 0 { 1 } else if hz % 10_000 == 0 { 2 } else if hz % 1_000 == 0 { 3 } else { 4 }
     std.text.fmt_f64_fixed(hz.to_f64() / 1.0e6, digits)
+}
+
+/// The band of voices with this name, also when it is written like `ham-uhf`.
+pub fn named(name: str) -> Option<Band> {
+    for b in BANDS { if b.speaks() && b.name().lower() == name.lower().replace("-", " ") { return .Some(b) } }
+    .None
 }

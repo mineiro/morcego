@@ -97,7 +97,7 @@ test "typing a frequency goes there" {
     assert r.pane.app.number() == "98.3" && r.pane.app.outbox.is_empty()
     r.type_in("5")
     r.input(.Key { key: .Enter })
-    assert r.pane.app.outbox.is_empty() && r.pane.app.caption().contains("64 to 108")
+    assert r.pane.app.outbox.is_empty() && r.pane.app.caption().contains("nothing there")
 }
 
 test "arrows step, and hurrying doesn't lose steps" {
@@ -288,12 +288,13 @@ test "b goes to the aircraft and back, hunting the first time" {
     assert r.pane.app.number() == "118.025" && r.pane.app.playing_hz() == .Some(118_025_000)
     assert r.pane.app.book.all(.Air) == [118_025_000u32] && r.pane.app.unsaved && r.pane.app.book.found.is_empty()
     r.input(.Key { key: .Right })
-    r.type_in("fb")
+    r.type_in("f")
+    r.input(.Key { key: .Char { ch: 'b' }, mods: ui.Mods { shift: true } })
     assert r.pane.app.outbox == [.Tune { station_hz: 118_050_000 }, .Hunt { on: false }, .Tune { station_hz: 98_300_000 }]
 }
 
 test "typing finds the band by itself" {
-    for (typed, hz) in [("121.5", 121_500_000u32), ("1215", 121_500_000), ("118025", 118_025_000), ("118.36", 118_350_000), ("889", 88_900_000), ("1008", 100_800_000)] {
+    for (typed, hz) in [("121.5", 121_500_000u32), ("1215", 121_500_000), ("118025", 118_025_000), ("118.36", 118_350_000), ("889", 88_900_000), ("1008", 100_800_000), ("4625625", 462_562_500), ("146.52", 146_520_000), ("1568", 156_800_000)] {
         let r = playing()
         r.type_in(typed)
         r.input(.Key { key: .Enter })

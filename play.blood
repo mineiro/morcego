@@ -66,6 +66,19 @@ priv const LAST_WORD: u64 = 5 * RATE.to_u64()
 priv const EMPTY: u64 = RATE.to_u64() * 6 / 5
 priv const ENDLESS: u64 = 60 * 2 * RATE.to_u64()
 
+/// The band to hunt in from a station.
+priv fn prey(station_hz: u32) -> morcego.dial.Band {
+    let band = morcego.dial.of(station_hz)
+    if band.speaks() { band } else { .Air }
+}
+
+/// No crystal is this far off.
+priv const WORST_PPM: f64 = 200.0
+
+/// What to believe about the crystal after measuring `ppm`. It drifts a little as it warms up, and
+/// that isn't worth a new correction.
+priv fn crystal(known: i32, ppm: f64) -> i32 { if ppm.abs() > WORST_PPM || (ppm - known.to_f64()).abs() < 1.5 { known } else { ppm.round().to_i32() } }
+
 /// Plays what the desk wants until it wants silence. `pump` runs between blocks, about 60 times a
 /// second, and brings in new requests; it must not wait.
 pub fn play(mut desk: morcego.desk.Desk, first: morcego.desk.Want, pump: (mut morcego.desk.Desk) -> () fails E)
@@ -74,6 +87,8 @@ fails { morcego.fm.Error, morcego.spectrum.Error, morcego.radio.Error, morcego.s
     let on = first
     let dev = morcego.radio.Radio.open(on.device)?
     defer morcego.radio.Radio.close(move dev)
+    let trim = desk.ppm
+    morcego.radio.Radio.correct(dev, trim)
     let tuned = morcego.radio.Radio.configure(dev, morcego.radio.Settings { freq_hz: on.station_hz - OFFSET_HZ, rate_hz: RATE, gain: on.gain })?
     // Where the dongle is, and where it belongs for this station. They differ during a scan.
     let at = tuned.freq_hz
@@ -101,7 +116,7 @@ fails { morcego.fm.Error, morcego.spectrum.Error, morcego.radio.Error, morcego.s
     let clipped: f64 = 0.0
     let sweep = morcego.find.Sweep.new()?
     let sweeping = false
-    let hunt = morcego.hunt.Hunt.new()?
+    let hunt = morcego.hunt.Hunt.new(.Air)?
     let hunting = false
     let prowling = false
     // Since the hunt landed, and since the last word there.
@@ -121,7 +136,7 @@ fails { morcego.fm.Error, morcego.spectrum.Error, morcego.radio.Error, morcego.s
             if desk.scan && !sweeping { sweep = morcego.find.Sweep.new()? }
             sweeping = desk.scan
             let home = centre
-            if desk.hunt && !hunting { hunt = morcego.hunt.Hunt.new()? }
+            if desk.hunt && desk.prowling && (!hunting || hunt.band != prey(want.station_hz)) { hunt = morcego.hunt.Hunt.new(prey(want.station_hz))? }
             // The hunt catches a voice where the dongle is now, so it need not move again.
             centre = centre_for(want.station_hz, if prowling && want.station_hz != on.station_hz { at } else { centre })
             // The receiver kept running through the sweep, so it starts afresh.
@@ -137,6 +152,10 @@ fails { morcego.fm.Error, morcego.spectrum.Error, morcego.radio.Error, morcego.s
             prowling = desk.prowling
             let goal = if sweeping { sweep.centre_hz() } else if prowling { hunt.centre_hz() } else { centre }
             if goal != at {
+                if desk.ppm != trim {
+                    trim = desk.ppm
+                    morcego.radio.Radio.correct(dev, trim)
+                }
                 at = morcego.radio.Radio.tune(dev, goal)?
                 stale = STALE_BYTES
             }
@@ -213,6 +232,7 @@ fails { morcego.fm.Error, morcego.spectrum.Error, morcego.radio.Error, morcego.s
         if !sweeping && !prowling && stale == 0 && rx.open() { desk.tape.push(live) }
         if !sweeping && !prowling && stale == 0 && echo.is_none() {
             desk.hear(!rx.open(), rx.card())
+            if rx.astray() is .Some(off) { desk.ppm = crystal(desk.ppm, trim.to_f64() - off / on.station_hz.to_f64() * 1.0e6) }
             if hunting {
                 stayed += n
                 silent = if rx.open() { 0 } else { silent + n }
