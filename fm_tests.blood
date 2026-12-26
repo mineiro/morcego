@@ -1,0 +1,97 @@
+namespace morcego.fm
+
+priv const RATE: u32 = 2_048_000
+
+/// Adds a station `offset` Hz from the centre playing a 1 kHz tone at 60% and a stereo pilot at 9%.
+priv fn add_station(mut re: Vec<f32>, mut im: Vec<f32>, offset: f64, level: f64, tone: f64) {
+    let r = RATE.to_f64()
+    let turns: f64 = 0.0
+    for i in 0..re.len() {
+        let t = i.to_f64() / r
+        let audio = 0.6 * (std.f64.TAU * tone * t).sin() + 0.09 * (std.f64.TAU * 19_000.0 * t).sin()
+        turns = (turns + (offset + 75_000.0 * audio) / r).fract()
+        let (s, c) = (std.f64.TAU * turns).sin_cos()
+        re[i] += (level * c).to_f32()
+        im[i] += (level * s).to_f32()
+    }
+}
+
+/// Amplitude of the `hz` part of `xs`, skipping the first 50 ms while filters settle.
+priv fn level_at(xs: [f32], hz: f64) -> f64 {
+    let from: u64 = 2400
+    let n = (xs.len() - from) / 480 * 480
+    let a: f64 = 0.0
+    let b: f64 = 0.0
+    for i in 0..n {
+        let (s, c) = (std.f64.TAU * hz * i.to_f64() / AUDIO_RATE.to_f64()).sin_cos()
+        a += xs[from + i].to_f64() * c
+        b += xs[from + i].to_f64() * s
+    }
+    2.0 * a.hypot(b) / n.to_f64()
+}
+
+test "a station on either side of the centre plays its own tone, not its pilot or its neighbour" {
+    for offset in [300_000.0f64, -300_000.0] {
+        let re: Vec<f32> = Vec.filled(409_600, 0.0)
+        let im: Vec<f32> = Vec.filled(409_600, 0.0)
+        add_station(mut re, mut im, offset, 0.3, 1000.0)
+        // Stronger, and on the mirror-image frequency.
+        add_station(mut re, mut im, -offset, 0.6, 3000.0)
+        let rx = Receiver.new(RATE, offset, 75.0)?
+        let out: Vec<f32> = []
+        rx.push(re, im, mut out)
+        // 0.2 s, less what the filters hold back.
+        assert out.len() > 9_500 && out.len() <= 9_600
+        // De-emphasis takes a 1 kHz tone down to 0.905.
+        assert (level_at(out, 1000.0) - 0.6 * FULL_LEVEL * 0.905).abs() < 0.01
+        assert level_at(out, 3000.0) < 0.001
+        assert level_at(out, 19_000.0) < 0.001
+    }
+}
+
+test "tuning error doesn't leave a constant in the audio" {
+    let re: Vec<f32> = Vec.filled(819_200, 0.0)
+    let im: Vec<f32> = Vec.filled(819_200, 0.0)
+    add_station(mut re, mut im, -4_200.0, 0.5, 1000.0)
+    let rx = Receiver.new(RATE, 0.0, 75.0)?
+    let out: Vec<f32> = []
+    rx.push(re, im, mut out)
+    let sum: f64 = 0.0
+    for i in 14_400u64..19_200 - 480 { sum += out[i].to_f64() }
+    assert (sum / 4_320.0).abs() < 0.001
+}
+
+test "block sizes don't change the audio" {
+    let re: Vec<f32> = Vec.filled(60_000, 0.0)
+    let im: Vec<f32> = Vec.filled(60_000, 0.0)
+    add_station(mut re, mut im, 200_000.0, 0.5, 1000.0)
+    let whole: Vec<f32> = []
+    let rx = Receiver.new(RATE, 200_000.0, 50.0)?
+    rx.push(re, im, mut whole)
+    let parts: Vec<f32> = []
+    let again = Receiver.new(RATE, 200_000.0, 50.0)?
+    let at: u64 = 0
+    let size: u64 = 1
+    while at < re.len() {
+        let end = std.num.min(at + size, re.len())
+        again.push(re.view_of()[at..end], im.view_of()[at..end], mut parts)
+        at = end
+        size = size * 3 + 1
+    }
+    assert whole.len() > 1000
+    assert parts == whole
+}
+
+test "stations outside the band and rates too low are refused" {
+    assert (try Receiver.new(RATE, 924_000.0, 75.0)).is_ok()
+    assert (try Receiver.new(RATE, 925_000.0, 75.0)) is .Err(Error.OutOfBand)
+    assert (try Receiver.new(RATE, -925_000.0, 75.0)) is .Err(Error.OutOfBand)
+    assert (try Receiver.new(200_000, 0.0, 75.0)) is .Err(Error.BadRate)
+}
+
+test "the channel rate is a whole fraction of the sample rate" {
+    assert decimation(2_048_000) == 8
+    assert decimation(2_400_000) == 10
+    assert decimation(1_800_000) == 6
+    assert decimation(250_000) == 1
+}

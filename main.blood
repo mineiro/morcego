@@ -38,6 +38,21 @@ pub enum Command {
         @cli.Command(positional: true, help: "File to read")
         file: str
     }
+    /// Turn an FM station in a .cu8 file into a WAV file.
+    Demod {
+        @cli.Command(short: "f", help: "Centre frequency of the capture in Hz")
+        freq: u32
+        @cli.Command(short: "t", help: "Station frequency in Hz")
+        tune: u32
+        @cli.Command(short: "r", help: "Samples per second of the capture", default: "2048000")
+        rate: u32
+        @cli.Command(help: "De-emphasis in microseconds: 75 in the Americas, 50 in Europe", default: "75")
+        deemphasis: u32
+        @cli.Command(positional: true, help: "File to read")
+        file: str
+        @cli.Command(positional: true, help: "WAV file to write")
+        wav: str
+    }
 }
 
 /// Warn when more than this share of a recording is clipped.
@@ -98,6 +113,36 @@ pub fn peaks(file: str, s: Search) needs { std.sys.Fs, std.sys.Stdio } fails { I
     }
 }
 
+@derive(Copy)
+pub struct Station { freq: u32, tune: u32, rate: u32, deemphasis: u32 }
+
+/// Samples handled at a time.
+priv const DEMOD_BLOCK: u64 = 65_536
+
+pub fn demod(file: str, wav: str, s: Station) needs { std.sys.Fs, std.sys.Stdio } fails { Invalid, std.sys.IoError } {
+    if s.deemphasis == 0 { fail Invalid { why: "de-emphasis must be above 0" } }
+    let rx = try { morcego.fm.Receiver.new(s.rate, s.tune.to_f64() - s.freq.to_f64(), s.deemphasis.to_f64())? } catch {
+        morcego.fm.Error.BadRate => fail Invalid { why: "${s.rate} S/s is too slow for an FM station" },
+        morcego.fm.Error.OutOfBand => fail Invalid { why: "${mhz(s.tune.to_f64())} MHz is outside this capture" },
+    }
+    let bytes = std.sys.Fs.read(file)?
+    let samples = bytes.len() / morcego.iq.CU8_BYTES
+    let re: Vec<f32> = Vec.filled(DEMOD_BLOCK, 0.0)
+    let im: Vec<f32> = Vec.filled(DEMOD_BLOCK, 0.0)
+    let sound: Vec<f32> = []
+    let at: u64 = 0
+    while at < samples {
+        let n = morcego.iq.decode_cu8(bytes.view_of()[at * morcego.iq.CU8_BYTES..], mut re, mut im)
+        rx.push(re.view_of()[..n], im.view_of()[..n], mut sound)
+        at += n
+    }
+    if sound.is_empty() { fail Invalid { why: "$file is too short to hold any sound" } }
+    let out = try { audio.encode_wav_mono_i16(sound, morcego.fm.AUDIO_RATE)? } catch { audio.Error { detail } => fail Invalid { why: detail.clone() } }
+    std.sys.Fs.write(wav, out)?
+    let seconds = sound.len().to_f64() / morcego.fm.AUDIO_RATE.to_f64()
+    std.sys.Stdio.write_out("$wav: ${std.text.fmt_f64_fixed(seconds, 2)} s of ${mhz(s.tune.to_f64())} MHz\n")?
+}
+
 priv fn run(c: Command) needs { morcego.radio.Radio, std.sys.Fs, std.sys.Stdio } fails { Invalid, morcego.radio.Error, std.sys.IoError } {
     match c {
         .Devices => devices()?,
@@ -111,6 +156,7 @@ priv fn run(c: Command) needs { morcego.radio.Radio, std.sys.Fs, std.sys.Stdio }
         .Peaks { freq, rate, count, fft, spacing, above, file } => {
             peaks(file, Search { freq, rate, count, fft, spacing, above })?
         },
+        .Demod { freq, tune, rate, deemphasis, file, wav } => demod(file, wav, Station { freq, tune, rate, deemphasis })?,
     }
 }
 

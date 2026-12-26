@@ -1,0 +1,167 @@
+/// Mono broadcast FM: IQ samples in, 48 kHz audio out. Pure code that streams, so recordings and
+/// live reception share it.
+namespace morcego.fm
+
+pub const AUDIO_RATE: u32 = 48_000
+/// Half the width of the channel kept around a station.
+pub const HALF_CHANNEL_HZ: f64 = 100_000.0
+
+/// Broadcast FM's full deviation, played at `FULL_LEVEL` to leave room for stations that exceed it.
+priv const DEVIATION_HZ: f64 = 75_000.0
+priv const FULL_LEVEL: f64 = 0.7
+
+/// The rate after the channel filter is at least this when the input rate allows.
+priv const MIN_CHANNEL_RATE: u64 = 240_000
+priv const CHANNEL_CUTOFF_HZ: f64 = 110_000.0
+priv const CHANNEL_EDGE_HZ: f64 = 50_000.0
+
+/// Keeps speech and music up to 15 kHz and removes the 19 kHz stereo pilot.
+priv const AUDIO_CUTOFF_HZ: f64 = 16_500.0
+priv const AUDIO_EDGE_HZ: f64 = 2_000.0
+
+@derive(Copy, Eq, Show)
+pub enum Error {
+    /// The sample rate is too low to hold a station.
+    BadRate
+    /// The station's channel is outside the recorded band.
+    OutOfBand
+}
+
+/// A FIR low-pass filter that keeps one output in `every`.
+priv struct Fir {
+    taps: Vec<f32>
+    every: u64
+    /// Samples still needed by later outputs.
+    held: Vec<f32>
+}
+
+/// Hamming-windowed sinc with unity gain at 0 Hz. `edge` is the width of its slope.
+priv fn Fir.lowpass(rate: f64, cutoff: f64, edge: f64, every: u64) -> Fir {
+    let half = (1.65 * rate / edge).ceil().to_u64()
+    let raw: Vec<f64> = []
+    let sum: f64 = 0.0
+    for i in 0..2 * half + 1 {
+        let x = i.to_f64() - half.to_f64()
+        let arg = std.f64.TAU * cutoff / rate * x
+        let sinc = if i == half { 1.0 } else { arg.sin() / arg }
+        let w = sinc * (0.54 + 0.46 * (std.f64.PI * x / half.to_f64()).cos())
+        raw.push(w)
+        sum += w
+    }
+    let taps: Vec<f32> = Vec.with_capacity(raw.len())
+    for w in raw { taps.push((w / sum).to_f32()) }
+    let held: Vec<f32> = Vec.filled(2 * half, 0.0)
+    Fir { taps, every, held }
+}
+
+priv fn Fir.push(mut f: Fir, input: [f32], mut out: Vec<f32>) {
+    for x in input { f.held.push(x) }
+    let width = f.taps.len()
+    let at: u64 = 0
+    while at + width <= f.held.len() {
+        let sum: f32 = 0.0
+        for k in 0..width { sum += f.taps[k] * f.held[at + k] }
+        out.push(sum)
+        at += f.every
+    }
+    let left = f.held.len() - at
+    for k in 0..left { f.held[k] = f.held[at + k] }
+    f.held.truncate(left)
+}
+
+pub struct Receiver {
+    /// Turns per input sample that bring the station to 0 Hz, and the turns so far.
+    priv step: f64
+    priv turns: f64
+    priv re: Fir
+    priv im: Fir
+    priv last_re: f32
+    priv last_im: f32
+    priv gain: f32
+    priv deemphasis: f32
+    priv smooth: f32
+    priv resampler: audio.MonoResampler
+    priv audio: Fir
+    priv dc: f32
+}
+
+/// The largest whole divisor of `rate` that keeps the channel rate high enough.
+priv fn decimation(rate: u32) -> u64 {
+    let r = rate.to_u64()
+    let d = std.num.max(r / MIN_CHANNEL_RATE, 1)
+    while r % d != 0 { d -= 1 }
+    d
+}
+
+/// Receives the station `offset_hz` from the centre of samples taken at `rate`. `deemphasis_us` is
+/// 75 in the Americas and South Korea, 50 elsewhere.
+pub fn Receiver.new(rate: u32, offset_hz: f64, deemphasis_us: f64) -> Receiver fails { Error } {
+    let r = rate.to_f64()
+    if r < 2.2 * HALF_CHANNEL_HZ { fail .BadRate }
+    if offset_hz.abs() + HALF_CHANNEL_HZ > r / 2.0 { fail .OutOfBand }
+    let every = decimation(rate)
+    let channel_rate = (rate.to_u64() / every).to_u32()
+    let cr = channel_rate.to_f64()
+    Receiver {
+        step: -offset_hz / r
+        turns: 0.0
+        re: Fir.lowpass(r, CHANNEL_CUTOFF_HZ, CHANNEL_EDGE_HZ, every)
+        im: Fir.lowpass(r, CHANNEL_CUTOFF_HZ, CHANNEL_EDGE_HZ, every)
+        last_re: 0.0
+        last_im: 0.0
+        gain: (FULL_LEVEL * cr / (std.f64.TAU * DEVIATION_HZ)).to_f32()
+        deemphasis: (1.0 - (-1.0e6 / (deemphasis_us * cr)).exp()).to_f32()
+        smooth: 0.0
+        resampler: audio.MonoResampler.new(channel_rate, AUDIO_RATE)
+        audio: Fir.lowpass(AUDIO_RATE.to_f64(), AUDIO_CUTOFF_HZ, AUDIO_EDGE_HZ, 1)
+        dc: 0.0
+    }
+}
+
+/// Takes the next samples, in blocks of any size, and appends the audio they complete to `out`.
+pub fn Receiver.push(mut r: Receiver, re: [f32], im: [f32], mut out: Vec<f32>) {
+    let n = std.num.min(re.len(), im.len())
+    let mixed_re: Vec<f32> = Vec.with_capacity(n)
+    let mixed_im: Vec<f32> = Vec.with_capacity(n)
+    for i in 0..n {
+        let (s, c) = (std.f64.TAU * r.turns).sin_cos()
+        let sin = s.to_f32()
+        let cos = c.to_f32()
+        mixed_re.push(re[i] * cos - im[i] * sin)
+        mixed_im.push(re[i] * sin + im[i] * cos)
+        r.turns = (r.turns + r.step).fract()
+    }
+    let chan_re: Vec<f32> = []
+    let chan_im: Vec<f32> = []
+    r.re.push(mixed_re, mut chan_re)
+    r.im.push(mixed_im, mut chan_im)
+
+    // The turn between neighbouring samples is the frequency, which is the audio.
+    let wide: Vec<f32> = Vec.with_capacity(chan_re.len())
+    for i in 0..chan_re.len() {
+        let x = chan_re[i]
+        let y = chan_im[i]
+        let turn = std.f32.atan2(y * r.last_re - x * r.last_im, x * r.last_re + y * r.last_im)
+        r.last_re = x
+        r.last_im = y
+        r.smooth += r.deemphasis * (turn * r.gain - r.smooth)
+        wide.push(r.smooth)
+    }
+
+    let narrow: Vec<f32> = []
+    let chunk: Vec<f32> = Vec.filled(1024, 0.0)
+    let at: u64 = 0
+    loop {
+        let did = r.resampler.process(wide.view_of()[at..], mut chunk)
+        at += did.consumed
+        for i in 0..did.written { narrow.push(chunk[i]) }
+        if did.written < chunk.len() { break }
+    }
+    let first = out.len()
+    r.audio.push(narrow, mut out)
+    // A dongle tuned slightly off adds a constant, removed here below about 8 Hz.
+    for i in first..out.len() {
+        r.dc += 0.001 * (out[i] - r.dc)
+        out[i] = out[i] - r.dc
+    }
+}

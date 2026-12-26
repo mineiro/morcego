@@ -15,3 +15,13 @@ test "peaks reports what is wrong with its input" {
         assert why.contains("shorter than one FFT")
     }
 }
+
+test "demod writes a WAV as long as the capture" {
+    provide { std.sys.MemFs, std.sys.Stdio.Capture } {
+        std.sys.Fs.write("/in.cu8", Vec.filled<u8>(409_600, 127))?
+        demod("/in.cu8", "/out.wav", Station { freq: 98_000_000, tune: 98_300_000, rate: 2_048_000, deemphasis: 75 })?
+        let sound = audio.decode_wav_mono(std.sys.Fs.read("/out.wav")?)?
+        assert sound.sample_rate == 48_000
+        assert sound.samples.len() > 4_700 && sound.samples.len() <= 4_800
+    }
+}

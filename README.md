@@ -7,8 +7,8 @@ It is a calmer, more modern take on what
 [SDR++](https://github.com/AlexandreRouma/SDRPlusPlus) does: one large spectrum
 and waterfall, direct manipulation, and settings that stay hidden until needed.
 
-**Status:** records from the dongle and finds signals in recordings. No audio or
-window yet.
+**Status:** records from the dongle, finds signals in recordings and turns FM
+stations into WAV files. No live audio or window yet.
 
 ## Try it
 
@@ -17,6 +17,7 @@ blood build
 ./morcego devices
 ./morcego record --freq 88600000 --gain 30 captures/fm.cu8   # 1 second at 2.048 MS/s
 ./morcego peaks --freq 88600000 captures/fm.cu8
+./morcego demod --freq 88600000 --tune 88900000 captures/fm.cu8 captures/fm.wav
 ```
 
 `./morcego record --help` lists the options for rate, gain and length.
@@ -25,7 +26,7 @@ itself, not from the air.
 
 ## Code
 
-- `iq.blood`, `spectrum.blood`: signal processing, with no device or file access.
+- `iq.blood`, `spectrum.blood`, `fm.blood`: signal processing, with no device or file access.
 - `radio.blood`: the `Radio` service, and recording through it.
 - `rtlsdr.blood`: `Radio` on librtlsdr. The only file that calls C.
 - `main.blood`: the command line.
