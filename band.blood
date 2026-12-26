@@ -16,6 +16,8 @@ pub struct Heard {
     priv centres: Vec<u32>
     /// The station played during each line, or 0 for silence.
     priv stations: Vec<u32>
+    /// Samples the radio had received by the end of each line.
+    priv ends: Vec<u64>
     /// Lines ever received.
     pub count: u64 = 0
     /// Smoothed height above the noise in dB, per bin around `centre_hz`.
@@ -31,6 +33,7 @@ pub fn Heard.new() -> Heard {
         shades: Vec.filled(LINES * morcego.play.BINS, 0)
         centres: Vec.filled(LINES, 0)
         stations: Vec.filled(LINES, 0)
+        ends: Vec.filled(LINES, 0)
         level: Vec.filled(morcego.play.BINS, 0.0)
     }
 }
@@ -38,7 +41,7 @@ pub fn Heard.new() -> Heard {
 /// The bin that holds `hz`, as a fraction; outside `0..BINS` it isn't in the band.
 priv fn bin_at(hz: f64, centre_hz: u32) -> f64 { (hz - centre_hz.to_f64() + HALF_BAND_HZ) / BIN_HZ }
 
-pub fn Heard.push(mut h: Heard, centre_hz: u32, station_hz: u32, muted: bool, db: [f32]) {
+pub fn Heard.push(mut h: Heard, centre_hz: u32, station_hz: u32, muted: bool, db: [f32], end: u64 = 0) {
     if db.len() != morcego.play.BINS { return }
     if centre_hz != h.centre_hz { h.recentre(centre_hz) }
     let floor = morcego.spectrum.noise_floor(db)
@@ -52,6 +55,7 @@ pub fn Heard.push(mut h: Heard, centre_hz: u32, station_hz: u32, muted: bool, db
     }
     h.centres[row] = centre_hz
     h.stations[row] = if muted { 0 } else { station_hz }
+    h.ends[row] = end
     h.count += 1
 
     let .Some(now) = morcego.find.height(db, floor, station_hz.to_f64(), centre_hz.to_f64(), 2.0 * HALF_BAND_HZ) else { return }
@@ -90,6 +94,32 @@ pub fn Heard.line(h: Heard, age: u64) -> Option<Line> {
     if age >= std.num.min(h.count, LINES) { return .None }
     let row = (h.count - 1 - age) % LINES
     .Some(Line { at: row * morcego.play.BINS, centre_hz: h.centres[row], station_hz: h.stations[row] })
+}
+
+/// How many samples ago the line `age` lines back was heard, or `None` if the radio has been off since.
+pub fn Heard.behind(h: Heard, age: u64) -> Option<u64> {
+    if age >= std.num.min(h.count, LINES) { return .None }
+    let newest = h.ends[(h.count - 1) % LINES]
+    let end = newest
+    for i in 1..age + 1 {
+        let e = h.ends[(h.count - 1 - i) % LINES]
+        if e > end { return .None }
+        end = e
+    }
+    .Some(newest - end)
+}
+
+/// The line heard `behind` samples ago, counted back from the newest.
+pub fn Heard.age(h: Heard, behind: u64) -> Option<u64> {
+    let kept = std.num.min(h.count, LINES)
+    if kept == 0 { return .None }
+    let newest = h.ends[(h.count - 1) % LINES]
+    for i in 0..kept {
+        let e = h.ends[(h.count - 1 - i) % LINES]
+        if e > newest { return .None }
+        if newest - e >= behind { return .Some(i) }
+    }
+    .None
 }
 
 /// The shade between two frequencies: the brightest bin, or a blend when zoomed in past the bins.

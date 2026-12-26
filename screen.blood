@@ -12,6 +12,9 @@ priv const GRID_HZ: f64 = 100_000.0
 priv const NEAR_PT: f64 = 12.0
 priv const NOTICE_S: f64 = 6.0
 
+/// How far back to listen when the pointer isn't on the waterfall: 4 seconds, in samples.
+priv const MISSED: u64 = 4 * 2_048_000
+
 pub const HEAD_H: f32 = 114.0
 /// The band map and its labels.
 pub const BAND_H: f32 = 48.0
@@ -41,7 +44,8 @@ pub enum Radio {
 @derive(Copy, Eq)
 pub enum Msg {
     Press { x: f32, w: f32 }
-    Point { x: f32, w: f32 }
+    /// `y` is measured from the top of the waterfall.
+    Point { x: f32, y: f32, w: f32 }
     Release
     Away
     Pick { x: f32, w: f32 }
@@ -49,6 +53,8 @@ pub enum Msg {
     Leap { up: bool }
     Find
     Knot
+    /// Hear again what is under the pointer, until `App.let_go`.
+    Again
     Zoom { x: f32, w: f32, by: f32 }
     Slide { by: f32 }
     Step { by: i64 }
@@ -96,12 +102,17 @@ pub struct App {
     pub flying: bool = false
     priv flap: f64 = 0.0
     priv held: bool = false
+    /// Where the pointer is on the waterfall: from 0 to 1 across the view, and points down.
+    priv spot: Option<(f64, f32)> = .None
+    /// The replay asked for, while its key is down.
+    pub echo: Option<morcego.wire.Echo> = .None
     /// `heard.strength`, held for a moment so that it can be read.
     pub strength: f32 = 0.0
     priv strength_age: f64 = 0.0
     pub calm: bool = false
     /// Something visible has changed.
     pub dirty: bool = true
+    pub accent: u32 = morcego.paint.FRUIT
     pub art: Art = Art {}
 }
 
@@ -134,6 +145,8 @@ pub fn App.lose(mut a: App, why: str) {
     a.state.playing = false
     a.trouble = why.clone()
     a.wanted_hz = .None
+    a.echo = .None
+    a.state.echo = .None
     a.dirty = true
 }
 
@@ -144,7 +157,7 @@ pub fn App.hear(mut a: App, r: morcego.wire.Reply) {
         .Welcome { .. } => {},
         .Row { row } => {
             let db = row.db() catch { std.Malformed { .. } => return }
-            a.heard.push(row.centre_hz, row.station_hz, row.muted, db)
+            a.heard.push(row.centre_hz, row.station_hz, row.muted, db, row.at)
         },
         .Refused { why } => if a.state.playing {
             a.trouble = why.clone()
@@ -199,11 +212,41 @@ priv fn App.answered(mut a: App) {
 }
 
 /// The station that is really heard.
-pub fn App.playing_hz(a: App) -> Option<u32> { if a.state.playing && !a.state.muted && !a.state.scanning { .Some(a.state.station_hz) } else { .None } }
+pub fn App.playing_hz(a: App) -> Option<u32> { if a.state.playing && !a.state.muted && !a.state.scanning && a.state.echo.is_none() { .Some(a.state.station_hz) } else { .None } }
+
+/// The station to show: the one replayed, or else the one the radio is on.
+pub fn App.here_hz(a: App) -> u32 { if a.state.echo is .Some(e) { e.station_hz } else { a.station_hz } }
+
+/// Asks for what is under the pointer, or for what was just missed on this station.
+priv fn App.again(mut a: App) {
+    let e = morcego.wire.Echo { station_hz: a.station_hz, behind: MISSED }
+    if a.spot is .Some((across, y)) {
+        let lines = std.f32.min(a.art.fall_h, morcego.band.LINES.to_f32())
+        let .Some(behind) = a.heard.behind((y / a.art.fall_h * lines).to_u64()) else { return }
+        e = morcego.wire.Echo { station_hz: ((a.view.hz(across) / GRID_HZ).round() * GRID_HZ).to_u32(), behind }
+    }
+    if e.behind > morcego.past.LONGEST {
+        a.notice = "only the last 8 seconds can be heard again."
+        a.notice_left = NOTICE_S
+        return
+    }
+    if a.echo == .Some(e) { return }
+    a.echo = .Some(e)
+    a.outbox.push(.Replay { station_hz: e.station_hz, behind: e.behind })
+}
+
+/// The replay key is up, or can no longer be seen.
+pub fn App.let_go(mut a: App) {
+    if a.echo.is_none() { return }
+    a.echo = .None
+    a.outbox.push(.Live)
+    a.dirty = true
+}
 
 pub fn App.pose(a: App) -> morcego.paint.Pose {
     if a.flying { return if a.flap.sin() > 0.0 { .WingsUp } else { .WingsDown } }
     if a.state.scanning { return .Awake }
+    if a.state.echo.is_some() { return .Awake }
     if a.playing_hz().is_none() || a.strength < FAINT_DB { .Asleep } else { .Awake }
 }
 
@@ -212,10 +255,10 @@ pub fn App.advance(mut a: App, seconds: f64) {
     if a.calm { a.view.lo = a.view.goal }
     if a.view.ease(seconds) { a.dirty = true }
 
-    let gap = a.station_hz.to_f64() - a.bat_hz
+    let gap = a.here_hz().to_f64() - a.bat_hz
     let was = a.flying
     if a.calm || (gap.abs() < a.view.span / 2000.0 && a.speed.abs() < a.view.span / 50.0) {
-        a.bat_hz = a.station_hz.to_f64()
+        a.bat_hz = a.here_hz().to_f64()
         a.speed = 0.0
         a.flying = false
     } else {
@@ -297,10 +340,11 @@ pub fn on(mut a: App, move m: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
             a.held = true
             a.ask(a.view.hz((x / w).to_f64()))
         },
-        .Point { x, w } => {
+        .Point { x, y, w } => {
             let hz = a.view.hz(std.f64.clamp((x / w).to_f64(), 0.0, 1.0))
             a.pointed_hz = .Some(((hz / GRID_HZ).round() * GRID_HZ).to_u32())
-            if a.held { a.ask(hz) }
+            a.spot = if y >= 0.0 && y < a.art.fall_h { .Some((std.f64.clamp((x / w).to_f64(), 0.0, 1.0), y)) } else { .None }
+            if a.held { a.ask(hz) } else if a.echo.is_some() && a.spot.is_some() { a.again() }
         },
         .Release => {
             a.held = false
@@ -310,7 +354,9 @@ pub fn on(mut a: App, move m: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
             a.held = false
             a.pointed_hz = .None
             a.surveyed_hz = .None
+            a.spot = .None
         },
+        .Again => if a.state.playing && !a.state.scanning && a.echo.is_none() { a.again() },
         .Pick { x, w } => a.ask(a.on_map((x / w).to_f64(), w.to_f64()).to_f64()),
         .Survey { x, w } => a.surveyed_hz = .Some(a.on_map((x / w).to_f64(), w.to_f64())),
         .Leap { up } => if a.book.next(a.wanted_hz ?? a.station_hz, up) is .Some(hz) { a.ask(hz.to_f64()) } else {
@@ -359,7 +405,7 @@ pub fn on(mut a: App, move m: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
 pub fn mhz(hz: u32) -> str { std.text.fmt_f64_fixed(hz.to_f64() / 1.0e6, 1) }
 
 /// The big number: what is typed, or the station the radio says it is on.
-pub fn App.number(a: App) -> str { if a.typed.is_empty() { mhz(a.station_hz) } else { "${a.typed}_" } }
+pub fn App.number(a: App) -> str { if a.typed.is_empty() { mhz(a.here_hz()) } else { "${a.typed}_" } }
 
 priv const FAINT_DB: f32 = 4.0
 priv const FAIR_DB: f32 = 12.0
@@ -376,6 +422,7 @@ pub fn App.caption(a: App) -> str {
         for f in a.book.found { if f.hz < (a.reached_hz ?? 0) { n += 1 } }
         return if n == 0 { "calling across the band." } else { "calling across the band. $n answered." }
     }
+    if a.state.echo is .Some(e) { return "${ago(e)}. let go to come back." }
     if a.shy && !a.notice.is_empty() && !a.book.found.is_empty() { return "${a.notice} click one to listen." }
     if !a.notice.is_empty() { return a.notice.clone() }
     if a.shy { return "click a peak to listen." }
@@ -386,8 +433,11 @@ pub fn App.caption(a: App) -> str {
     "$word. ${std.text.fmt_f32_fixed(a.strength, 0)} dB above the noise."
 }
 
+priv fn ago(e: morcego.wire.Echo) -> str { "${std.text.fmt_f64_fixed(e.behind.to_f64() / morcego.play.RATE.to_f64(), 1)} s ago" }
+
 pub fn App.aside(a: App) -> str {
     if !a.state.playing { return "" }
+    if a.state.echo.is_some() { return "replay" }
     if !a.state.tuned_by.is_empty() && a.state.tuned_by != NAME { return "tuned by ${a.state.tuned_by}" }
     if a.state.listeners > 1 { "${a.state.listeners} listening" } else if a.playing_hz().is_some() { "live" } else { "" }
 }
@@ -445,6 +495,11 @@ pub fn draw(a: App, mut v: ui.View<Msg>) {
                 // The past sinks into the dark.
                 v.rect("sink", ui.Box { w: .Fill, h: .Fixed(a.art.fall_h), style: sink })
             }
+            if a.state.echo is .Some(e) && a.heard.age(e.behind) is .Some(age) {
+                // The waterfall falls as fast as the replay moves on, so this stays put.
+                let y = age.to_f32() * a.art.fall_h / std.f32.min(a.art.fall_h, morcego.band.LINES.to_f32())
+                if y < a.art.fall_h { playhead(a, mut v, e, fall_y + y) }
+            }
             v.image("spectrum", ui.Size { w: vp.w, h: ruler_y }, a.art.spectrum)
             let step = ruler_step(a.view.span)
             let mark = (a.view.lo / step).ceil() * step
@@ -469,7 +524,7 @@ pub fn draw(a: App, mut v: ui.View<Msg>) {
         }
         v.on_input({ (move e: ui.InputEvent) -> ui.Reply<Msg> => match e.kind {
             .Down { button: .Left, .. } => .Send(.Press { x: e.x, w: e.rect.w }),
-            .Move => .Send(.Point { x: e.x, w: e.rect.w }),
+            .Move => .Send(.Point { x: e.x, y: e.y - fall_y, w: e.rect.w }),
             .Up { .. } => .Send(.Release),
             .Leave | .Cancel => .Send(.Away),
             .Wheel { dx, dy, .. } => if dx.abs() > dy.abs() { .Send(.Slide { by: dx / e.rect.w }) } else { .Send(.Zoom { x: e.x, w: e.rect.w, by: dy }) },
@@ -477,7 +532,7 @@ pub fn draw(a: App, mut v: ui.View<Msg>) {
         } })
         v.row("foot", ui.Box { h: .Fill, pad: ui.Insets.xy(28.0, 0.0), gap: 22.0, align: .Center }) { mut v =>
             let hush = if a.state.playing && !a.state.muted { "mute" } else { "listen" }
-            for (k, what) in [("← →", "step"), ("⇧← →", "next station"), ("0-9", "go to"), ("f", "find"), ("k", "knot"), ("space", hush)] {
+            for (k, what) in [("← →", "step"), ("⇧← →", "next station"), ("0-9", "go to"), ("f", "find"), ("k", "knot"), ("hold r", "hear again"), ("space", hush)] {
                 v.row(k, ui.Box { w: .Hug, gap: 8.0 }) { mut v =>
                     v.text("k", k, plain)
                     v.text("w", what, quiet)
@@ -496,6 +551,7 @@ pub fn draw(a: App, mut v: ui.View<Msg>) {
     v.key(.Right, ui.Mods { shift: true }, .Leap { up: true })
     v.key(.Char { ch: 'f' }, none, .Find)
     v.key(.Char { ch: 'k' }, none, .Knot)
+    v.key(.Char { ch: 'r' }, none, .Again)
     v.key(.Up, none, .Zoom { x: 0.5, w: 1.0, by: -60.0 })
     v.key(.Down, none, .Zoom { x: 0.5, w: 1.0, by: 60.0 })
     v.key(.Space, none, .Mute)
@@ -522,6 +578,25 @@ priv fn map_labels(a: App, mut v: ui.View<Msg>, quiet: ui.StyleId, plain: ui.Sty
         }
         taken.push(x)
     }
+}
+
+/// Marks the moment and the station a replay plays.
+priv fn playhead(a: App, mut v: ui.View<Msg>, e: morcego.wire.Echo, y: f32) {
+    let vp = v.vp()
+    let at = a.view.across(e.station_hz.to_f64())
+    if at < 0.0 || at > 1.0 { return }
+    let left = std.f32.max(0.0, (a.view.across(e.station_hz.to_f64() - morcego.fm.HALF_CHANNEL_HZ) * vp.w.to_f64()).to_f32())
+    let right = (a.view.across(e.station_hz.to_f64() + morcego.fm.HALF_CHANNEL_HZ) * vp.w.to_f64()).to_f32()
+    let ink = v.style(ui.Style { overlay: true, blocks_input: false, bg: .Some(ui.Color.from_rgb(a.accent, 1.0)) })
+    let word = v.style(ui.Style { color: .Some(ui.Color.from_rgb(a.accent, 1.0)), font: mono() })
+    let i: u64 = 0
+    for (x, up, w, h) in [(left, 1.0f32, right - left, 2.0f32), (left, 5.0, 2.0, 10.0), (right - 2.0, 5.0, 2.0, 10.0)] {
+        i += 1
+        v.col_ix(2000 + i, ui.Box { pad: ui.Insets { left: x, top: y - up, right: 0.0, bottom: 0.0 } }) { mut v => v.rect("ink", ui.Box { w: .Fixed(w), h: .Fixed(h), style: ink }) }
+    }
+    // Beside the mark, on the side with room.
+    let x = if right + 80.0 < vp.w { right + 10.0 } else { left - 66.0 }
+    v.col_ix(2000, ui.Box { pad: ui.Insets { left: x, top: y - 9.0, right: 0.0, bottom: 0.0 } }) { mut v => v.text("ago", ago(e), word) }
 }
 
 priv fn ruler_mark(mut v: ui.View<Msg>, i: u64, across: f64, text: str, style: ui.StyleId) {

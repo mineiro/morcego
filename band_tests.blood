@@ -71,3 +71,13 @@ test "a lone spike is not a station" {
     for _ in 0..50u64 { h.push(98_000_000, 98_300_000, false, db) }
     assert h.strength.abs() < 0.5
 }
+
+test "a line knows how long ago it was heard, unless the radio has restarted since" {
+    let h = Heard.new()
+    let db = scenery(98_000_000, 98_300_000, 30.0)
+    // The gap is a scan: time passes without lines.
+    for end in [5_000_000u64, 100, 200, 300, 1_300, 1_400] { h.push(98_000_000, 98_300_000, false, db, end) }
+    assert h.behind(0) == .Some(0) && h.behind(1) == .Some(100) && h.behind(2) == .Some(1_100) && h.behind(4) == .Some(1_300)
+    assert h.behind(5).is_none() && h.behind(6).is_none()
+    assert h.age(1_100) == .Some(2) && h.age(600) == .Some(2) && h.age(0) == .Some(0) && h.age(5_000).is_none()
+}

@@ -123,6 +123,7 @@ pub fn run(place: morcego.helper.Place, o: Options) needs { Local, ComfortSys, u
     let app = morcego.screen.App.new(last)
     app.book = morcego.book.load(place)
     let easel = Easel.new(accent())
+    app.accent = easel.accent
     let events: buf<ui.engine.HostEvent> = std.buf.filled<ui.engine.HostEvent>(16, ui.engine.HostEvent { kind: 0u32, mods: 0u32, a: 0, b: 0, t_ns: 0u64 })
     let line: Option<morcego.client.Line> = .None
     defer { if move line is .Some(l) { morcego.client.Line.close(move l) } }
@@ -142,6 +143,7 @@ pub fn run(place: morcego.helper.Place, o: Options) needs { Local, ComfortSys, u
             let picked = accent()
             if picked != easel.accent {
                 easel.accent = picked
+                app.accent = picked
                 easel.fall = morcego.paint.Fall.new(picked)
                 easel.pose = .None
                 easel.number = ""
@@ -187,10 +189,15 @@ pub fn run(place: morcego.helper.Place, o: Options) needs { Local, ComfortSys, u
         }
         // New lines come 62 times a second while playing. Otherwise only the person can bring news.
         let wait: u64 = if app.radio is .Off { 100 } else { 6 }
-        open = {
-            let into: [ui.engine.HostEvent] = std.buf.slice_mut<ui.engine.HostEvent>(mut events, 0u64, 16u64)
-            sh.poll_inputs_with(wait, mut into, mut w, mut app, ui.OutlineText { advance: 8.0 }, morcego.screen.draw, morcego.screen.on)
+        let into: [ui.engine.HostEvent] = std.buf.slice_mut<ui.engine.HostEvent>(mut events, 0u64, 16u64)
+        let n = sh.poll_window(wait, mut into, mut w, ui.OutlineText { advance: 8.0 })
+        for i in 0..n {
+            let e = into[i]
+            // Another app gets the key's release if the window loses the keyboard first.
+            if (e.kind == ui.engine.EV_KEY_UP && (e.a == 'r' || e.a == 'R')) || e.kind == ui.engine.EV_BLUR { app.let_go() }
+            if open { open = sh.route_event_with(e, mut w, mut app, morcego.screen.draw, morcego.screen.on) }
         }
+        if w.quit { open = false }
     }
     if !app.shy { std.sys.write_text(memory(place), "${app.station_hz}\n")? }
 }

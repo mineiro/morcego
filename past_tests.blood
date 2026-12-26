@@ -1,0 +1,28 @@
+namespace morcego.past
+
+test "the past reads back exactly, wherever the ring has got to" {
+    let p = Past.new(1000)
+    let sent: u64 = 0
+    for n in [300u64, 700, 1, 999, 450] {
+        let bytes: Vec<u8> = []
+        for i in 0..n { bytes.push(((sent + i) % 251).to_u8()) }
+        p.push(bytes, 98_000_000)
+        sent += n
+        let from = sent - std.num.min(sent, 1000)
+        let into: Vec<u8> = Vec.filled(200, 0)
+        assert p.read(from, mut into.items.slice_mut(0, 200)) == 98_000_000
+        for i in 0..200u64 { assert into[i].to_u64() == (from + i) % 251 }
+    }
+}
+
+test "what is gone, not there yet, useless or from two places doesn't play" {
+    let p = Past.new(1000)
+    let some: Vec<u8> = Vec.filled(400, 9)
+    p.push(some, 98_000_000)
+    p.push(some, 0)
+    p.push(some, 99_000_000)
+    let into: Vec<u8> = Vec.filled(100, 0)
+    for (from, centre) in [(150u64, 0u32), (200, 98_000_000), (300, 98_000_000), (350, 0), (500, 0), (750, 0), (800, 99_000_000), (1100, 99_000_000), (1101, 0)] {
+        assert p.read(from, mut into.items.slice_mut(0, 100)) == centre
+    }
+}

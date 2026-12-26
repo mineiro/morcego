@@ -135,3 +135,103 @@ test "a scan crosses the band and comes back to the station, without starving th
     // 15,000 samples a turn are about 351 frames of sound.
     assert got.heard > (turns.get() - 2) * 340
 }
+
+/// A band with two FM stations: one 300 kHz above the centre that whistles 1 kHz for a second and
+/// then 3 kHz, and one 300 kHz below it that always whistles 2 kHz.
+priv layer morcego.radio.Radio.Whistles(sent: view std.cell.Cell<u64>): morcego.radio.Radio {
+    fn list() -> Vec<morcego.radio.Info> { [] }
+    fn open(_index: u32) -> morcego.radio.Device { morcego.radio.Device { handle: 1 } }
+    fn configure(_dev: morcego.radio.Device, want: morcego.radio.Settings) -> morcego.radio.Tuned { morcego.radio.Tuned { freq_hz: want.freq_hz, rate_hz: want.rate_hz, gain: want.gain } }
+    fn tune(_dev: morcego.radio.Device, freq_hz: u32) -> u32 { freq_hz }
+    fn set_gain(_dev: morcego.radio.Device, want: morcego.radio.Gain) -> morcego.radio.Gain { want }
+    fn start(_dev: morcego.radio.Device) -> morcego.radio.Stream { morcego.radio.Stream { handle: 1 } }
+    fn take(_stream: morcego.radio.Stream, mut into: [u8]) -> u64 {
+        let first = sent.get()
+        for i in 0..into.len() / 2 {
+            let t = (first + i).to_f64() / RATE.to_f64()
+            let pitch = if t < 1.0 { 1_000.0 } else { 3_000.0 }
+            let a = std.f64.TAU * (300_000.0 * t).fract() + 50_000.0 / pitch * (std.f64.TAU * (pitch * t).fract()).sin()
+            let b = -std.f64.TAU * (300_000.0 * t).fract() + 25.0 * (std.f64.TAU * (2_000.0 * t).fract()).sin()
+            into[2 * i] = (127.5 + 50.0 * (a.cos() + b.cos())).to_u8()
+            into[2 * i + 1] = (127.5 + 50.0 * (a.sin() + b.sin())).to_u8()
+        }
+        sent.set(first + into.len() / 2)
+        into.len()
+    }
+    fn dropped(_stream: morcego.radio.Stream) -> u64 { 0 }
+    fn stop(move stream: morcego.radio.Stream) { let morcego.radio.Stream { .. } = stream }
+    fn close(move dev: morcego.radio.Device) { let morcego.radio.Device { .. } = dev }
+}
+
+/// Speakers that notice the pitch of each write, in Hz.
+priv layer morcego.speaker.Speaker.Ear(pitch: view std.cell.Cell<u64>, least: view std.cell.Cell<u64>): morcego.speaker.Speaker {
+    fn open(_rate: u32, _cushion: u64) -> morcego.speaker.Output { morcego.speaker.Output { handle: 1 } }
+    fn write(_out: morcego.speaker.Output, frames: [f32]) -> u64 {
+        let rises: u64 = 0
+        for i in 1..std.num.max(frames.len(), 1) { if frames[i - 1] < 0.0 && frames[i] >= 0.0 { rises += 1 } }
+        pitch.set(rises * 48_000 / std.num.max(frames.len(), 1))
+        least.set(std.num.min(least.get(), frames.len()))
+        frames.len()
+    }
+    fn queued(_out: morcego.speaker.Output) -> u64 { 9_600 }
+    fn gaps(_out: morcego.speaker.Output) -> u64 { 0 }
+    fn close(move out: morcego.speaker.Output) { let morcego.speaker.Output { .. } = out }
+}
+
+priv fn about(pitch: u64, hz: u64) -> bool { pitch + 100 > hz && pitch < hz + 100 }
+
+test "a replay is the right moment of the right station, and the present comes back after it" {
+    let desk = morcego.desk.Desk.new()
+    let turn = std.cell.Cell.new<u64>(0)
+    let sent = std.cell.Cell.new<u64>(0)
+    let pitch = std.cell.Cell.new<u64>(0)
+    let least = std.cell.Cell.new<u64>(100_000)
+    let good = std.cell.Cell.new<u64>(0)
+    let first = morcego.desk.Want { device: 0, station_hz: 98_000_000, gain: .Auto, deemphasis_us: 75, muted: true }
+    desk.want = .Some(first)
+    provide { morcego.radio.Radio.Whistles(sent), morcego.speaker.Speaker.Ear(pitch, least) } {
+        // A turn is 16 ms. Every step has a few turns to settle.
+        play(mut desk, first) { mut d =>
+            turn.set(turn.get() + 1)
+            let t = turn.get()
+            let p = pitch.get()
+            let ok = match t {
+                // Muted, then not.
+                90 => p == 0,
+                100 => about(p, 3_000),
+                // 1.2 s back, on both stations. The sound is right from the first block.
+                112 | 118 => about(p, 1_000),
+                122 | 128 => about(p, 2_000),
+                // Back again, also at once.
+                132 | 138 => about(p, 3_000),
+                // Beyond the beginning there is only silence.
+                150 => p == 0,
+                // A replay is heard even when the present is muted.
+                168 => about(p, 3_000),
+                180 => p == 0,
+                _ => false,
+            }
+            if ok { good.set(good.get() + 1) }
+            let echo: Option<Option<morcego.wire.Echo>> = match t {
+                110 => .Some(.Some(morcego.wire.Echo { station_hz: 98_000_000, behind: 2_457_600 })),
+                120 => .Some(.Some(morcego.wire.Echo { station_hz: 97_400_000, behind: 2_457_600 })),
+                130 | 155 | 170 => .Some(.None),
+                140 => .Some(.Some(morcego.wire.Echo { station_hz: 98_000_000, behind: 8_000_000 })),
+                160 => .Some(.Some(morcego.wire.Echo { station_hz: 98_000_000, behind: 204_800 })),
+                _ => .None,
+            }
+            if echo is .Some(e) {
+                d.echo = e
+                d.changed = true
+            }
+            if (t == 92 || t == 157) && d.want is .Some(w) {
+                d.want = .Some(morcego.desk.Want { muted: t == 157, ..w })
+                d.changed = true
+            }
+            if t == 182 { d.want = .None }
+        }?
+    }
+    assert good.get() == 11
+    // The speakers got their share all along.
+    assert least.get() > 700
+}

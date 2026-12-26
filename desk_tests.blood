@@ -154,9 +154,9 @@ test "rows go to watchers only, and wait for no one" {
     tell(mut d, a, .Watch { on: true })
     let _ = heard(mut d, a)
     let db: Vec<f32> = Vec.filled(4096, -60.0)
-    d.show(db)
+    d.show(0, db)
     assert heard(mut d, b).is_empty() && heard(mut d, a).contains(r#""is":"row""#)
-    for _ in 0..1000u64 { d.show(db) }
+    for _ in 0..1000u64 { d.show(0, db) }
     assert !d.clients[0].dismissed && d.clients[0].output.len() < 100_000
 }
 
@@ -191,4 +191,31 @@ test "a radio that stops forgets the scan" {
     tell(mut d, a, .Scan)
     d.stopped(.Some("unplugged"))
     assert !d.scan && !d.state().scanning
+}
+
+test "a replay ends when its client lets go, leaves, or someone chooses a station" {
+    let d = Desk.new()
+    let window = visitor(mut d, "window")
+    let agent = visitor(mut d, "agent")
+    let back = morcego.wire.Request.Replay { station_hz: 98_300_000, behind: 2_048_000 }
+    tell(mut d, agent, back)
+    assert heard(mut d, agent).contains("nothing is playing")
+    tell(mut d, window, listen(98_000_000))
+    obey(mut d)
+    tell(mut d, agent, back)
+    obey(mut d)
+    assert d.state().echo is .Some(e) && e.behind == 2_048_000 && d.state().station_hz == 98_000_000
+    assert heard(mut d, window).contains("98300000")
+    tell(mut d, agent, .Live)
+    obey(mut d)
+    assert d.state().echo.is_none()
+    tell(mut d, agent, back)
+    tell(mut d, window, .Tune { station_hz: 99_000_000 })
+    assert d.echo.is_none()
+    tell(mut d, agent, back)
+    obey(mut d)
+    d.leave(agent)
+    assert d.echo.is_none() && d.changed && d.want.is_some()
+    tell(mut d, window, .Replay { station_hz: 98_300_000, behind: 99_000_000 })
+    assert d.echo.is_none() && heard(mut d, window).contains("last 8 seconds")
 }

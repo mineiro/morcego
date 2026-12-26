@@ -49,6 +49,7 @@ station you asked for until the radio confirms it.
 | Click the band map | Go to the nearest station found there |
 | Shift with left or right | Go to the next station found or knotted |
 | K | Tie a knot at this station to keep it, or untie it |
+| Hold R | Hear again what is under the pointer, up to 8 seconds back |
 | Space | Mute, or wake the radio |
 
 It follows macOS's Reduce Motion setting. It starts on the last station you
@@ -58,6 +59,11 @@ The wire at the top is the whole band, 76 to 108 MHz. Each station that answered
 the last scan stands on it, as tall as it is strong. A scan takes about 4 seconds,
 and the sound pauses meanwhile. It keeps what rises 6 dB above the noise, so a
 better antenna finds more.
+
+Morcego keeps everything the dongle heard in the last 8 seconds, not just the
+station you were on. While you hold R, move the pointer to go to another moment
+or another station. Away from the waterfall, R repeats the last 4 seconds. The
+sound is shared, so everyone hears the replay.
 
 ## The helper
 
@@ -82,6 +88,7 @@ dongle itself, so it can't run while something is playing.
 - `desk.blood`: who is connected and what the radio should be doing, with no sockets or devices.
 - `helper.blood`, `client.blood`: the two ends of the socket.
 - `band.blood`: what was heard lately and which part is in view, for any front end.
+- `past.blood`: the last seconds of raw samples, for replays.
 - `find.blood`, `book.blood`: finding stations, and remembering them.
 - `paint.blood`, `screen.blood`: the window's pictures, contents and input, testable without a window.
 - `window.blood`, `native/comfort_macos.c`: the window itself.
@@ -93,7 +100,7 @@ dongle itself, so it can't run while something is playing.
 2. Play an FM station from the command line.
 3. A helper that owns the dongle, so every front end can share it.
 4. The window: spectrum and waterfall, click to tune, scroll to zoom, type a
-   frequency to jump. Finding stations. Next: playing back the waterfall.
+   frequency to jump. Finding stations, and playing back the waterfall.
 5. The terminal interface, and an MCP server for agents.
 6. Later: AM and airband, bookmarks, ADS-B.
 

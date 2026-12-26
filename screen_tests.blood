@@ -211,3 +211,40 @@ test "a knot stays tied until untied" {
     r.confirm(104_000_000, 103_700_000, false)
     assert !r.app.caption().contains("untied")
 }
+
+/// Fills the waterfall with 300 lines, 16 ms apart.
+pub fn Rig.listen_a_while(mut r: Rig) {
+    let db = morcego.band.scenery(98_000_000, 98_300_000, 30.0)
+    for i in 1..301u64 { r.app.heard.push(98_000_000, 98_300_000, false, db, i * 32_768) }
+}
+
+test "holding r plays what is under the pointer, and follows it until let go" {
+    let r = playing()
+    r.listen_a_while()
+    let top = HEAD_H + BAND_H + morcego.paint.SPECTRUM_H.to_f32() + RULER_H
+    r.input(.Move { x: at(97.5), y: top + 100.5 })
+    r.input(.Key { key: .Char { ch: 'r' } })
+    // The key repeats while held.
+    r.input(.Key { key: .Char { ch: 'r' } })
+    let e = morcego.wire.Echo { station_hz: 97_500_000, behind: 100 * 32_768 }
+    assert r.app.outbox == [morcego.wire.Request.Replay { station_hz: e.station_hz, behind: e.behind }]
+    let s = r.app.state.clone()
+    s.echo = .Some(e)
+    r.app.hear(.State { state: s })
+    r.settle()
+    assert r.app.number() == "97.5" && r.app.caption().contains("1.6 s ago") && r.app.playing_hz().is_none() && (r.app.pose() is .Awake)
+    assert r.app.station_hz == 98_300_000
+    r.app.outbox.clear()
+    r.input(.Move { x: at(98.3), y: top + 50.5 })
+    assert r.app.outbox == [morcego.wire.Request.Replay { station_hz: 98_300_000, behind: 50 * 32_768 }]
+    r.app.outbox.clear()
+    r.app.let_go()
+    r.app.let_go()
+    assert r.app.outbox == [morcego.wire.Request.Live]
+}
+
+test "r away from the waterfall repeats the last 4 seconds of this station" {
+    let r = playing()
+    r.input(.Key { key: .Char { ch: 'r' } })
+    assert r.app.outbox == [morcego.wire.Request.Replay { station_hz: 98_300_000, behind: 8_192_000 }]
+}

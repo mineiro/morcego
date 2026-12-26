@@ -1,7 +1,7 @@
 namespace morcego.wire
 
 test "a row keeps its levels to half a decibel" {
-    let row = Row.new(98_000_000, 98_300_000, false, [0.0, -42.3, -100.0, -200.0])
+    let row = Row.new(98_000_000, 98_300_000, false, 7, [0.0, -42.3, -100.0, -200.0])
     let back = std.json.decode<Reply>(encode(Reply.Row { row }))?
     let ok = false
     if back is .Row { row: r } {

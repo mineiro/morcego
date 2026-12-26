@@ -44,6 +44,22 @@ priv fn receiver(want: morcego.desk.Want, centre_hz: u32) -> morcego.fm.Receiver
     morcego.fm.Receiver.new(RATE, want.station_hz.to_f64() - centre_hz.to_f64(), want.deemphasis_us.to_f64())?
 }
 
+/// A receiver for a station as it was heard at byte `from` of the past. It takes in what came just
+/// before, so that it starts without a click. `None` if the station was out of reach.
+priv fn tuned_to(want: morcego.desk.Want, centre_hz: u32, past: morcego.past.Past, from: u64) -> Option<morcego.fm.Receiver> {
+    let made: Option<morcego.fm.Receiver> = try receiver(want, centre_hz)
+    let .Some(rx) = made else { return .None }
+    let bytes: Vec<u8> = Vec.filled(BLOCK_BYTES, 0)
+    if from >= BLOCK_BYTES && past.read(from - BLOCK_BYTES, mut bytes.items.slice_mut(0, BLOCK_BYTES)) == centre_hz {
+        let re: Vec<f32> = Vec.filled(BLOCK_BYTES / 2, 0.0)
+        let im: Vec<f32> = Vec.filled(BLOCK_BYTES / 2, 0.0)
+        let _ = morcego.iq.decode_cu8(bytes, mut re, mut im)
+        let unheard: Vec<f32> = []
+        rx.push(re, im, mut unheard)
+    }
+    .Some(move rx)
+}
+
 /// Plays what the desk wants until it wants silence. `pump` runs between blocks, about 60 times a
 /// second, and brings in new requests; it must not wait.
 pub fn play(mut desk: morcego.desk.Desk, first: morcego.desk.Want, pump: (mut morcego.desk.Desk) -> () fails E)
@@ -77,6 +93,12 @@ fails { morcego.fm.Error, morcego.spectrum.Error, morcego.radio.Error, morcego.s
     let clipped: f64 = 0.0
     let sweep = morcego.find.Sweep.new()?
     let sweeping = false
+    let past = morcego.past.Past.new()
+    let old: Vec<u8> = Vec.filled(BLOCK_BYTES, 0)
+    // The replay under way, and where the dongle was then.
+    let echo: Option<morcego.wire.Echo> = .None
+    let echo_centre: u32 = 0
+    let echo_rx = receiver(on, centre)?
     loop {
         pump(mut desk)?
         let .Some(want) = desk.want else { break }
@@ -102,6 +124,7 @@ fails { morcego.fm.Error, morcego.spectrum.Error, morcego.radio.Error, morcego.s
             seen += n
             if seen > 0 { desk.now.clipped = clipped / seen.to_f64() }
         }
+        past.push(fresh, if stale > 0 || sweeping { 0 } else { at })
         let count = morcego.iq.decode_cu8(fresh, mut re, mut im)
         if stale > 0 {
             // Silence, not a gap: the speakers still need their share.
@@ -115,12 +138,40 @@ fails { morcego.fm.Error, morcego.spectrum.Error, morcego.radio.Error, morcego.s
                 // Moves on, or back to the station.
                 desk.changed = true
             }
-        } else if desk.watched() { lines.push(re.view_of()[..count], im.view_of()[..count]) { db => desk.show(db) }? }
-        rx.set_speed(pace.speed(morcego.speaker.Speaker.queued(out)))
+        } else if desk.watched() { lines.push(re.view_of()[..count], im.view_of()[..count]) { db => desk.show(past.written / morcego.iq.CU8_BYTES, db) }? }
+        let speed = pace.speed(morcego.speaker.Speaker.queued(out))
         sound.clear()
-        rx.push(re.view_of()[..count], im.view_of()[..count], mut sound)
+        if desk.now.echo is .Some(e) {
+            // As far behind for every block, so it reads on without a break.
+            let back = n + e.behind * morcego.iq.CU8_BYTES
+            // Before the radio started there is only silence.
+            let from = if past.written >= back { past.written - back } else { past.written }
+            let was = past.read(from, mut old.items.slice_mut(0, n))
+            if was != 0 && (echo != .Some(e) || was != echo_centre) {
+                echo = .Some(e)
+                echo_centre = 0
+                if tuned_to(morcego.desk.Want { station_hz: e.station_hz, ..on }, was, past, from) is .Some(fit) {
+                    echo_rx = fit.clone()
+                    echo_centre = was
+                }
+            }
+            let _ = morcego.iq.decode_cu8(old.view_of()[..n], mut re, mut im)
+            if was == 0 || was != echo_centre {
+                for x in mut re { x = 0.0 }
+                for x in mut im { x = 0.0 }
+            }
+            echo_rx.set_speed(speed)
+            echo_rx.push(re.view_of()[..count], im.view_of()[..count], mut sound)
+        } else {
+            if echo.is_some() {
+                echo = .None
+                if tuned_to(on, centre, past, past.written - n) is .Some(fit) { rx = fit.clone() }
+            }
+            rx.set_speed(speed)
+            rx.push(re.view_of()[..count], im.view_of()[..count], mut sound)
+        }
         // Keep feeding the speakers, so the sound comes back at once.
-        if on.muted || sweeping { for x in mut sound { x = 0.0 } }
+        if (on.muted && echo.is_none()) || sweeping { for x in mut sound { x = 0.0 } }
         desk.now.frames += morcego.speaker.Speaker.write(out, sound)
         desk.now.gaps = morcego.speaker.Speaker.gaps(out)
         desk.now.lost_samples = morcego.radio.Radio.dropped(stream) / morcego.iq.CU8_BYTES

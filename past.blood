@@ -1,0 +1,55 @@
+/// The last few seconds of raw samples, so that anything the dongle heard can be heard again.
+namespace morcego.past
+
+/// The farthest back to go, in samples: 8 seconds.
+pub const LONGEST: u64 = 8 * 2_048_000
+/// Room for that, plus what is being read and what a new receiver needs to settle.
+priv const RING_BYTES: u64 = LONGEST * 2 + 8 * 65_536
+
+/// From byte `from` on, the dongle was at `centre_hz`, or 0 if what it heard is useless.
+@derive(Copy)
+priv struct Move { from: u64, centre_hz: u32 }
+
+pub struct Past {
+    priv ring: Vec<u8>
+    priv moves: Vec<Move> = []
+    /// Bytes ever recorded.
+    pub written: u64 = 0
+}
+
+pub fn Past.new(size: u64 = RING_BYTES) -> Past { Past { ring: Vec.filled(size, 0) } }
+
+pub fn Past.push(mut p: Past, bytes: [u8], centre_hz: u32) {
+    let last = p.moves.len()
+    if last == 0 || p.moves[last - 1].centre_hz != centre_hz { p.moves.push(Move { from: p.written, centre_hz }) }
+    let size = p.ring.len()
+    let at = p.written % size
+    for b in bytes {
+        p.ring[at] = b
+        at += 1
+        if at == size { at = 0 }
+    }
+    p.written += bytes.len()
+    // Forget moves from before the oldest byte.
+    if p.moves.len() > 1 && p.moves[1].from + size <= p.written { p.moves = p.moves.view_of()[1..].to_vec() }
+}
+
+/// Copies what was recorded from byte `from` on. Returns where the dongle was, or 0 if some of it is
+/// gone, not there yet, useless, or from two different places.
+pub fn Past.read(p: Past, from: u64, mut into: [u8]) -> u32 {
+    let size = p.ring.len()
+    let to = from + into.len()
+    if to > p.written || from + size < p.written { return 0 }
+    let centre: u32 = 0
+    for m in p.moves {
+        if m.from <= from { centre = m.centre_hz } else if m.from < to { return 0 }
+    }
+    if centre == 0 { return 0 }
+    let at = from % size
+    for b in mut into {
+        b = p.ring[at]
+        at += 1
+        if at == size { at = 0 }
+    }
+    centre
+}
