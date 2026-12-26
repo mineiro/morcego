@@ -135,6 +135,10 @@ pub fn Term.paint(mut t: Term, mut g: terminal.Grid) {
         return
     }
     t.head(mut g)
+    if t.app.state.sky {
+        t.sky(mut g)
+        return
+    }
     t.map(mut g)
     t.stage(mut g)
     t.ruler(mut g)
@@ -160,7 +164,7 @@ priv fn Term.head(t: Term, mut g: terminal.Grid) {
         }
     }
     let x = 2 + number.len() * 6 + 1
-    let (first, second) = if a.naming is .Some(n) { (a.question(n), "${n.name}_") } else { ("MHz", a.caption()) }
+    let (first, second) = if a.naming is .Some(n) { (a.question(n), "${n.name}_") } else { (a.unit(), a.caption()) }
     let (dim, plain) = (grounded(k, k.dim), grounded(k, k.ink))
     let _ = terminal.put_str_fit(mut g, x, top + 2, t.plan.w - x - 1, first, if a.naming.is_some() { dim } else { plain }, .Right)
     let _ = terminal.put_str_fit(mut g, x, top + 3, t.plan.w - x - 1, second, if a.naming.is_some() { plain } else { dim }, .Right)
@@ -170,6 +174,41 @@ priv fn Term.head(t: Term, mut g: terminal.Grid) {
     let room = t.plan.w - x - 6
     let wide = std.num.min(std.text.str_width(aside), room)
     let _ = terminal.put_str_fit(mut g, t.plan.w - 2 - wide, top + 1, wide, aside, grounded(k, if a.state.taping.is_some() { k.ink } else { k.dim }), .Right)
+}
+
+/// The rows of the sky.
+priv fn Plan.sky_h(p: Plan) -> u64 { p.h - p.stage_y - 1 }
+
+/// The map of the sky, what is written on it, and its keys.
+priv fn Term.sky(mut t: Term, mut g: terminal.Grid) {
+    let k = t.app.look
+    let p = t.plan
+    let d = Dots.new(p.w, p.sky_h())
+    let (w, h) = ((d.w * 2).to_f64(), (d.h * 4).to_f64())
+    t.app.chart.shape = w / h
+    let c = t.app.chart
+    for s in c.ground(w, h, 1.6) { d.dot(s.x, s.y, shade(k, k.ink, 0.2 + s.light * 0.5)) }
+    for s in c.air(w, h, 3.0, 1.0) { d.dot(s.x, s.y, shade(k, if s.hot { k.accent } else { k.ink }, s.light)) }
+    let (x, y) = c.on_screen(c.home)
+    let up = c.calm || (c.clock * 7.0).sin() > 0.0
+    for s in (morcego.paint.Pup { hz: 0, at: 0.0, pose: if up { .WingsUp } else { .WingsDown } }).specks(k) { d.dot((x * h + w / 2.0).to_i64() + s.x, (y * h + h / 2.0).to_i64() + s.y - 3, shade(k, s.rgb, s.light)) }
+    d.draw(mut g, p.stage_y, k)
+    for tag in c.tags(w, h, 2.0, 4.0, 8.0) {
+        let _ = terminal.put_str_clipped(mut g, (tag.x / 2.0).to_u64(), p.stage_y + (tag.y / 4.0).to_u64(), p.w, tag.text, grounded(k, match tag.strength { .Chosen => k.accent, .Strong => k.ink, .Quiet => k.dim }))
+    }
+    let row = p.stage_y + 1
+    for line in c.card() {
+        let _ = terminal.put_str_clipped(mut g, 2, row, p.w - 2, line, grounded(k, if row == p.stage_y + 1 { k.accent } else { k.ink }))
+        row += 1
+    }
+    let at: u64 = 2
+    for (key, what) in t.app.sky_keys() {
+        let wide = std.text.str_width(key)
+        if at + wide + 1 + what.len() > p.w - 1 { break }
+        let _ = terminal.put_str(mut g, at, p.h - 1, key, grounded(k, k.ink))
+        let _ = terminal.put_str(mut g, at + wide + 1, p.h - 1, what, grounded(k, k.dim))
+        at += wide + what.len() + 4
+    }
 }
 
 /// The column of a frequency on the band map.
@@ -408,7 +447,7 @@ priv fn Term.foot(t: Term, mut g: terminal.Grid) {
     let hush = if t.app.state.playing && !t.app.state.muted { "mute" } else { "listen" }
     let x: u64 = 2
     // The most useful first, for as long as there is room.
-    for (key, what, wide) in [("esc", "to the air", 3u64), ("←→", "step", 2), ("⇧←→", "station", 3), ("0-9", "go to", 3), ("f", t.app.find_word(), 1), ("b", t.app.cross_word(), 1), ("a", t.app.ear_word(), 1), ("⇧a", "only this", 2), ("space", hush, 5), ("hold r", "again", 6), ("s", t.app.tape_word(), 1), ("g", "knobs", 1), ("n", "name", 1), ("k", "knot", 1), ("t", "theme", 1), ("⇧s", t.app.keep_word(), 2), ("o", "open", 1), ("q", "quit", 1), ("↑↓", "zoom", 2)] {
+    for (key, what, wide) in [("esc", "to the air", 3u64), ("←→", "step", 2), ("⇧←→", "station", 3), ("0-9", "go to", 3), ("f", t.app.find_word(), 1), ("b", t.app.cross_word(), 1), ("a", t.app.ear_word(), 1), ("⇧a", "only this", 2), ("space", hush, 5), ("p", "planes", 1), ("s", t.app.tape_word(), 1), ("g", "knobs", 1), ("hold r", "again", 6), ("n", "name", 1), ("k", "knot", 1), ("t", "theme", 1), ("⇧s", t.app.keep_word(), 2), ("o", "open", 1), ("q", "quit", 1), ("↑↓", "zoom", 2)] {
         if !t.app.hints(key) { continue }
         if x + wide + 1 + what.len() > t.plan.w - 1 { break }
         let _ = terminal.put_str(mut g, x, t.plan.h - 1, key, grounded(k, k.ink))
@@ -449,6 +488,8 @@ pub fn Term.hear(mut t: Term, ev: terminal.Event, now: u64, releases: bool) -> b
             else if code == 'f' || code == 'F' { .Find }
             else if code == 'b' || code == 'B' { .Cross { up: !shift && code == 'b' } }
             else if code == 'k' || code == 'K' { .Knot }
+            else if code == 'p' || code == 'P' { .Sky }
+            else if code == 'h' || code == 'H' { .Perch }
             else if code == 'A' { .Alone }
             else if code == 'a' { .Stay }
             else if code == 'n' || code == 'N' { .Name }
@@ -523,6 +564,16 @@ priv fn Term.pointer(mut t: Term, kind: u8, button: u8, x: f32, y: f32) {
     let p = t.plan
     let w = p.w.to_f32()
     let row = y.to_u64()
+    if t.app.state.sky {
+        let h = p.sky_h().to_f64() * 2.0
+        let (sx, sy) = ((x.to_f64() - w.to_f64() / 2.0) / h, (y.to_f64() - p.stage_y.to_f64()) * 2.0 / h - 0.5)
+        let on = row >= p.stage_y && row + 1 < p.h
+        let m: morcego.app.Msg = if kind == terminal.MOUSE_LEAVE { .Away } else if kind == terminal.MOUSE_RELEASE { .Drop } else if !on { return } else if kind == terminal.MOUSE_PRESS { if button != 0 { return } else { .Grab { x: sx, y: sy } } }
+            else if kind == terminal.MOUSE_MOVE || kind == terminal.MOUSE_DRAG { .Drift { x: sx, y: sy } }
+            else if kind == terminal.MOUSE_SCROLL_UP { .Scale { x: sx, y: sy, by: -30.0 } } else if kind == terminal.MOUSE_SCROLL_DOWN { .Scale { x: sx, y: sy, by: 30.0 } } else { return }
+        let _ = t.app.act(m)
+        return
+    }
     let over: Place = if kind == terminal.MOUSE_LEAVE { .Nowhere } else if t.dragging || (row >= p.stage_y && row < p.map_y) { .Stage } else if row >= p.map_y && row + 1 < p.h { .Map } else { .Nowhere }
     if over != t.over {
         t.over = over
@@ -558,7 +609,7 @@ priv fn Term.pointer(mut t: Term, kind: u8, button: u8, x: f32, y: f32) {
 }
 
 /// Runs in the terminal until the user quits or the terminal goes away.
-pub fn run(place: morcego.helper.Place, station_hz: Option<u32>) needs { Local, Tty, std.sys.Env, morcego.comfort.ComfortSys } fails { Error, std.sys.IoError } {
+pub fn run(place: morcego.helper.Place, station_hz: Option<u32>) needs { Local, morcego.earth.EarthSys, Tty, std.sys.Env, morcego.comfort.ComfortSys } fails { Error, std.sys.IoError } {
     let host = terminal.Host.open()
     defer { let _ = terminal.Host.close(move host) }
     if !host.is_tty() { fail .NoTerminal }
@@ -599,6 +650,7 @@ pub fn run(place: morcego.helper.Place, station_hz: Option<u32>) needs { Local, 
         }
         if !host.show(mut s, bytes) { break }
         morcego.seat.save(place, mut t.app)
+        morcego.seat.chart(place, mut t.app)
         // While the radio is off, only the person can bring news.
         let nap: u64 = if (t.app.radio is .Off) && !t.app.dirty { 100_000_000 } else { 0 }
         let until = std.perf.now_ns() + std.num.max(frame_at - std.num.min(now, frame_at), nap)

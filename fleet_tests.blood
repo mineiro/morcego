@@ -1,0 +1,12 @@
+namespace morcego.fleet
+
+test "flights and addresses say who it is" {
+    assert named("AZU9293") == "Azul 9293" && named("TAM3456") == "LATAM 3456" && named("PRABC") == "PRABC" && named("GLOBO") == "GLOBO"
+    assert country(0xE492D0) == "Brazil" && country(0xA12345) == "United States" && country(0xFFFFFF).is_empty()
+    assert hex(0xE492D0) == "E492D0" && hex(0x00A1) == "0000A1"
+}
+
+test "directions and heights are easy to read" {
+    assert wind(0.0) == "north" && wind(350.0) == "north" && wind(50.0) == "northeast" && wind(270.0) == "west"
+    assert thousands(39_000) == "39,000" && thousands(1_025) == "1,025" && thousands(-75) == "-75" && thousands(12_007) == "12,007"
+}

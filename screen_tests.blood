@@ -543,3 +543,47 @@ test "the bat becomes a flock for several stations, and one bat again" {
         assert r.pane.app.flock.is_empty() && r.pane.app.bat_hz == 98_600_000.0 && !((r.pane.app.pose() is .WingsUp) || (r.pane.app.pose() is .WingsDown))
     }
 }
+
+/// The radio watches the sky, with two aircraft up.
+priv fn watching() -> Rig {
+    let r = playing()
+    r.pane.app.chart.settle((-19.59, -43.94), true)
+    r.pane.app.hear(.State { state: morcego.wire.State { playing: true, sky: true, station_hz: 98_300_000, centre_hz: 1_090_000_000, listeners: 1, tuned_by: NAME } })
+    r.pane.art.sky_h = H - HEAD_H - FOOT_H
+    r.pane.app.hear(.Planes { planes: [morcego.sky.Plane { icao: 1, flight: "AZU9293", lat: .Some(-19.59), lon: .Some(-43.0) }, morcego.sky.Plane { icao: 2, lat: .Some(-20.5), lon: .Some(-43.94) }], seconds: 3.0, messages: 9 })
+    r.settle()
+    r
+}
+
+test "p goes to the sky, and p, space or escape come back" {
+    let r = playing()
+    r.type_in("p")
+    assert r.pane.app.outbox == [morcego.wire.Request.Sky { on: true, station_hz: 98_300_000 }]
+    for i in 0..3u64 {
+        let up = watching()
+        assert up.pane.app.number() == "2" && up.pane.app.unit() == "aircraft" && up.pane.app.playing_hz().is_none()
+        if i == 0 { up.type_in("p") } else if i == 1 { up.input(.Key { key: .Space }) } else { up.input(.Key { key: .Escape }) }
+        assert up.pane.app.outbox == [morcego.wire.Request.Sky { on: false, station_hz: 98_300_000 }]
+    }
+}
+
+test "in the sky a click follows an aircraft, and typing a station still goes there" {
+    let r = watching()
+    let (x, y) = r.pane.app.chart.on_screen((-19.59, -43.0))
+    let (px, py) = ((x * r.pane.art.sky_h.to_f64()).to_f32() + W / 2.0, (y * r.pane.art.sky_h.to_f64()).to_f32() + HEAD_H + r.pane.art.sky_h / 2.0)
+    r.input(.Move { x: px, y: py })
+    r.input(.Down { x: px, y: py })
+    r.input(.Up { x: px, y: py })
+    assert r.pane.app.chart.chosen == .Some(1) && r.pane.app.caption().starts_with("Azul 9293")
+    r.input(.Key { key: .Right })
+    assert r.pane.app.chart.chosen == .Some(2)
+    r.input(.Key { key: .Escape })
+    assert r.pane.app.chart.chosen.is_none() && r.pane.app.outbox.is_empty()
+    r.type_in("f")
+    r.type_in("s")
+    assert r.pane.app.outbox.is_empty() && r.pane.app.caption().contains("for the radio")
+    // Also the station it was on.
+    r.type_in("98.3")
+    r.input(.Key { key: .Enter })
+    assert r.pane.app.outbox == [morcego.wire.Request.Tune { station_hz: 98_300_000 }]
+}

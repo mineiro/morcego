@@ -1,0 +1,85 @@
+/// Who an aircraft is: its airline, from its flight, and its country, from its address.
+namespace morcego.fleet
+
+/// Three letters of a flight, and the name people know.
+priv const AIRLINES: [(str, str); 106] = [
+    ("AAL", "American"), ("AAR", "Asiana"), ("ABX", "ABX Air"), ("ACA", "Air Canada"), ("AEA", "Air Europa"), ("AFR", "Air France"),
+    ("AIC", "Air India"), ("AMX", "Aeroméxico"), ("ANA", "ANA"), ("ANZ", "Air New Zealand"), ("ARG", "Aerolíneas Argentinas"), ("ASA", "Alaska"),
+    ("ATN", "Air Transport"), ("AUA", "Austrian"), ("AVA", "Avianca"), ("AZA", "Alitalia"), ("AZU", "Azul"), ("BAW", "British Airways"),
+    ("BCS", "DHL"), ("BEL", "Brussels Airlines"), ("BOV", "BoA"), ("BTI", "airBaltic"), ("CAL", "China Airlines"),
+    ("CCA", "Air China"), ("CES", "China Eastern"), ("CKS", "Kalitta Air"), ("CLX", "Cargolux"), ("CMP", "Copa"), ("CPA", "Cathay Pacific"),
+    ("CSN", "China Southern"), ("DAL", "Delta"), ("DHK", "DHL"), ("DLH", "Lufthansa"), ("EIN", "Aer Lingus"), ("EJU", "easyJet"),
+    ("ELY", "El Al"), ("ETD", "Etihad"), ("ETH", "Ethiopian"), ("EVA", "EVA Air"), ("EWG", "Eurowings"), ("EZY", "easyJet"),
+    ("FAB", "Brazilian Air Force"), ("FBZ", "Flybondi"), ("FDX", "FedEx"), ("FFT", "Frontier"), ("FIN", "Finnair"), ("GEC", "Lufthansa Cargo"),
+    ("GLO", "GOL"), ("GTI", "Atlas Air"), ("HVN", "Vietnam Airlines"), ("IBE", "Iberia"), ("ICE", "Icelandair"), ("IGO", "IndiGo"),
+    ("ITY", "ITA Airways"), ("JAL", "Japan Airlines"), ("JAT", "JetSMART"), ("JBU", "JetBlue"), ("JES", "JetSMART"), ("JST", "Jetstar"),
+    ("KAL", "Korean Air"), ("KLM", "KLM"), ("LAE", "LATAM Cargo"), ("LAN", "LATAM"), ("LAP", "LATAM"), ("LCO", "LATAM Cargo"),
+    ("LNE", "LATAM"), ("LOT", "LOT"), ("LPE", "LATAM"), ("LTG", "LATAM Cargo"), ("MAS", "Malaysia Airlines"), ("MWM", "Modern Logistics"),
+    ("NAX", "Norwegian"), ("NKS", "Spirit"), ("OAE", "Omni Air"), ("PTB", "Passaredo"), ("QFA", "Qantas"),
+    ("QTR", "Qatar"), ("RAM", "Royal Air Maroc"), ("RYR", "Ryanair"), ("SAA", "South African"), ("SAS", "SAS"), ("SIA", "Singapore Airlines"),
+    ("SID", "Sideral"), ("SKU", "SKY"), ("SWA", "Southwest"), ("SWR", "Swiss"), ("TAM", "LATAM"), ("TAP", "TAP"),
+    ("THA", "Thai"), ("THY", "Turkish"), ("TOM", "TUI"), ("TRA", "Transavia"), ("TTL", "Total"), ("TUS", "ABSA"),
+    ("UAE", "Emirates"), ("UAL", "United"), ("UPS", "UPS"), ("VIR", "Virgin Atlantic"), ("VIV", "Viva"), ("VLG", "Vueling"),
+    ("VOI", "Volaris"), ("VOZ", "Virgin Australia"), ("WJA", "WestJet"), ("WZZ", "Wizz Air"), ("PST", "Air Panama"), ("GLG", "Avianca Ecuador"),
+]
+
+/// `Azul 9293` for AZU9293, and any other flight as it is.
+pub fn named(flight: str) -> str {
+    if flight.len() < 4 || flight.byte(3) < '0' || flight.byte(3) > '9' { return flight.clone() }
+    for (code, name) in AIRLINES { if flight.starts_with(code) { return "$name ${flight[3..flight.len()]}" } }
+    flight.clone()
+}
+
+/// The first and the last address of each country, as ICAO gives them out.
+priv const COUNTRIES: [(u32, u32, str); 72] = [
+    (0x008000, 0x00FFFF, "South Africa"), (0x010000, 0x017FFF, "Egypt"), (0x020000, 0x027FFF, "Morocco"), (0x040000, 0x040FFF, "Ethiopia"),
+    (0x06A000, 0x06A3FF, "Qatar"), (0x090000, 0x090FFF, "Angola"), (0x0AC000, 0x0ACFFF, "Colombia"), (0x0B0000, 0x0B0FFF, "Cuba"),
+    (0x0C2000, 0x0C2FFF, "Panama"), (0x0C4000, 0x0C4FFF, "Dominican Republic"), (0x0D0000, 0x0D7FFF, "Mexico"), (0x0D8000, 0x0DFFFF, "Venezuela"),
+    (0x100000, 0x1FFFFF, "Russia"), (0x300000, 0x33FFFF, "Italy"), (0x340000, 0x37FFFF, "Spain"), (0x380000, 0x3BFFFF, "France"),
+    (0x3C0000, 0x3FFFFF, "Germany"), (0x400000, 0x43FFFF, "United Kingdom"), (0x440000, 0x447FFF, "Austria"), (0x448000, 0x44FFFF, "Belgium"),
+    (0x450000, 0x457FFF, "Bulgaria"), (0x458000, 0x45FFFF, "Denmark"), (0x460000, 0x467FFF, "Finland"), (0x468000, 0x46FFFF, "Greece"),
+    (0x470000, 0x477FFF, "Hungary"), (0x478000, 0x47FFFF, "Norway"), (0x480000, 0x487FFF, "Netherlands"), (0x488000, 0x48FFFF, "Poland"),
+    (0x490000, 0x497FFF, "Portugal"), (0x498000, 0x49FFFF, "Czechia"), (0x4A0000, 0x4A7FFF, "Romania"), (0x4A8000, 0x4AFFFF, "Sweden"),
+    (0x4B0000, 0x4B7FFF, "Switzerland"), (0x4B8000, 0x4BFFFF, "Turkey"), (0x4C0000, 0x4C7FFF, "Serbia"), (0x4CA000, 0x4CAFFF, "Ireland"),
+    (0x4CC000, 0x4CCFFF, "Iceland"), (0x4D0000, 0x4D03FF, "Luxembourg"), (0x4D2000, 0x4D23FF, "Malta"), (0x508000, 0x50FFFF, "Ukraine"),
+    (0x710000, 0x717FFF, "Saudi Arabia"), (0x718000, 0x71FFFF, "South Korea"), (0x730000, 0x737FFF, "Iran"), (0x738000, 0x73FFFF, "Israel"),
+    (0x740000, 0x747FFF, "Jordan"), (0x750000, 0x757FFF, "Malaysia"), (0x758000, 0x75FFFF, "Philippines"), (0x760000, 0x767FFF, "Pakistan"),
+    (0x768000, 0x76FFFF, "Singapore"), (0x780000, 0x7BFFFF, "China"), (0x7C0000, 0x7FFFFF, "Australia"), (0x800000, 0x83FFFF, "India"),
+    (0x840000, 0x87FFFF, "Japan"), (0x880000, 0x887FFF, "Thailand"), (0x888000, 0x88FFFF, "Vietnam"), (0x896000, 0x896FFF, "United Arab Emirates"),
+    (0x8A0000, 0x8A7FFF, "Indonesia"), (0xA00000, 0xAFFFFF, "United States"), (0xC00000, 0xC3FFFF, "Canada"), (0xC80000, 0xC87FFF, "New Zealand"),
+    (0xE00000, 0xE3FFFF, "Argentina"), (0xE40000, 0xE7FFFF, "Brazil"), (0xE80000, 0xE80FFF, "Chile"), (0xE84000, 0xE84FFF, "Ecuador"),
+    (0xE88000, 0xE88FFF, "Paraguay"), (0xE8C000, 0xE8CFFF, "Peru"), (0xE90000, 0xE90FFF, "Uruguay"), (0xE94000, 0xE94FFF, "Bolivia"),
+    (0x0B4000, 0x0B4FFF, "Guatemala"), (0x0AE000, 0x0AEFFF, "Costa Rica"), (0x064000, 0x064FFF, "Nigeria"), (0x04C000, 0x04CFFF, "Kenya"),
+]
+
+/// Where an aircraft is registered, or nothing if that isn't on the list.
+pub fn country(icao: u32) -> str {
+    for (from, to, name) in COUNTRIES { if icao >= from && icao <= to { return name.clone() } }
+    ""
+}
+
+/// The address as people write it.
+pub fn hex(icao: u32) -> str {
+    let out = ""
+    for k in 0..6u32 {
+        let d = ((icao >> (20 - k * 4)) & 15).to_u64()
+        out.push("0123456789ABCDEF"[d..d + 1])
+    }
+    out
+}
+
+/// What to call an aircraft: its flight, or else its address.
+pub fn name(p: morcego.sky.Plane) -> str { if p.flight.is_empty() { hex(p.icao) } else { p.flight.clone() } }
+
+priv const WINDS: [str; 8] = ["north", "northeast", "east", "southeast", "south", "southwest", "west", "northwest"]
+
+pub fn wind(degrees: f64) -> str { WINDS[((degrees / 45.0).round().to_u64()) % 8].clone() }
+
+/// `12,300`.
+pub fn thousands(n: i32) -> str {
+    let x = n.abs()
+    let sign = if n < 0 { "-" } else { "" }
+    if x < 1000 { return "$sign$x" }
+    let low = "${x % 1000}"
+    "$sign${x / 1000},${if low.len() == 1 { "00" } else if low.len() == 2 { "0" } else { "" }}$low"
+}

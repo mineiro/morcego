@@ -20,6 +20,9 @@ pub struct Art {
     pub spectrum: ui.ImageId = ui.ImageId.none()
     pub map: ui.ImageId = ui.ImageId.none()
     pub bat: ui.ImageId = ui.ImageId.none()
+    pub ground: ui.ImageId = ui.ImageId.none()
+    pub air: ui.ImageId = ui.ImageId.none()
+    pub sky_h: f32 = 100.0
     pub digits: ui.ImageId = ui.ImageId.none()
     pub digits_w: f32 = 0.0
     pub fall_h: f32 = 100.0
@@ -54,13 +57,13 @@ pub fn draw(p: Pane, mut v: ui.View<morcego.app.Msg>) {
     v.col("root", ui.Box { h: .Fill, style: root }) { mut v =>
         v.row("head", ui.Box { h: .Fixed(HEAD_H), pad: ui.Insets { left: 28.0, top: 36.0, right: 28.0, bottom: 14.0 }, gap: 18.0, align: .End }) { mut v =>
             v.image("station", ui.Size { w: art.digits_w, h: morcego.paint.DIGITS_H }, art.digits)
-            v.describe(0, "${a.number()} megahertz")
+            v.describe(0, "${a.number()} ${if a.unit() == "MHz" { "megahertz" } else { a.unit() }}")
             v.col("say", ui.Box { gap: 6.0 }) { mut v =>
                 if a.naming is .Some(n) {
                     v.text("caption", a.caption(), quiet)
                     v.field("name", "a name", n.name, ui.FieldSpec { w: .Fill, h: .Fixed(18.0), style: v.style(ui.Style { bg: .Some(ui.Color.from_rgb(morcego.paint.mix(a.look.ground, a.look.ink, 0.09), 1.0)), color: .Some(moon), font: mono() }) }, { move name => .Call { name: move name } })
                 } else {
-                    v.text("mhz", "MHz", plain)
+                    v.text("mhz", a.unit(), plain)
                     v.text("caption", a.caption(), quiet)
                 }
             }
@@ -68,6 +71,10 @@ pub fn draw(p: Pane, mut v: ui.View<morcego.app.Msg>) {
                 v.row("tag", ui.Box { w: .Hug, pad: ui.Insets.xy(8.0, 3.0), style: tag }) { mut v => v.text("name", "MORCEGO", inked) }
                 v.text("aside", a.aside(), if a.state.taping.is_some() { plain } else { quiet })
             }
+        }
+        if a.state.sky {
+            sky(a, art, mut v, quiet, plain)
+            return
         }
         let ruler_y = morcego.paint.SPECTRUM_H.to_f32()
         let fall_y = ruler_y + RULER_H
@@ -143,11 +150,11 @@ pub fn draw(p: Pane, mut v: ui.View<morcego.app.Msg>) {
                 return
             }
             let hush = if a.state.playing && !a.state.muted { "mute" } else { "listen" }
-            let keys: [(str, str); 17] = [("esc", "to the air"), ("← →", "step"), ("⇧← →", "station"), ("0-9", "go to"), ("f", a.find_word()), ("b", a.cross_word()), ("a", a.ear_word()), ("⇧a", "only this"), ("k", "knot"), ("n", "name"), ("hold r", "again"), ("s", a.tape_word()), ("⇧s", a.keep_word()), ("o", "open"), ("g", "knobs"), ("space", hush), ("t", "theme")]
+            let keys: [(str, str); 18] = [("esc", "to the air"), ("← →", "step"), ("⇧← →", "station"), ("0-9", "go to"), ("f", a.find_word()), ("b", a.cross_word()), ("p", "planes"), ("a", a.ear_word()), ("⇧a", "only this"), ("k", "knot"), ("n", "name"), ("hold r", "again"), ("s", a.tape_word()), ("⇧s", a.keep_word()), ("o", "open"), ("g", "knobs"), ("space", hush), ("t", "theme")]
             // As many as fit in one line, the most useful first.
             let left = vp.w - 56.0
             let shown: Vec<str> = []
-            for want in ["esc", "⇧a", "space", "← →", "f", "b", "s", "hold r", "a", "g", "0-9", "n", "k", "⇧← →", "o", "⇧s", "t"] {
+            for want in ["esc", "⇧a", "space", "← →", "f", "b", "p", "s", "hold r", "a", "g", "0-9", "n", "k", "⇧← →", "o", "⇧s", "t"] {
                 for (k, what) in keys {
                     if k != want || !a.hints(k) { continue }
                     left -= name_width(k) + name_width(what) + 30.0
@@ -183,6 +190,8 @@ pub fn draw(p: Pane, mut v: ui.View<morcego.app.Msg>) {
     v.key(.Char { ch: 'b' }, none, .Cross { up: true })
     v.key(.Char { ch: 'b' }, ui.Mods { shift: true }, .Cross { up: false })
     v.key(.Char { ch: 'k' }, none, .Knot)
+    v.key(.Char { ch: 'p' }, none, .Sky)
+    v.key(.Char { ch: 'h' }, none, .Perch)
     v.key(.Char { ch: 'n' }, none, .Name)
     v.key(.Char { ch: 'r' }, none, .Again)
     v.key(.Char { ch: 'a' }, none, .Stay)
@@ -196,6 +205,45 @@ pub fn draw(p: Pane, mut v: ui.View<morcego.app.Msg>) {
     v.key(.Down, none, if out { .Reach { down: true } } else { .Zoom { x: 0.5, w: 1.0, by: 60.0 } })
     v.key(.Space, none, .Mute)
     v.key(.Char { ch: 'w' }, ui.Mods { cmd: true }, .Quit)
+}
+
+/// The map of the sky, what is written on it, and its keys.
+priv fn sky(a: morcego.app.App, art: Art, mut v: ui.View<morcego.app.Msg>, quiet: ui.StyleId, plain: ui.StyleId) {
+    let vp = v.vp()
+    let accent = v.style(ui.Style { color: .Some(ui.Color.from_rgb(a.look.accent, 1.0)), font: mono() })
+    let clip = v.style(ui.Style { clip_children: true })
+    v.stack("sky", ui.Box { h: .Fixed(art.sky_h), style: clip }) { mut v =>
+        v.image("ground", ui.Size { w: vp.w, h: art.sky_h }, art.ground)
+        v.image("air", ui.Size { w: vp.w, h: art.sky_h }, art.air)
+        v.describe(0, a.caption())
+        let i: u64 = 0
+        for t in a.chart.tags(vp.w.to_f64(), art.sky_h.to_f64(), 7.8, 16.0, 20.0) {
+            v.col_ix(i, ui.Box { pad: ui.Insets { left: t.x.to_f32(), top: t.y.to_f32(), right: 0.0, bottom: 0.0 } }) { mut v => v.text("tag", t.text, match t.strength { .Chosen => accent, .Strong => plain, .Quiet => quiet }) }
+            i += 1
+        }
+        v.col("card", ui.Box { pad: ui.Insets { left: 28.0, top: 10.0, right: 0.0, bottom: 0.0 }, gap: 2.0 }) { mut v =>
+            let lines = a.chart.card()
+            for i in 0..lines.len() { v.col_ix(i, ui.Box {}) { mut v => v.text("line", lines[i], if i == 0 { accent } else { plain }) } }
+        }
+    }
+    v.on_input({ (move e: ui.InputEvent) -> ui.Reply<morcego.app.Msg> =>
+        let x = ((e.x - e.rect.w / 2.0) / e.rect.h).to_f64()
+        let y = ((e.y - e.rect.h / 2.0) / e.rect.h).to_f64()
+        match e.kind {
+            .Down { button: .Left, .. } => .Send(.Grab { x, y }),
+            .Move => .Send(.Drift { x, y }),
+            .Up { .. } => .Send(.Drop),
+            .Leave | .Cancel => .Send(.Away),
+            .Wheel { dy, .. } => .Send(.Scale { x, y, by: dy.to_f64() }),
+            _ => .Pass,
+        }
+    })
+    v.row("foot", ui.Box { h: .Fill, pad: ui.Insets.xy(28.0, 0.0), gap: 22.0, align: .Center }) { mut v =>
+        for (k, what) in a.sky_keys() { v.row(k, ui.Box { w: .Hug, gap: 8.0 }) { mut v =>
+            v.text("k", k, plain)
+            v.text("w", what, quiet)
+        } }
+    }
 }
 
 /// The knobs, in place of the keys. The one chosen stands out.

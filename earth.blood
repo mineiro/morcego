@@ -1,0 +1,143 @@
+/// The map under the aircraft, from Natural Earth, and where on it the radio is. `tools/earth.py` makes the
+/// map, in `native/earth.c`.
+namespace morcego.earth
+
+pub extern service EarthSys { priv fn part(i: u32) -> std.ffi.CStr = "morcego_earth"; }
+
+@derive(Copy, Eq, Show)
+pub enum Edge { Coast, Border, State }
+
+/// A line on the map. Its points are degrees east and north, and the box around them is west, south, east
+/// and north.
+pub struct Line { pub edge: Edge, pub points: Vec<(f32, f32)>, pub around: (f32, f32, f32, f32) }
+
+/// A town or an airport. The lower its `rank`, the more it matters, from 0.
+@derive(Eq, Show)
+pub struct Place { pub name: str, pub at: (f64, f64), pub rank: u8 }
+
+pub struct Earth { pub lines: Vec<Line> = [], pub towns: Vec<Place> = [], pub airports: Vec<Place> = [] }
+
+priv const EDGES: [Edge; 3] = [Edge.Coast, Edge.Border, Edge.State]
+/// Coordinates are in hundredths of a degree.
+priv const STEP: f32 = 100.0
+
+priv fn short(b: Vec<u8>, at: u64) -> i32 {
+    let x = b[at].to_i32() | (b[at + 1].to_i32() << 8)
+    if x >= 32_768 { x - 65_536 } else { x }
+}
+
+priv fn step(b: u8) -> i32 { if b >= 128 { b.to_i32() - 256 } else { b.to_i32() } }
+
+priv fn part(i: u32) -> Vec<u8> needs { EarthSys } {
+    let text = EarthSys.part(i).to_str() ?? ""
+    std.enc.base64_decode_vec(std.bytes.of_str(text), .Standard) catch { std.Malformed { .. } => [] }
+}
+
+pub fn load() -> Earth needs { EarthSys } {
+    let e = Earth {}
+    for i in 0..3u32 {
+        let b = part(i)
+        let at: u64 = 0
+        while at < b.len() {
+            let n = short(b, at)
+            let (x, y) = (short(b, at + 2), short(b, at + 4))
+            at += 6
+            let points: Vec<(f32, f32)> = [(x.to_f32() / STEP, y.to_f32() / STEP)]
+            let (west, south, east, north) = (x, y, x, y)
+            for _ in 1..n {
+                // A step of -128 says that whole coordinates follow.
+                if b[at] == 128 {
+                    x = short(b, at + 1)
+                    y = short(b, at + 3)
+                    at += 5
+                } else {
+                    x += step(b[at])
+                    y += step(b[at + 1])
+                    at += 2
+                }
+                points.push((x.to_f32() / STEP, y.to_f32() / STEP))
+                west = std.num.min(west, x)
+                east = std.num.max(east, x)
+                south = std.num.min(south, y)
+                north = std.num.max(north, y)
+            }
+            e.lines.push(Line { edge: EDGES[i.to_u64()], points: move points, around: (west.to_f32() / STEP, south.to_f32() / STEP, east.to_f32() / STEP, north.to_f32() / STEP) })
+        }
+    }
+    e.towns = places(part(3))
+    e.airports = places(part(4))
+    e
+}
+
+priv fn places(b: Vec<u8>) -> Vec<Place> {
+    let out: Vec<Place> = []
+    let at: u64 = 0
+    while at < b.len() {
+        let n = b[at + 5].to_u64()
+        out.push(Place { name: std.text.from_utf8_lossy(b.view_of()[at + 6..at + 6 + n]), at: (short(b, at + 2).to_f64() / 100.0, short(b, at).to_f64() / 100.0), rank: b[at + 4] })
+        at += 6 + n
+    }
+    out
+}
+
+/// The nearest town, and how far away it is in km.
+pub fn Earth.town(e: Earth, at: (f64, f64)) -> Option<(str, f64)> {
+    let best: Option<(str, f64)> = .None
+    for t in e.towns {
+        if (t.at.0 - at.0).abs() > 3.0 { continue }
+        let km = morcego.sky.km(at, t.at)
+        if best is .Some((_, was)) && was <= km { continue }
+        best = .Some((t.name.clone(), km))
+    }
+    best
+}
+
+priv fn note(place: morcego.helper.Place) -> str { std.path.join(place.dir, "home") }
+
+/// Where the user said the radio is.
+pub fn home(place: morcego.helper.Place) -> Option<(f64, f64)> needs { std.sys.Fs } {
+    let text: Option<str> = try std.sys.Fs.read_text(note(place))
+    read(text ?? "")
+}
+
+/// Reads `-23.55, -46.63`.
+pub fn read(text: str) -> Option<(f64, f64)> {
+    let parts = text.trim().replace(",", " ").split(" ")
+    parts.retain { p => !p.is_empty() }
+    if parts.len() != 2 { return .None }
+    let lat: Option<f64> = try std.num.parse_f64(parts[0])
+    let lon: Option<f64> = try std.num.parse_f64(parts[1])
+    if lat is .Some(y) && lon is .Some(x) && y.abs() <= 85.0 && x.abs() <= 180.0 { .Some((y, x)) } else { .None }
+}
+
+pub fn settle(place: morcego.helper.Place, at: (f64, f64)) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all(place.dir)?
+    std.sys.write_text(note(place), "${std.text.fmt_f64_fixed(at.0, 4)} ${std.text.fmt_f64_fixed(at.1, 4)}\n")?
+}
+
+/// The main city of the system's time zone, which is a start.
+pub fn guess() -> (f64, f64) needs { std.sys.Fs } {
+    let clock: Option<str> = try std.sys.Fs.resolve("/etc/localtime")
+    let table: Option<str> = try std.sys.Fs.read_text("/usr/share/zoneinfo/zone.tab")
+    of_zone(clock ?? "", table ?? "") ?? (0.0, 0.0)
+}
+
+/// `table` has lines like `BR	-2332-04637	America/Sao_Paulo`.
+pub fn of_zone(clock: str, table: str) -> Option<(f64, f64)> {
+    for line in table.split("\n") {
+        let parts = line.split("\t")
+        if parts.len() < 3 || !clock.ends_with("/${parts[2]}") { continue }
+        let where = parts[1].clone()
+        let cut: u64 = 0
+        for i in 1..where.len() { if where.byte(i) == '+' || where.byte(i) == '-' { cut = i } }
+        return .Some((degrees(where[0..cut], 2), degrees(where[cut..where.len()], 3)))
+    }
+    .None
+}
+
+/// Reads `-2332` or `-04637`: degrees, minutes, and sometimes seconds.
+priv fn degrees(s: str, whole: u64) -> f64 {
+    let x: f64 = 0.0
+    for (from, long, size) in [(1u64, whole, 1.0f64), (1 + whole, 2, 60.0), (3 + whole, 2, 3600.0)] { if from + long <= s.len() { x += (std.num.parse_f64(s[from..from + long]) catch { std.Malformed { .. } => 0.0 }) / size } }
+    if s.starts_with("-") { -x } else { x }
+}

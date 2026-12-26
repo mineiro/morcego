@@ -15,6 +15,7 @@ priv const RETRY_NS: u64 = 20_000_000
 pub struct Homeless {}
 
 /// `music` is where recordings go, or empty for a folder in `dir`.
+@derive(Eq)
 pub struct Place { pub dir: str, pub music: str = "" }
 
 /// The user's own folder. It doesn't use `TMPDIR`, which can differ between terminals and would
@@ -53,6 +54,7 @@ priv linear struct Hub {
     reel: morcego.tape.Reel
     canner: morcego.raw.Canner
     recordings: str
+    place: Place
     /// Where the dongle's mistake is remembered, and what is written there.
     memory: str
     ppm: i32
@@ -71,7 +73,7 @@ priv fn Hub.open(place: Place, desk: morcego.desk.Desk) -> Hub needs { std.sys.U
     let poller = std.sys.Poll.open()?
     std.sys.Poll.register_fd(mut poller, listener.borrow(), token(LISTENER), std.sys.Interest.of(.Readable))?
     let signals = std.sys.Signals.open([.Int, .Term])?
-    Hub { listener, signals, poller, links: Vec.new_linear<Link>(), events: [], reel: morcego.tape.Reel {}, canner: morcego.raw.Canner {}, recordings: place.recordings(), memory: place.crystal(), ppm: desk.ppm, drawer: place.knobs(), kept: desk.kept.clone() }
+    Hub { listener, signals, poller, links: Vec.new_linear<Link>(), events: [], reel: morcego.tape.Reel {}, canner: morcego.raw.Canner {}, recordings: place.recordings(), place: place.clone(), memory: place.crystal(), ppm: desk.ppm, drawer: place.knobs(), kept: desk.kept.clone() }
 }
 
 priv fn Hub.close(move h: Hub) needs { std.sys.Net, std.sys.Poll, std.sys.Signals } fails { std.sys.IoError } {
@@ -197,7 +199,7 @@ priv fn Hub.pump(mut h: Hub, mut desk: morcego.desk.Desk, wait_ns: u64) needs { 
 priv fn session(mut h: Hub, mut desk: morcego.desk.Desk, want: morcego.desk.Want) -> Option<str>
 needs { morcego.radio.Radio, morcego.raw.DiskSys, morcego.speaker.Speaker, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Unix, std.sys.Poll, std.sys.Signals } fails { std.sys.IoError } {
     try {
-        if desk.reel is .Some(r) {
+        if desk.sky { morcego.sky.watch(mut desk, want, morcego.earth.home(h.place)) { mut d => h.pump(mut d, 0)? }? } else if desk.reel is .Some(r) {
             let reel = r.clone()
             let spool = morcego.raw.Spool.new()
             provide { morcego.radio.Radio.Canned(reel, spool) } { morcego.play.play(mut desk, want) { mut d => h.pump(mut d, 0)? }? }

@@ -30,6 +30,7 @@ bundle Local = { std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.P
 priv struct Easel {
     fall: morcego.paint.Fall
     air: morcego.paint.Pix
+    sky: morcego.paint.Pix
     map: morcego.paint.Pix
     number: str = ""
     typed: bool = false
@@ -38,7 +39,7 @@ priv struct Easel {
 
 priv fn Easel.new(look: morcego.paint.Look) -> Easel {
     let w = morcego.panel.W.to_u64() * 2
-    Easel { fall: morcego.paint.Fall.new(look), air: morcego.paint.Pix.new(w, morcego.panel.AIR_H.to_u64() * 2), map: morcego.paint.Pix.new(morcego.panel.MAP_W.to_u64() * 2, morcego.paint.MAP_H * 2), look }
+    Easel { fall: morcego.paint.Fall.new(look), sky: morcego.paint.Pix.new(1, 1), air: morcego.paint.Pix.new(w, morcego.panel.AIR_H.to_u64() * 2), map: morcego.paint.Pix.new(morcego.panel.MAP_W.to_u64() * 2, morcego.paint.MAP_H * 2), look }
 }
 
 priv fn theme(k: morcego.paint.Look) -> ui.tokens.Theme { if k.day { .Light } else { .Dark } }
@@ -64,6 +65,15 @@ priv fn Easel.paint(mut e: Easel, mut p: morcego.panel.Panel, mut sh: ui.Window)
         let _ = sh.set_glass(glass(look))
         e = Easel.new(look)
     }
+    if p.app.state.sky {
+        let (w, h) = (morcego.panel.W.to_u64() * 2, morcego.panel.SKY_H.to_u64() * 2)
+        if e.sky.h != h { e.sky = morcego.paint.Pix.new(w, h) }
+        p.app.chart.shape = w.to_f64() / h.to_f64()
+        morcego.chart.paint_all(mut e.sky, p.app.chart, look, 4)
+        p.art.air = sh.replace_image(p.art.air, e.sky.px, w, h)
+        e.digits(mut p, mut sh)
+        return
+    }
     e.fall.draw(p.app.heard, p.view, e.air.w, morcego.panel.FALL_H.to_u64(), morcego.panel.LINES_EACH)
     p.art.fall = sh.replace_image(p.art.fall, e.fall.pix.px, e.fall.pix.w, e.fall.pix.h)
 
@@ -73,7 +83,11 @@ priv fn Easel.paint(mut e: Easel, mut p: morcego.panel.Panel, mut sh: ui.Window)
 
     if p.app.played() is .Some(at) { morcego.paint.timeline(mut e.map, at, playing.is_some(), look) } else { morcego.paint.map(mut e.map, p.app.book, p.view, p.app.station_hz, p.app.bat_hz, p.app.reached_hz, playing.is_some(), look) }
     p.art.map = sh.replace_image(p.art.map, e.map.px, e.map.w, e.map.h)
+    e.digits(mut p, mut sh)
+}
 
+priv fn Easel.digits(mut e: Easel, mut p: morcego.panel.Panel, mut sh: ui.Window) needs { ui.WindowHost } {
+    let look = p.app.look
     let number = p.number()
     let typed = !p.app.typed.is_empty()
     if number != e.number || typed != e.typed {
@@ -95,7 +109,7 @@ pub struct Options {
     pub after_s: u32
 }
 
-pub fn run(place: morcego.helper.Place, o: Options) needs { Local, BarSys, morcego.dock.DockSys, morcego.comfort.ComfortSys, ui.WindowHost } fails { Error, std.sys.IoError } {
+pub fn run(place: morcego.helper.Place, o: Options) needs { Local, morcego.earth.EarthSys, BarSys, morcego.dock.DockSys, morcego.comfort.ComfortSys, ui.WindowHost } fails { Error, std.sys.IoError } {
     // One bat is enough. One just switched off may take a second to go.
     std.sys.Fs.make_dir_all(place.dir)?
     let lock = std.sys.Fs.lock_path_within(std.path.join(place.dir, "menu-bar.lock"), std.time.seconds(2)) catch {
@@ -204,6 +218,7 @@ pub fn run(place: morcego.helper.Place, o: Options) needs { Local, BarSys, morce
         }
         if !p.app.speak.is_empty() { let _ = sh.a11y_announce(std.mem.take(mut p.app.speak), true) }
         morcego.seat.save(place, mut p.app)
+        morcego.seat.chart(place, mut p.app)
         if o.screenshot is .Some(path) && (now - start).to_f64() / 1.0e9 > o.after_s.to_f64() {
             let _ = sh.screenshot(path)
             break

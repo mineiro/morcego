@@ -193,3 +193,16 @@ test "a station gets its name in the panel too" {
     r.input(.Key { key: .Escape })
     assert !r.panel.hide && r.panel.app.naming.is_none()
 }
+
+test "the panel shows the sky too, and its button goes back" {
+    let r = rig()
+    r.panel.app.hear(.State { state: morcego.wire.State { playing: true, sky: true, station_hz: 98_300_000, listeners: 1, tuned_by: NAME } })
+    r.settle()
+    // Dragging the map doesn't tune.
+    r.input(.Down { x: 200.0, y: 150.0 })
+    r.input(.Move { x: 100.0, y: 150.0 })
+    r.input(.Up { x: 100.0, y: 150.0 })
+    assert r.panel.app.outbox.is_empty()
+    r.click(W - 40.0, AIR_Y + SKY_H + 16.0)
+    assert r.panel.app.outbox == [morcego.wire.Request.Sky { on: false, station_hz: 98_300_000 }]
+}

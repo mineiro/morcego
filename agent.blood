@@ -39,6 +39,75 @@ pub struct Other {
     pub quiet: bool
 }
 
+/// An aircraft, in words and units for people.
+@derive(Eq, Show, std.Json)
+pub struct Aircraft {
+    /// Its address, in hex.
+    pub address: str
+    /// Like AZU9293, or its registration.
+    @std.Json(omit_empty: true)
+    pub flight: Option<str> = .None
+    /// The airline and the number, if it is one Morcego knows.
+    @std.Json(omit_empty: true)
+    pub name: Option<str> = .None
+    @std.Json(omit_empty: true)
+    pub registered_in: Option<str> = .None
+    pub kind: morcego.adsb.Kind = .Unknown
+    @std.Json(omit_empty: true)
+    pub lat: Option<f64> = .None
+    @std.Json(omit_empty: true)
+    pub lon: Option<f64> = .None
+    @std.Json(omit_empty: true)
+    pub altitude_ft: Option<i32> = .None
+    @std.Json(omit_empty: true)
+    pub climb_ft_min: Option<i32> = .None
+    @std.Json(omit_empty: true)
+    pub speed_kmh: Option<f64> = .None
+    /// Where it is going, in degrees from north.
+    @std.Json(omit_empty: true)
+    pub heading: Option<f64> = .None
+    /// From the user's antenna, if the user said where that is.
+    @std.Json(omit_empty: true)
+    pub distance_km: Option<f64> = .None
+    @std.Json(omit_empty: true)
+    pub direction: Option<str> = .None
+    @std.Json(omit_empty: true)
+    pub squawk: Option<str> = .None
+    /// It says that something is wrong.
+    pub emergency: bool = false
+    pub last_heard_s: f64 = 0.0
+}
+
+pub fn Aircraft.of(p: morcego.sky.Plane, home: Option<(f64, f64)>) -> Aircraft {
+    let named = morcego.fleet.named(p.flight)
+    let a = Aircraft {
+        address: morcego.fleet.hex(p.icao), flight: some(p.flight), name: if named == p.flight { .None } else { some(named) }, registered_in: some(morcego.fleet.country(p.icao)), kind: p.kind
+        lat: p.lat, lon: p.lon, altitude_ft: p.alt_ft, climb_ft_min: p.climb, squawk: some(p.squawk), emergency: p.alarm, last_heard_s: p.heard
+    }
+    if p.knots is .Some(k) { a.speed_kmh = .Some((k * 1.852).round()) }
+    if p.track is .Some(t) { a.heading = .Some(t.round()) }
+    if home is .Some(h) && p.at() is .Some(at) {
+        a.distance_km = .Some((morcego.sky.km(h, at) * 10.0).round() / 10.0)
+        a.direction = .Some(morcego.fleet.wind(morcego.sky.bearing(h, at)))
+    }
+    a
+}
+
+/// The same in one line.
+pub fn Aircraft.line(a: Aircraft) -> str {
+    let out = "${a.address}  ${a.name ?? (a.flight ?? "no name yet")}"
+    if a.registered_in is .Some(c) { out.push("  $c") }
+    if a.altitude_ft is .Some(ft) { out.push("  ${morcego.fleet.thousands(ft)} ft") }
+    if a.speed_kmh is .Some(k) { out.push("  ${std.text.fmt_f64_fixed(k, 0)} km/h") }
+    if a.distance_km is .Some(km) && a.direction is .Some(d) { out.push("  ${morcego.chart.distance(km)} $d") } else if a.lat is .Some(lat) && a.lon is .Some(lon) { out.push("  ${std.text.fmt_f64_fixed(lat, 4)}, ${std.text.fmt_f64_fixed(lon, 4)}") }
+    if a.emergency { out.push("  EMERGENCY ${a.squawk ?? ""}") }
+    out
+}
+
+/// What the sky holds after watching it for a while.
+@derive(Eq, Show, std.Json)
+pub struct Traffic { pub watched_s: f64, pub aircraft: Vec<Aircraft> }
+
 @derive(Eq, Show, std.Json)
 pub struct Report {
     pub playing: bool
@@ -59,6 +128,8 @@ pub struct Report {
     pub also: Vec<Other> = []
     pub muted: bool = false
     pub scanning: bool = false
+    /// The radio watches aircraft instead, so nothing is heard. `play` goes back.
+    pub watching_planes: bool = false
     /// Hunting for voices in the band of the station. While `scanning` too, there is none yet.
     pub hunting: bool = false
     /// Nobody speaks on this channel now.
@@ -107,6 +178,10 @@ priv struct SwitchArgs { on: bool }
 @std.Json(deny_unknown_fields)
 priv struct AlsoArgs { mhz: f64, on: bool }
 
+@derive(Copy, std.Json)
+@std.Json(deny_unknown_fields)
+priv struct PlanesArgs { seconds: Option<f64> = .None }
+
 @derive(std.Json)
 @std.Json(deny_unknown_fields)
 priv struct HuntArgs { on: bool, band: Option<str> = .None }
@@ -141,6 +216,7 @@ pub fn catalog() -> mcp.Catalog fails { mcp.Error } {
         tool(Sign { name: "hunt", title: "Hunt for voices", about: "Sweep a band, `aircraft` unless you name another, until someone speaks, stay until they are done, and go on. It starts in the background: ask `status` later what it found. Playing a station also ends it.", properties: "\"on\":{\"type\":\"boolean\",\"description\":\"false to stop hunting\"},\"band\":{\"type\":\"string\",\"enum\":[\"aircraft\",\"ham\",\"marine\",\"ham UHF\",\"walkies\"]}", required: "\"on\"" })?,
         tool(Sign { name: "adjust", title: "Turn a knob", about: "Change how the band of the current station is received, from now on. `gain`: \"auto\", or 0 to 60 dB; more hears farther, but too much smears strong stations. `squelch`, for voices only: how many dB above the noise a voice must be, up to 30, or \"open\". `width` of the channel in kHz: 6 to 25 for voices, 100 to 200 for FM stations. \"usual\" undoes it.", properties: "\"knob\":{\"type\":\"string\",\"enum\":[\"gain\",\"squelch\",\"width\"]},\"to\":{\"type\":\"string\",\"description\":\"A number, like \\\"12.5\\\", or \\\"usual\\\"\"}", required: "\"knob\",\"to\"" })?,
         tool(Sign { name: "also", title: "Hear another station too", about: "Keep an ear on another station while the main one plays, up to 8 in all, or take it back. They must be within 1.8 MHz of each other. The lowest comes from the left and the highest from the right. Mostly for voices, where only one speaks at a time; two FM stations at once is a lot of noise. `play` changes the main station and leaves these, if they are still in reach.", properties: "\"mhz\":$MHZ,\"on\":{\"type\":\"boolean\",\"description\":\"false to stop hearing it\"}", required: "\"mhz\",\"on\"" })?,
+        tool(Sign { name: "planes", title: "See the aircraft around", about: "Listen to what aircraft say about themselves, and list them: flight, airline, position, altitude, speed, and how far and in which direction from the user. The dongle can't play at the same time, so the sound pauses for as long as this takes, and then comes back. Longer finds more: in a quiet sky the first one can take a minute.", properties: "\"seconds\":{\"type\":\"number\",\"minimum\":1,\"maximum\":60,\"description\":\"How long to listen; 20 if left out\"}" })?,
         tool(Sign { name: "stop", title: "Stop the radio", about: "Turn the radio off for everyone listening. To be quiet for a while, mute instead." })?,
     ] })?
 }
@@ -180,6 +256,7 @@ priv fn report(place: morcego.helper.Place, name: str) -> Report needs { Local }
     out.muted = s.muted
     out.scanning = s.scanning
     out.hunting = s.hunting
+    out.watching_planes = s.sky
     out.quiet = s.quiet
     out.name = some(if s.card.name.is_empty() || !book.nickname(s.station_hz).is_empty() { book.name(s.station_hz) } else { s.card.name })
     out.message = some(s.card.message)
@@ -193,7 +270,7 @@ priv fn report(place: morcego.helper.Place, name: str) -> Report needs { Local }
     out.width = .Some(morcego.knobs.Knob.Width.text(s.at(.Width)))
     out.chosen_by = .Some(s.tuned_by.clone())
     out.listeners = s.listeners
-    if !s.scanning && line.measure()? is .Some(db) {
+    if !s.scanning && !s.sky && line.measure()? is .Some(db) {
         out.signal = .Some(morcego.find.word(db))
         out.signal_db = .Some(tenth(db))
     }
@@ -248,6 +325,44 @@ priv fn replay(place: morcego.helper.Place, name: str, a: ReplayArgs) -> Report 
         let _ = line.ask(.Live)?
     }
     report(place, name)?
+}
+
+priv const USUAL_WATCH_S: f64 = 20.0
+
+/// Watches the sky for a while, and then gives the radio back.
+priv fn traffic(place: morcego.helper.Place, name: str, seconds: f64) -> Traffic needs { Local } fails { morcego.client.Error, std.sys.IoError } {
+    if !(seconds >= 1.0 && seconds <= 60.0) { fail morcego.client.Error.Refused { why: "seconds goes from 1 to 60" } }
+    let .Some(line) = morcego.client.connect(place, name, true)? else { fail morcego.client.Error.Gone }
+    defer morcego.client.Line.close(move line)
+    let was = line.ask(.Status)?
+    if was.taping.is_some() || was.keeping.is_some() { fail morcego.client.Error.Refused { why: "the user is recording, and this would end it" } }
+    let _ = line.ask(.Watch { on: true })?
+    let _ = line.ask(.Sky { on: true, station_hz: morcego.dial.Band.Fm.home() })?
+    let home = morcego.earth.home(place)
+    let out = Traffic { watched_s: 0.0, aircraft: [] }
+    let least = seconds
+    let until = std.sys.Clock.now() + ((seconds + 5.0) * 1.0e9).to_u64()
+    let taken = false
+    while std.sys.Clock.now() < until {
+        match line.next(1_000_000_000)? {
+            .Some(.Planes { planes, seconds: so_far, .. }) => {
+                // Someone else may have watched for longer.
+                if out.watched_s == 0.0 && was.sky { least = so_far + (if so_far > seconds { 0.0 } else { seconds - so_far }) }
+                out.watched_s = (so_far * 10.0).round() / 10.0
+                out.aircraft = []
+                for p in planes { out.aircraft.push(Aircraft.of(p, home)) }
+                if so_far >= least { break }
+            },
+            .Some(.State { state }) => if !state.sky {
+                taken = true
+                if !state.playing { fail .Refused { why: state.trouble ?? "the radio was turned off" } }
+                break
+            },
+            _ => {},
+        }
+    }
+    if was.playing && !was.sky && !taken { let _ = line.ask(.Sky { on: false, station_hz: was.station_hz })? }
+    out
 }
 
 /// Does what a tool call asks. `name` is the agent's, for others to see.
@@ -308,6 +423,10 @@ pub fn answer(place: morcego.helper.Place, name: str, call: mcp.Tool.Call) -> mc
                     let _ = line.ask(.Turn { knob, to })?
                 }
                 mcp.Tool.Result.structured(report(place, name)?)?
+            },
+            "planes" => {
+                let a = call.decode<PlanesArgs>()?
+                mcp.Tool.Result.structured(traffic(place, name, a.seconds ?? USUAL_WATCH_S)?)?
             },
             "stop" => {
                 let _ = call.decode<Nothing>()?

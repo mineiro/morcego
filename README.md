@@ -7,7 +7,7 @@ It is a calmer, more modern take on what
 [SDR++](https://github.com/AlexandreRouma/SDRPlusPlus) does: one large spectrum
 and waterfall, direct manipulation, and settings that stay hidden until needed.
 
-**Status:** plays FM stations live, in stereo and with their names, and listens for aircraft, amateurs, boats and walkie-talkies, with a spectrum and waterfall, in a
+**Status:** plays FM stations live, in stereo and with their names, and listens for aircraft, amateurs, boats and walkie-talkies, with a spectrum and waterfall, and shows the aircraft around on a map, in a
 window, the Mac's menu bar or a terminal. Works from the command line and for agents too. Also records from the dongle, finds signals
 in recordings and turns them into WAV files.
 
@@ -21,6 +21,7 @@ blood build
 ./morcego scan                                     # find FM stations
 ./morcego hunt                                     # listen for aircraft
 ./morcego hunt walkies                             # or ham, marine, ham-uhf
+./morcego planes                                   # the aircraft around; see The sky
 ./morcego knob squelch 9                           # or gain, width; see Knobs
 ./morcego name 462.5625 "Ana's walkie"             # without a name, lists them
 ./morcego save                                     # keep the last 8 seconds
@@ -81,6 +82,7 @@ station you asked for until the radio confirms it.
 | G | Bring out the knobs, or put them away |
 | A | Keep an ear on this station while you go elsewhere, or take it back; with Shift, take all back |
 | Shift with a click | Hear that station too, without leaving yours, or stop hearing it |
+| P | Watch the sky: a map of the aircraft around |
 | K | Tie a knot at this station to keep it, or untie it |
 | N | Give this station a name, which also ties a knot; an empty one takes it back |
 | Hold R | Hear again what is under the pointer, up to 8 seconds back |
@@ -151,6 +153,35 @@ from one lets go of it, and so does a hunt. The ears share the band's squelch an
 a recording has everything you hear in it, and it all works inside a raw recording too.
 Everyone listening hears the same. In the command line, `./morcego also 89.5` adds one,
 `--off` takes it back, and without a station it lists them.
+
+## The sky
+
+Aircraft say who and where they are about twice a second, on 1090 MHz. Press P, and Morcego
+listens to them and draws a map, with the bat in the middle. His echo goes out over it, and
+lights up whoever it meets. Each aircraft has the shape of its kind and points where it
+flies, with its height, its path so far, and its flight, if it says. P again goes back to
+your station: the dongle can't do both at once, so the sound stops meanwhile, for everyone.
+
+| Do | To |
+| --- | --- |
+| Click an aircraft, or left and right | Follow it: who it is, how high and fast, and where to look up |
+| Drag, scroll, or up and down | Move the map, or zoom |
+| F | See them all again |
+| H | Say where your antenna is: under the pointer, or in the middle |
+| P, Space or Escape | Go back to the radio |
+
+Until you press H, Morcego guesses where you are: first by your time zone, then among the
+aircraft it hears. Point at your town and press it once, and it knows how far away
+everything is. That stays in a file on your computer, called `home`, and helps with faint
+aircraft too, because then one message is enough to place them.
+
+An FM antenna hears only the loudest. For this one, extend each arm to about 7 cm, put it
+upright, and by a window: aircraft must be in its sight, and then it can hear them 200 km
+away. In a quiet sky the first one can take a minute. Not every aircraft takes part, mostly
+small ones don't.
+
+`./morcego planes` prints them, `--json` for programs, and `--home "-23.55, -46.63"` says
+where you are.
 
 ## Recording
 
@@ -263,7 +294,7 @@ Claude Code:
 
     claude mcp add morcego -- /path/to/morcego mcp
 
-It has nine tools: `status`, `scan`, `hunt`, `play`, `also`, `replay`, `adjust`, `mute` and `stop`. An agent
+It has ten tools: `status`, `scan`, `hunt`, `play`, `also`, `replay`, `adjust`, `planes`, `mute` and `stop`. An agent
 gives orders but never keeps the sound going. If the radio is off, `play` opens
 the window, so there is always something you can close. Everyone listening sees
 which agent chose the station.
@@ -292,6 +323,9 @@ dongle itself, so it can't run while something is playing.
 - `rtlsdr.blood`, `native/stream.c`: `Radio` on librtlsdr.
 - `speaker.blood`, `native/speaker_macos.c`: the `Speaker` service, on Core Audio.
 - `play.blood`: live FM, from `Radio` to `Speaker`, retuned while it plays.
+- `adsb.blood`, `sky.blood`: the messages of aircraft, and where each one is.
+- `chart.blood`: the map of the sky, and how it looks. `fleet.blood`: airlines and countries.
+- `earth.blood`, `native/earth.c`, `tools/earth.py`: coasts, borders, towns and airports, and where the radio is.
 - `wire.blood`: the messages between the helper and its clients.
 - `desk.blood`: who is connected and what the radio should be doing, with no sockets or devices.
 - `helper.blood`, `client.blood`: the two ends of the socket.
@@ -329,9 +363,12 @@ dongle itself, so it can't run while something is playing.
 12. Names for stations and channels.
 13. Raw recordings.
 14. Several signals at once.
-15. Later: media keys, opening at login, 8.33 kHz channels, ADS-B.
+15. The sky: aircraft on a map.
+16. Later: media keys, opening at login, 8.33 kHz channels.
 
 macOS comes first, then Linux.
+
+The map is made with [Natural Earth](https://www.naturalearthdata.com), which is in the public domain.
 
 ## Needs
 

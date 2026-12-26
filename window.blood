@@ -6,6 +6,8 @@ pub enum Error { NoWindow }
 
 pub struct Options {
     pub station_hz: Option<u32>
+    /// Start with the sky.
+    pub sky: bool = false
     /// Save a picture here after `after_s` seconds, then close.
     pub screenshot: Option<str>
     pub after_s: u32
@@ -18,6 +20,10 @@ priv struct Easel {
     fall: morcego.paint.Fall
     spectrum: morcego.paint.Pix
     map: morcego.paint.Pix
+    ground: morcego.paint.Pix
+    air: morcego.paint.Pix
+    /// What `ground` shows: its middle, its height in km, and whether the map was there.
+    ground_of: ((f64, f64), f64, bool)
     bat: morcego.paint.Pix
     pose: Option<morcego.paint.Pose>
     number: str
@@ -25,7 +31,7 @@ priv struct Easel {
 }
 
 priv fn Easel.new(look: morcego.paint.Look) -> Easel {
-    Easel { fall: morcego.paint.Fall.new(look), spectrum: morcego.paint.Pix.new(1, 1), map: morcego.paint.Pix.new(1, 1), bat: morcego.paint.Pix.new(morcego.paint.BAT_W * 2, morcego.paint.BAT_H * 2), pose: .None, number: "", look }
+    Easel { fall: morcego.paint.Fall.new(look), spectrum: morcego.paint.Pix.new(1, 1), map: morcego.paint.Pix.new(1, 1), ground: morcego.paint.Pix.new(1, 1), air: morcego.paint.Pix.new(1, 1), ground_of: ((0.0, 0.0), 0.0, false), bat: morcego.paint.Pix.new(morcego.paint.BAT_W * 2, morcego.paint.BAT_H * 2), pose: .None, number: "", look }
 }
 
 priv fn theme(k: morcego.paint.Look) -> ui.tokens.Theme { if k.day { .Light } else { .Dark } }
@@ -38,8 +44,28 @@ priv fn Easel.paint(mut e: Easel, mut p: morcego.screen.Pane, mut sh: ui.Window,
         e.fall = morcego.paint.Fall.new(look)
         e.pose = .None
         e.number = ""
+        e.ground_of = ((0.0, 0.0), 0.0, false)
     }
+    e.digits(mut p, mut sh)
     let w = std.f32.max(size.w, 64.0).to_u64()
+    if p.app.state.sky {
+        let h = std.f32.max(size.h - morcego.screen.HEAD_H - morcego.screen.FOOT_H, 60.0).to_u64()
+        p.art.sky_h = h.to_f32()
+        p.app.chart.shape = w.to_f64() / h.to_f64()
+        let of = (p.app.chart.at, p.app.chart.km, p.app.chart.ready)
+        if e.ground.w != w * 2 || e.ground.h != h * 2 || of != e.ground_of {
+            if e.ground.w != w * 2 || e.ground.h != h * 2 {
+                e.ground = morcego.paint.Pix.new(w * 2, h * 2)
+                e.air = morcego.paint.Pix.new(w * 2, h * 2)
+            }
+            e.ground_of = of
+            morcego.chart.paint_ground(mut e.ground, p.app.chart, look)
+            p.art.ground = sh.replace_image(p.art.ground, e.ground.px, e.ground.w, e.ground.h)
+        }
+        morcego.chart.paint_air(mut e.air, p.app.chart, look)
+        p.art.air = sh.replace_image(p.art.air, e.air.px, e.air.w, e.air.h)
+        return
+    }
     p.art.fall_h = std.f32.max(size.h - morcego.screen.HEAD_H - morcego.screen.FOOT_H - morcego.screen.RULER_H - morcego.screen.BAND_H - morcego.paint.SPECTRUM_H.to_f32(), 60.0)
     p.app.fall_lines = std.num.min(p.art.fall_h.to_u64(), morcego.band.LINES)
     e.fall.draw(p.app.heard, p.app.view, w, p.app.fall_lines, 1)
@@ -61,6 +87,10 @@ priv fn Easel.paint(mut e: Easel, mut p: morcego.screen.Pane, mut sh: ui.Window,
         p.art.bat = sh.replace_image(p.art.bat, e.bat.px, e.bat.w, e.bat.h)
         e.pose = .Some(pose)
     }
+}
+
+priv fn Easel.digits(mut e: Easel, mut p: morcego.screen.Pane, mut sh: ui.Window) needs { ui.WindowHost } {
+    let look = p.app.look
     let number = p.app.number()
     if number != e.number {
         let drawn = morcego.paint.digits(number, if p.app.typed.is_empty() { look.ink } else { look.accent })
@@ -81,8 +111,13 @@ priv fn to_bar(mut app: morcego.app.App) needs { std.sys.Process } {
     }
 }
 
-pub fn run(place: morcego.helper.Place, o: Options) needs { Local, morcego.dock.DockSys, morcego.comfort.ComfortSys, ui.WindowHost } fails { Error, std.sys.IoError } {
+pub fn run(place: morcego.helper.Place, o: Options) needs { Local, morcego.earth.EarthSys, morcego.dock.DockSys, morcego.comfort.ComfortSys, ui.WindowHost } fails { Error, std.sys.IoError } {
     let p = morcego.screen.Pane { app: morcego.seat.open(place, morcego.screen.NAME, o.station_hz) }
+    if o.sky {
+        p.app.outbox.clear()
+        p.app.radio = .Off
+        let _ = p.app.act(.Sky)
+    }
     p.app.dress(morcego.comfort.day(), morcego.comfort.accent())
     let sh = ui.Window.open(1180.0, 760.0, "Morcego", theme(p.app.look), ui.SurfaceMode.Standard { unified_toolbar: true, min_w_pt: 760.0, min_h_pt: 560.0 })
     if !sh.is_open() { fail .NoWindow }
@@ -117,7 +152,7 @@ pub fn run(place: morcego.helper.Place, o: Options) needs { Local, morcego.dock.
             if on { to_bar(mut p.app) }
             comfort_at = now
         }
-        morcego.dock.show(if p.app.playing_hz().is_none() { .Out } else if p.app.calm { .Steady } else { .Pulsing })
+        morcego.dock.show(if p.app.state.sky { .Steady } else if p.app.playing_hz().is_none() { .Out } else if p.app.calm { .Steady } else { .Pulsing })
 
         // The first frame goes up before the radio wakes, which takes a moment.
         if size.w > 0.0 { line = morcego.seat.keep_in_touch(move line, place, mut p.app) }
@@ -141,6 +176,7 @@ pub fn run(place: morcego.helper.Place, o: Options) needs { Local, morcego.dock.
         }
         if !p.app.speak.is_empty() { let _ = sh.a11y_announce(std.mem.take(mut p.app.speak), true) }
         morcego.seat.save(place, mut p.app)
+        morcego.seat.chart(place, mut p.app)
         if o.screenshot is .Some(path) && (now - start).to_f64() / 1.0e9 > o.after_s.to_f64() {
             let _ = sh.screenshot(path)
             break

@@ -79,6 +79,15 @@ pub enum Msg {
     Turn { knob: morcego.knobs.Knob, up: bool }
     /// Turn the chosen knob.
     Nudge { up: bool }
+    /// Watch the sky, or go back to the radio.
+    Sky
+    /// On the map of the sky, counting from its middle, with its height as 1.
+    Grab { x: f64, y: f64 }
+    Drift { x: f64, y: f64 }
+    Drop
+    Scale { x: f64, y: f64, by: f64 }
+    /// The radio is where the pointer is.
+    Perch
     /// Go to the next theme.
     Dress
     Quit
@@ -110,6 +119,8 @@ pub struct App {
     pub wanted_hz: Option<u32> = .None
     pub pointed_hz: Option<u32> = .None
     pub typed: str = ""
+    /// The sky, while the radio watches it.
+    pub chart: morcego.chart.Chart = morcego.chart.Chart.new()
     pub book: morcego.book.Book = morcego.book.Book {}
     /// The book has changed since it was last saved.
     pub unsaved: bool = false
@@ -237,6 +248,7 @@ pub fn App.hear(mut a: App, r: morcego.wire.Reply) {
             // Only the hunt knows that this just started. Anything else could be a hum that is always there.
             if a.state.hunting && !a.state.scanning && !row.muted && a.book.voice(row.station_hz, a.heard.strength) { a.unsaved = true }
         },
+        .Planes { planes, seconds, messages } => a.chart.hear(planes, seconds, messages),
         .Refused { why } => if a.state.playing {
             a.trouble = why.clone()
             a.wanted_hz = .None
@@ -259,7 +271,18 @@ pub fn App.hear(mut a: App, r: morcego.wire.Reply) {
             let shown = a.state.showing.is_some()
             if a.turned is .Some((k, at)) && (state.at(k) == at || morcego.dial.of(state.station_hz) != morcego.dial.of(a.station_hz)) { a.turned = .None }
             let news = if state.playing && was { ear_news(a.state, state) } else { "" }
+            let up = state.sky && !a.state.sky
+            let down = a.state.sky && !state.sky && state.playing
             a.state = state.clone()
+            if up {
+                a.chart.rise()
+                a.naming = .None
+                a.rack = .None
+                a.knob = .None
+                a.echo = .None
+                a.notice = ""
+            }
+            if down { a.tell("back on the radio.") }
             if state.taping is .Some(t) {
                 a.taped = t.seconds
                 if !taping { a.tell(if t.seconds < 1.0 { "recording. s to save it." } else { "recording, from ${std.text.fmt_f64_fixed(t.seconds, 0)} s ago. s to save it." }) }
@@ -289,7 +312,7 @@ pub fn App.hear(mut a: App, r: morcego.wire.Reply) {
             // Someone else already chose what to hear.
             if !state.muted { a.shy = false }
             // Someone new to this has no idea where the stations are.
-            if a.shy && !was && a.book.all(.Fm).is_empty() { a.outbox.push(.Scan) }
+            if a.shy && !was && !state.sky && a.book.all(.Fm).is_empty() { a.outbox.push(.Scan) }
             if !state.card.name.is_empty() && a.book.learn(state.station_hz, state.card.name) { a.unsaved = true }
             a.trouble = ""
             if state.station_hz != a.station_hz && !a.shy { a.notice = "" }
@@ -299,7 +322,7 @@ pub fn App.hear(mut a: App, r: morcego.wire.Reply) {
             a.station_hz = state.station_hz
             if a.wanted_hz == .Some(state.station_hz) { a.wanted_hz = .None }
             // Don't pull the ground from under someone dragging.
-            if moved && !a.held { a.view.follow(state.station_hz, state.centre_hz) }
+            if moved && !a.held && !state.sky { a.view.follow(state.station_hz, state.centre_hz) }
         },
     }
 }
@@ -363,7 +386,7 @@ priv fn App.answered(mut a: App) {
 }
 
 /// The station that is really heard.
-pub fn App.playing_hz(a: App) -> Option<u32> { if a.state.playing && !a.state.muted && !a.state.scanning && !a.state.quiet && a.state.echo.is_none() { .Some(a.state.station_hz) } else { .None } }
+pub fn App.playing_hz(a: App) -> Option<u32> { if a.state.playing && !a.state.sky && !a.state.muted && !a.state.scanning && !a.state.quiet && a.state.echo.is_none() { .Some(a.state.station_hz) } else { .None } }
 
 /// The station to show: the one replayed, or else the one the radio is on.
 pub fn App.here_hz(a: App) -> u32 { if a.state.echo is .Some(e) { e.station_hz } else { a.station_hz } }
@@ -493,6 +516,10 @@ pub fn App.advance(mut a: App, seconds: f64) {
     if was != a.flying { a.dirty = true }
 
     a.scatter(seconds)
+    if a.state.sky {
+        a.chart.calm = a.calm
+        if a.chart.advance(seconds) { a.dirty = true }
+    }
 
     if a.state.scanning {
         a.calling += seconds
@@ -540,7 +567,7 @@ priv fn App.ask(mut a: App, hz: f64) {
         return
     }
     a.notice = ""
-    if a.wanted_hz == .Some(station) || (a.wanted_hz.is_none() && !a.state.scanning && !a.state.hunting && a.state.station_hz == station) { return }
+    if a.wanted_hz == .Some(station) || (a.wanted_hz.is_none() && !a.state.sky && !a.state.scanning && !a.state.hunting && a.state.station_hz == station) { return }
     a.wanted_hz = .Some(station)
     a.outbox.push(.Tune { station_hz: station })
 }
@@ -579,8 +606,19 @@ pub fn App.act(mut a: App, m: Msg) -> bool {
             if m is .Forget { return true }
         },
     }
+    if a.state.sky && a.soar(m) { return true }
     let centre = a.state.centre_hz
     match m {
+        .Sky => {
+            a.trouble = ""
+            if a.radio is .Off {
+                a.radio = .Waking
+                a.outbox.push(.Watch { on: true })
+            }
+            a.shy = false
+            a.outbox.push(.Sky { on: true, station_hz: a.station_hz })
+        },
+        .Grab { .. } | .Drift { .. } | .Drop | .Scale { .. } | .Perch => {},
         .Press { x, w } => {
             a.held = true
             a.ask(a.view.hz((x / w).to_f64()))
@@ -739,6 +777,60 @@ pub fn App.act(mut a: App, m: Msg) -> bool {
     true
 }
 
+/// Does what the user asked while watching the sky. Returns false if it means the same as on the radio.
+priv fn App.soar(mut a: App, m: Msg) -> bool {
+    match m {
+        .Step { by } => a.chart.next(by > 0),
+        .Leap { up } => a.chart.next(up),
+        .Zoom { by, .. } => a.chart.zoom(0.0, 0.0, (by.to_f64() * 0.004).exp()),
+        .Scale { x, y, by } => a.chart.zoom(x, y, (by * 0.004).exp()),
+        .Grab { x, y } => a.chart.grab(x, y),
+        .Drift { x, y } => a.chart.point(x, y),
+        .Drop => a.chart.drop(),
+        .Away => a.chart.away(),
+        .Find => a.chart.refit(),
+        .Perch => {
+            a.chart.perch()
+            a.tell("the bat lives here now${if a.chart.earth.town(a.chart.home) is .Some((name, km)) { if km < 5.0 { ", in $name" } else { ", ${morcego.chart.distance(km)} from $name" } } else { "" }}.")
+        },
+        .Forget => if !a.typed.is_empty() { a.typed = "" } else if a.chart.chosen.is_some() { a.chart.chosen = .None } else { a.land() },
+        .Sky | .Mute => a.land(),
+        .Type { .. } | .Rub | .Go | .Cross { .. } | .Tune { .. } | .Doze | .Dress | .Quit => return false,
+        _ => {
+            a.notice = "that is for the radio. p to go back to it."
+            a.notice_left = NOTICE_S
+        },
+    }
+    true
+}
+
+priv fn App.land(mut a: App) { a.outbox.push(.Sky { on: false, station_hz: a.station_hz }) }
+
+/// What the keys do while watching the sky, the most useful first.
+pub fn App.sky_keys(_a: App) -> Vec<(str, str)> { [("p", "radio"), ("← →", "plane"), ("↑ ↓", "zoom"), ("f", "all"), ("h", "bat here"), ("0-9", "go to"), ("t", "theme")] }
+
+/// What the big number counts.
+pub fn App.unit(a: App) -> str { if a.state.sky && a.typed.is_empty() { "aircraft" } else { "MHz" } }
+
+/// Someone who has heard nothing for this long needs advice, in seconds.
+priv const LONELY_S: f64 = 60.0
+
+priv fn App.sky_caption(a: App) -> str {
+    let c = a.chart
+    if c.blips.is_empty() {
+        if c.seconds < LONELY_S { return "ears up. the first one can take a minute." }
+        return "nobody yet. aircraft like an antenna by a window, about 7 cm long."
+    }
+    if c.followed() is .Some(b) {
+        let who = morcego.fleet.named(morcego.fleet.name(b.plane))
+        return if c.far(b) is .Some(km) { "$who, ${morcego.chart.distance(km)} away." } else { "$who hasn't said where it is yet." }
+    }
+    let .Some(b) = c.nearest() else { return "heard ${morcego.fleet.named(morcego.fleet.name(c.blips[0].plane))}. waiting to learn where it is." }
+    let who = morcego.fleet.named(morcego.fleet.name(b.plane))
+    if !c.settled { return "$who is out there. point at home and press h." }
+    "$who is ${if c.blips.len() == 1 { "" } else { "the nearest, " }}${morcego.chart.distance(c.far(b) ?? 0.0)} away."
+}
+
 /// The knobs there are for this band.
 pub fn App.knobs(a: App) -> Vec<morcego.knobs.Knob> {
     let all = morcego.knobs.of(morcego.dial.of(a.station_hz))
@@ -846,7 +938,7 @@ priv fn App.best_fm(a: App) -> u32 {
 pub fn mhz(hz: u32) -> str { morcego.dial.mhz(hz) }
 
 /// The big number: what is typed, or the station the radio says it is on.
-pub fn App.number(a: App) -> str { if a.typed.is_empty() { mhz(a.here_hz()) } else { "${a.typed}_" } }
+pub fn App.number(a: App) -> str { if a.state.sky && a.typed.is_empty() { "${a.chart.blips.len()}" } else if a.typed.is_empty() { mhz(a.here_hz()) } else { "${a.typed}_" } }
 
 /// Asks for a name.
 pub fn App.question(_a: App, n: Naming) -> str { "what do you call ${mhz(n.hz)}? return to keep it." }
@@ -858,6 +950,7 @@ pub fn App.caption(a: App) -> str {
     if a.radio is .Waking { return "waking up." }
     if a.radio is .Off { return if a.trouble.is_empty() { "asleep. space to wake." } else { "${a.trouble}. space to try again." } }
     if !a.trouble.is_empty() { return a.trouble.clone() }
+    if a.state.sky { return if a.notice.is_empty() { a.sky_caption() } else { a.notice.clone() } }
     if a.state.scanning && a.state.hunting { return "hunting. waiting for a voice." }
     if a.state.scanning {
         let n: u64 = 0
@@ -892,6 +985,7 @@ pub fn ago(e: morcego.wire.Echo) -> str { "${std.text.fmt_f64_fixed(e.behind.to_
 
 pub fn App.aside(a: App) -> str {
     if !a.state.playing { return "" }
+    if a.state.sky { return if !a.state.tuned_by.is_empty() && a.state.tuned_by != a.name { "by ${a.state.tuned_by}" } else { "${a.chart.messages} messages" } }
     if a.state.taping.is_some() || a.state.keeping.is_some() {
         let tape = if a.state.taping.is_some() { "recording ${morcego.tape.clock(a.taped)}" } else { "" }
         let can = if a.state.keeping.is_some() { "raw ${morcego.raw.size(a.kept.to_u64())}" } else { "" }

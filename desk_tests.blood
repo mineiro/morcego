@@ -410,3 +410,42 @@ test "ears stay on stations nearby, and let go of those too far away" {
     tell(mut d, a, .Ear { station_hz: 99_000_000, on: true })
     assert heard(mut d, a).contains("both ears")
 }
+
+test "the sky takes the dongle, and any station takes it back" {
+    let d = Desk.new()
+    let a = visitor(mut d, "a")
+    let b = visitor(mut d, "b")
+    tell(mut d, a, listen(98_000_000))
+    obey(mut d)
+    tell(mut d, a, .Ear { station_hz: 98_300_000, on: true })
+    d.swap = false
+    tell(mut d, b, .Sky { on: true, station_hz: 0 })
+    assert d.sky && d.swap && d.ears.is_empty() && (d.want is .Some(w) && w.station_hz == 98_000_000)
+    d.swap = false
+    d.now = morcego.wire.State { sky: true }
+    obey(mut d)
+    assert heard(mut d, a).contains(r#""sky":true"#)
+    // Nothing here is for the radio.
+    let _ = heard(mut d, b)
+    tell(mut d, b, .Scan)
+    assert d.sky && !d.scan && heard(mut d, b).contains("watching the sky")
+    tell(mut d, b, .Watch { on: true })
+    let _ = heard(mut d, b)
+    d.fly([morcego.sky.Plane { icao: 1, flight: "AZU9293" }], 1.0, 5)
+    assert heard(mut d, b).contains("AZU9293") && heard(mut d, a).is_empty()
+    tell(mut d, b, .Sky { on: false, station_hz: 0 })
+    assert !d.sky && d.swap && (d.want is .Some(w) && w.station_hz == 98_000_000)
+    tell(mut d, b, .Sky { on: true, station_hz: 0 })
+    d.swap = false
+    tell(mut d, a, .Tune { station_hz: 99_100_000 })
+    assert !d.sky && d.swap && (d.want is .Some(w) && w.station_hz == 99_100_000)
+}
+
+test "the sky can be the first thing asked for" {
+    let d = Desk.new()
+    let a = visitor(mut d, "a")
+    tell(mut d, a, .Sky { on: true, station_hz: 98_000_000 })
+    assert d.sky && d.want.is_some()
+    d.leave(a)
+    assert d.want.is_none()
+}

@@ -1,0 +1,568 @@
+/// The map of the sky: what is in view, how the aircraft move, and how it all looks as dots. Places on
+/// the screen count from its middle, right and down, and 1 is its whole height.
+namespace morcego.chart
+
+/// An aircraft on the map.
+pub struct Blip {
+    pub plane: morcego.sky.Plane
+    /// Where it was, the oldest first.
+    pub trail: Vec<(f64, f64)> = []
+    /// Seconds since the last news of it.
+    age: f64 = 0.0
+}
+
+priv fn nowhere() -> (f64, f64) { (0.0, 0.0) }
+priv fn far_out() -> ((f64, f64), f64) { ((0.0, 0.0), 500.0) }
+
+pub struct Chart {
+    pub at: (f64, f64) = nowhere()
+    /// How much of the world is in view from top to bottom.
+    pub km: f64 = 500.0
+    priv goal: ((f64, f64), f64) = far_out()
+    /// Where the radio is.
+    pub home: (f64, f64) = nowhere()
+    /// Someone said so. Otherwise it is a guess.
+    pub settled: bool = false
+    /// The map and the home are here.
+    pub ready: bool = false
+    /// The home has changed since it was last saved.
+    pub unsaved: bool = false
+    pub earth: morcego.earth.Earth = morcego.earth.Earth {}
+    pub blips: Vec<Blip> = []
+    pub chosen: Option<u32> = .None
+    /// Under the pointer.
+    pub over: Option<u32> = .None
+    pub pointer: Option<(f64, f64)> = .None
+    /// Where the pointer went down, and where the map was then.
+    priv grip: Option<((f64, f64), (f64, f64))> = .None
+    priv dragged: bool = false
+    /// Someone moved the map, so it stays there.
+    priv moved: bool = false
+    /// Width over height.
+    pub shape: f64 = 1.6
+    /// Since the sky came up, and since it was last drawn.
+    pub clock: f64 = 0.0
+    priv drawn: f64 = 0.0
+    /// How long the radio has listened, and the messages it got.
+    pub seconds: f64 = 0.0
+    pub messages: u64 = 0
+    pub calm: bool = false
+}
+
+pub fn Chart.new() -> Chart { Chart {} }
+
+priv const LEAST_KM: f64 = 12.0
+priv const MOST_KM: f64 = 6_000.0
+/// A degree of latitude.
+priv const DEGREE_KM: f64 = 111.2
+priv const TRAIL: u64 = 400
+/// An aircraft that has been silent for longer than this may have turned, so it stays where it was.
+priv const COAST_S: f64 = 40.0
+priv const KNOT_KMS: f64 = 1.852 / 3600.0
+/// From one echo of the bat to the next, in seconds.
+priv const ECHO_S: f64 = 5.0
+/// Between frames.
+priv const FRAME_S: f64 = 0.04
+
+priv fn wrapped(degrees: f64) -> f64 { degrees - 360.0 * ((degrees + 180.0) / 360.0).floor() }
+
+pub fn Chart.on_screen(c: Chart, at: (f64, f64)) -> (f64, f64) {
+    let narrow = (c.at.0 * std.f64.PI / 180.0).cos()
+    (wrapped(at.1 - c.at.1) * DEGREE_KM * narrow / c.km, (c.at.0 - at.0) * DEGREE_KM / c.km)
+}
+
+pub fn Chart.on_earth(c: Chart, x: f64, y: f64) -> (f64, f64) {
+    let narrow = (c.at.0 * std.f64.PI / 180.0).cos()
+    (std.f64.clamp(c.at.0 - y * c.km / DEGREE_KM, -85.0, 85.0), wrapped(c.at.1 + x * c.km / DEGREE_KM / narrow))
+}
+
+/// Starts over, with an empty sky.
+pub fn Chart.rise(mut c: Chart) {
+    c.blips = []
+    c.chosen = .None
+    c.over = .None
+    c.grip = .None
+    c.moved = false
+    c.clock = 0.0
+    c.drawn = 0.0
+    c.seconds = 0.0
+    c.messages = 0
+    c.at = c.home
+    c.km = 500.0
+    c.goal = (c.home, 500.0)
+}
+
+/// Says where the radio is. `sure` is whether the user said so.
+pub fn Chart.settle(mut c: Chart, at: (f64, f64), sure: bool) {
+    c.home = at
+    c.settled = sure
+    if !c.moved { c.goal = (at, c.goal.1) }
+}
+
+pub fn Chart.hear(mut c: Chart, planes: Vec<morcego.sky.Plane>, seconds: f64, messages: u64) {
+    c.seconds = seconds
+    c.messages = messages
+    let old = std.mem.take(mut c.blips)
+    for p in planes {
+        let trail: Vec<(f64, f64)> = []
+        for b in old { if b.plane.icao == p.icao { trail = b.trail.clone() } }
+        if p.at() is .Some(at) && (trail.is_empty() || trail[trail.len() - 1] != at) {
+            if trail.len() == TRAIL { trail = trail.view_of()[1..].to_vec() }
+            trail.push(at)
+        }
+        c.blips.push(Blip { plane: p.clone(), trail: move trail })
+    }
+    // Who is gone can't be followed.
+    if c.chosen is .Some(i) && !c.blips.any({ b => b.plane.icao == i }) { c.chosen = .None }
+    if !c.settled { c.surmise() }
+    c.fit()
+}
+
+/// The radio is somewhere among the aircraft it hears.
+priv fn Chart.surmise(mut c: Chart) {
+    let (lat, lon, n): (f64, f64, f64) = (0.0, 0.0, 0.0)
+    for b in c.blips { if b.plane.at() is .Some(p) {
+        lat += p.0
+        lon += c.home.1 + wrapped(p.1 - c.home.1)
+        n += 1.0
+    } }
+    if n > 0.0 { c.settle((lat / n, wrapped(lon / n)), false) }
+}
+
+/// Everything in view, with the bat in the middle, unless someone moved the map.
+priv fn Chart.fit(mut c: Chart) {
+    if c.moved { return }
+    let far = 0.0f64
+    for b in c.blips { if b.plane.at() is .Some(p) {
+        let off = wrapped(p.1 - c.home.1).abs() * DEGREE_KM * (c.home.0 * std.f64.PI / 180.0).cos()
+        far = std.f64.max(far, std.f64.max((p.0 - c.home.0).abs() * DEGREE_KM, off / c.shape))
+    } }
+    // Not for every step an aircraft takes.
+    let want = if far == 0.0 { 500.0 } else { std.f64.clamp(far * 2.3, 80.0, 1_200.0) }
+    if want > c.goal.1 || want < c.goal.1 * 0.6 { c.goal = (c.home, want * (if far == 0.0 { 1.0 } else { 1.1 })) } else { c.goal = (c.home, c.goal.1) }
+}
+
+pub fn Chart.refit(mut c: Chart) {
+    c.moved = false
+    c.goal = (c.home, 1.0)
+    c.fit()
+}
+
+/// Moves what is moving. Returns whether to draw it again.
+pub fn Chart.advance(mut c: Chart, seconds: f64) -> bool {
+    c.clock += seconds
+    for b in mut c.blips { b.age += seconds }
+    let by = if c.calm { 1.0 } else { 1.0 - (-seconds * 7.0).exp() }
+    let ((lat, lon), km) = c.goal
+    let gap = std.f64.max((lat - c.at.0).abs(), wrapped(lon - c.at.1).abs()) * DEGREE_KM / c.km + (km / c.km - 1.0).abs()
+    if gap > 0.0005 {
+        c.at = (c.at.0 + (lat - c.at.0) * by, wrapped(c.at.1 + wrapped(lon - c.at.1) * by))
+        c.km *= ((km / c.km).ln() * by).exp()
+    } else if gap > 0.0 {
+        c.at = c.goal.0
+        c.km = c.goal.1
+    }
+    if c.clock - c.drawn < (if c.calm { 0.5 } else { FRAME_S }) && gap <= 0.0005 { return false }
+    c.drawn = c.clock
+    true
+}
+
+/// Where an aircraft is now, as far as anyone can tell.
+pub fn Blip.now(b: Blip) -> Option<(f64, f64)> {
+    let .Some(at) = b.plane.at() else { return .None }
+    let since = b.plane.placed + b.age
+    if b.plane.knots is .Some(knots) && b.plane.track is .Some(track) && since < COAST_S {
+        let km = knots * KNOT_KMS * since
+        let (sin, cos) = (track * std.f64.PI / 180.0).sin_cos()
+        return .Some((at.0 + km * cos / DEGREE_KM, at.1 + km * sin / DEGREE_KM / (at.0 * std.f64.PI / 180.0).cos()))
+    }
+    .Some(at)
+}
+
+/// How far from the bat it is, in km.
+pub fn Chart.far(c: Chart, b: Blip) -> Option<f64> { if b.now() is .Some(at) { .Some(morcego.sky.km(c.home, at)) } else { .None } }
+
+pub fn Chart.followed(c: Chart) -> Option<Blip> {
+    for b in c.blips { if c.chosen == .Some(b.plane.icao) { return .Some(b.clone()) } }
+    .None
+}
+
+/// The nearest aircraft to the bat.
+pub fn Chart.nearest(c: Chart) -> Option<Blip> {
+    let best: Option<Blip> = .None
+    let least = std.f64.MAX
+    for b in c.blips { if c.far(b) is .Some(km) && km < least {
+        least = km
+        best = .Some(b.clone())
+    } }
+    best
+}
+
+/// Follows the next aircraft, going away from the bat, or the one before.
+pub fn Chart.next(mut c: Chart, up: bool) {
+    let order: Vec<(f64, u32)> = []
+    for b in c.blips { order.push((c.far(b) ?? 1.0e9, b.plane.icao)) }
+    if order.is_empty() { return }
+    order.sort_by { a, b => if a.0 < b.0 { .Less } else if a.0 > b.0 { .Greater } else { .Equal } }
+    let n = order.len()
+    let to = if up { 0 } else { n - 1 }
+    for i in 0..n { if c.chosen == .Some(order[i].1) { to = (i + (if up { 1 } else { n - 1 })) % n } }
+    c.chosen = .Some(order[to].1)
+}
+
+/// How close to an aircraft the pointer has to be.
+priv const CATCH: f64 = 0.045
+
+priv fn Chart.near(c: Chart, x: f64, y: f64) -> Option<u32> {
+    let best: Option<u32> = .None
+    let gap = CATCH
+    for b in c.blips {
+        let .Some(at) = b.now() else { continue }
+        let (px, py) = c.on_screen(at)
+        let off = ((px - x) * (px - x) + (py - y) * (py - y)).sqrt()
+        if off < gap {
+            gap = off
+            best = .Some(b.plane.icao)
+        }
+    }
+    best
+}
+
+pub fn Chart.grab(mut c: Chart, x: f64, y: f64) {
+    c.grip = .Some(((x, y), c.at))
+    c.dragged = false
+}
+
+pub fn Chart.point(mut c: Chart, x: f64, y: f64) {
+    c.pointer = .Some((x, y))
+    if c.grip is .Some(((gx, gy), was)) {
+        if !c.dragged && (x - gx).abs() + (y - gy).abs() < 0.008 { return }
+        c.dragged = true
+        c.moved = true
+        c.at = was
+        c.at = c.on_earth(gx - x, gy - y)
+        c.goal = (c.at, c.km)
+        return
+    }
+    c.over = c.near(x, y)
+}
+
+/// Lets go. If the map didn't move, this was a click on whatever is there.
+pub fn Chart.drop(mut c: Chart) {
+    let .Some(((x, y), _)) = c.grip else { return }
+    c.grip = .None
+    if !c.dragged { c.chosen = c.near(x, y) }
+}
+
+pub fn Chart.away(mut c: Chart) {
+    c.grip = .None
+    c.over = .None
+    c.pointer = .None
+}
+
+/// Zooms around a place on the screen. Below 1, `by` goes closer.
+pub fn Chart.zoom(mut c: Chart, x: f64, y: f64, by: f64) {
+    let ((lat, lon), km) = c.goal
+    let to = std.f64.clamp(km * by, LEAST_KM, MOST_KM)
+    // From where the map is going, so quick turns of the wheel add up.
+    let (from, was) = (c.at, c.km)
+    c.at = (lat, lon)
+    c.km = km
+    let fixed = c.on_earth(x, y)
+    c.km = to
+    let (nx, ny) = c.on_screen(fixed)
+    c.goal = (c.on_earth(nx - x, ny - y), to)
+    c.at = from
+    c.km = was
+    c.moved = true
+}
+
+/// Puts the bat where the pointer is, or in the middle.
+pub fn Chart.perch(mut c: Chart) {
+    let at = if c.pointer is .Some((x, y)) { c.on_earth(x, y) } else { c.at }
+    c.home = at
+    c.settled = true
+    c.unsaved = true
+}
+
+/// What the followed aircraft says, line by line.
+pub fn Chart.card(c: Chart) -> Vec<str> {
+    let .Some(b) = c.followed() else { return [] }
+    let p = b.plane
+    let out: Vec<str> = [morcego.fleet.named(morcego.fleet.name(p))]
+    let from = morcego.fleet.country(p.icao)
+    let what = match p.kind { .Unknown => "", .Light => "small plane", .Jet => "airliner", .Heavy => "heavy", .Fast => "fast jet", .Helicopter => "helicopter", .Glider => "glider", .Balloon => "balloon", .Drone => "drone", .Vehicle => "on wheels" }
+    let who = if what.is_empty() { from } else if from.is_empty() { what } else { "$what, $from" }
+    if !who.is_empty() { out.push(who) }
+    if p.alarm { out.push("says something is wrong${if p.squawk.is_empty() { "" } else { ": ${p.squawk}" }}") }
+    if p.alt_ft is .Some(ft) {
+        let way = if (p.climb ?? 0) > 250 { ", climbing" } else if (p.climb ?? 0) < -250 { ", coming down" } else { "" }
+        out.push("${morcego.fleet.thousands(ft)} ft$way")
+    }
+    if p.knots is .Some(k) { out.push("${std.text.fmt_f64_fixed(k * 1.852, 0)} km/h${if p.track is .Some(t) { ", going ${morcego.fleet.wind(t)}" } else { "" }}") }
+    if b.now() is .Some(at) {
+        let far = morcego.sky.km(c.home, at)
+        out.push("${distance(far)} away")
+        // A guess is no place to look up from.
+        if c.settled && p.alt_ft is .Some(ft) {
+            let up = height(far, ft)
+            if up > 4.0 { out.push("look ${morcego.fleet.wind(morcego.sky.bearing(c.home, at))}, ${std.text.fmt_f64_fixed(up, 0)}° up") }
+        }
+    } else { out.push("hasn't said where it is") }
+    let quiet = p.heard + b.age
+    if quiet > 10.0 { out.push("last heard ${std.text.fmt_f64_fixed(quiet, 0)} s ago") }
+    out
+}
+
+pub fn distance(km: f64) -> str { "${std.text.fmt_f64_fixed(km, if km < 10.0 { 1 } else { 0 })} km" }
+
+/// How high above the horizon it is, in degrees. The ground falls away with distance.
+priv fn height(km: f64, ft: i32) -> f64 {
+    let up = ft.to_f64() * 0.0003048 - km * km / 12_742.0
+    up.atan2(std.f64.max(km, 0.01)) * 180.0 / std.f64.PI
+}
+
+/// A dot of the map: where, how bright, whether it stands out, and whether it is part of an aircraft.
+@derive(Copy)
+pub struct Dot { pub x: i64, pub y: i64, pub light: f32, pub hot: bool = false, pub body: bool = false }
+
+/// The lines of the map as dots `pitch` apart, on a screen of `w` by `h`.
+pub fn Chart.ground(c: Chart, w: f64, h: f64, pitch: f64) -> Vec<Dot> {
+    let out: Vec<Dot> = []
+    let (north, west) = c.on_earth(-w / h / 2.0, -0.5)
+    let (south, _) = c.on_earth(0.0, 0.5)
+    let wide = w / h * c.km / DEGREE_KM / (c.at.0 * std.f64.PI / 180.0).cos()
+    let narrow = (c.at.0 * std.f64.PI / 180.0).cos()
+    let scale = h * DEGREE_KM / c.km
+    for l in c.earth.lines {
+        let (x0, y0, x1, y1) = l.around
+        if y0.to_f64() > north || y1.to_f64() < south { continue }
+        // From so far away they are only noise.
+        if (l.edge is .State) && c.km > 2_500.0 { continue }
+        let start = x0.to_f64() - west
+        start -= 360.0 * (start / 360.0).floor()
+        let long = (x1 - x0).to_f64()
+        if start > wide && start + long < 360.0 { continue }
+        // Too small to see.
+        if (long + (y1 - y0).to_f64()) * scale < pitch * 1.5 { continue }
+        let light: f32 = match l.edge { .Coast => 0.8, .Border => 0.55, .State => 0.26 }
+        let (ax, ay): (f64, f64) = (0.0, 0.0)
+        let left: f64 = 0.0
+        for i in 0..l.points.len() {
+            let (lon, lat) = l.points[i]
+            let bx = if i == 0 { wrapped(lon.to_f64() - c.at.1) * narrow * scale + w / 2.0 } else { ax + (lon - l.points[i - 1].0).to_f64() * narrow * scale }
+            let by = (c.at.0 - lat.to_f64()) * scale + h / 2.0
+            if i > 0 {
+                let run = ((bx - ax) * (bx - ax) + (by - ay) * (by - ay)).sqrt()
+                let seen = std.f64.max(ax, bx) >= 0.0 && std.f64.min(ax, bx) < w && std.f64.max(ay, by) >= 0.0 && std.f64.min(ay, by) < h
+                if seen {
+                    let d = left
+                    while d < run {
+                        out.push(Dot { x: (ax + (bx - ax) * d / run).to_i64(), y: (ay + (by - ay) * d / run).to_i64(), light })
+                        d += pitch
+                    }
+                    left = d - run
+                } else { left = 0.0 }
+            }
+            ax = bx
+            ay = by
+        }
+    }
+    out
+}
+
+/// Distances to draw a circle at, in km.
+pub fn Chart.circles(c: Chart) -> Vec<f64> {
+    let out: Vec<f64> = []
+    for km in [5.0f64, 10.0, 25.0, 50.0, 100.0, 200.0, 400.0, 800.0, 1_600.0] { if km / c.km > 0.12 && km / c.km < 0.95 && out.len() < 3 { out.push(km) } }
+    out
+}
+
+/// How far the echo has got, in km, and how faint it is, from 1 to 0.
+priv fn Chart.echo(c: Chart) -> (f64, f64) {
+    let t = c.clock / ECHO_S
+    let part = t - t.floor()
+    (part * c.km * 0.5 * (1.0 + c.shape * c.shape).sqrt(), 1.0 - part)
+}
+
+/// How bright an aircraft is: full when it was just heard, and again whenever the echo reaches it.
+priv fn Chart.light(c: Chart, b: Blip, at: (f64, f64)) -> f32 {
+    let quiet = b.plane.heard + b.age
+    let base = std.f64.clamp(1.0 - (quiet - 15.0) / 120.0, 0.35, 0.8)
+    if c.calm { return base.to_f32() }
+    let behind = (c.echo().0 - morcego.sky.km(c.home, at)) / c.km
+    if behind > 0.0 && behind < 0.25 { std.f64.max(base, 1.0 - behind * 2.0).to_f32() } else { base.to_f32() }
+}
+
+/// What moves over the map, on a screen of `w` by `h`: circles, the echo, trails and aircraft. `cell` is
+/// from one dot of an aircraft to the next.
+pub fn Chart.air(c: Chart, w: f64, h: f64, pitch: f64, cell: f64) -> Vec<Dot> {
+    let out: Vec<Dot> = []
+    let (hx, hy) = c.on_screen(c.home)
+    let (bx, by) = (hx * h + w / 2.0, hy * h + h / 2.0)
+    for km in c.circles() { ring(mut out, bx, by, km / c.km * h, pitch * 1.6, 0.2, w, h) }
+    if !c.calm {
+        let (km, faint) = c.echo()
+        ring(mut out, bx, by, km / c.km * h, pitch, (0.75 * faint * faint).to_f32(), w, h)
+    }
+    for b in c.blips {
+        let hot = c.chosen == .Some(b.plane.icao)
+        // The newest dots are the brightest.
+        let last: (f64, f64) = (-1.0e9, -1.0e9)
+        for i in 0..b.trail.len() {
+            let (tx, ty) = c.on_screen(b.trail[i])
+            let (x, y) = (tx * h + w / 2.0, ty * h + h / 2.0)
+            if (x - last.0).abs() + (y - last.1).abs() < pitch * 1.2 { continue }
+            last = (x, y)
+            out.push(Dot { x: x.to_i64(), y: y.to_i64(), light: 0.15 + 0.5 * (i + 1).to_f32() / b.trail.len().to_f32(), hot })
+        }
+    }
+    for b in c.blips {
+        let .Some(at) = b.now() else { continue }
+        let (px, py) = c.on_screen(at)
+        let (x, y) = (px * h + w / 2.0, py * h + h / 2.0)
+        if x < -40.0 || y < -40.0 || x > w + 40.0 || y > h + 40.0 { continue }
+        let hot = c.chosen == .Some(b.plane.icao)
+        let light = if hot || c.over == .Some(b.plane.icao) { 1.0f32 } else { c.light(b, at) }
+        for (dx, dy) in shape(b.plane.kind, b.plane.track, if cell < 2.0 { 0.42 } else { 0.85 }) { out.push(Dot { x: (x + dx.to_f64() * cell).to_i64(), y: (y + dy.to_f64() * cell).to_i64(), light, hot, body: true }) }
+    }
+    out
+}
+
+priv fn ring(mut out: Vec<Dot>, x: f64, y: f64, r: f64, pitch: f64, light: f32, w: f64, h: f64) {
+    if r < pitch { return }
+    let n = std.num.clamp((std.f64.TAU * r / pitch).to_u64(), 8, 4_000)
+    for k in 0..n {
+        let (sin, cos) = (std.f64.TAU * k.to_f64() / n.to_f64()).sin_cos()
+        let (px, py) = (x + r * cos, y + r * sin)
+        if px >= 0.0 && py >= 0.0 && px < w && py < h { out.push(Dot { x: px.to_i64(), y: py.to_i64(), light }) }
+    }
+}
+
+/// The dots of an aircraft seen from above, its nose towards `track`.
+pub fn shape(kind: morcego.adsb.Kind, track: Option<f64>, size: f64) -> Vec<(i64, i64)> {
+    let out: Vec<(i64, i64)> = []
+    let (sin, cos) = ((track ?? 0.0) * std.f64.PI / 180.0).sin_cos()
+    let big = size * (if kind is .Heavy { 1.25 } else if (kind is .Light) || (kind is .Glider) { 0.8 } else { 1.0 })
+    for y in -9..10i64 {
+        for x in -9..10i64 {
+            // Along the body, the nose up, and out to a side.
+            let along = (x.to_f64() * sin - y.to_f64() * cos) / big
+            let side = (x.to_f64() * cos + y.to_f64() * sin).abs() / big
+            if part_of(kind, track.is_some(), along, side, 0.5 / big) { out.push((x, y)) }
+        }
+    }
+    out
+}
+
+/// Whether there is a piece of the aircraft here. `half` is half a dot.
+priv fn part_of(kind: morcego.adsb.Kind, turned: bool, along: f64, side: f64, half: f64) -> bool {
+    let r = (along * along + side * side).sqrt()
+    // Nobody knows where the nose is.
+    if !turned || (kind is .Balloon) { return (r - 3.0).abs() <= std.f64.max(half, 0.55) }
+    if (kind is .Drone) || (kind is .Vehicle) { return along.abs() <= 2.2 && side <= 2.2 }
+    let body = side <= std.f64.max(half, 0.6)
+    if kind is .Helicopter { return (body && along > -7.0 && along < 2.5) || (r - 4.5).abs() <= std.f64.max(half, 0.5) || (along < -5.8 && along > -7.2 && side < 1.8) }
+    if (kind is .Light) || (kind is .Glider) {
+        return (body && along > -5.5 && along < 5.0) || (side < 7.5 && along > 0.6 && along < 2.4) || (side < 2.6 && along < -4.0 && along > -5.6)
+    }
+    let sweep = side * 0.72
+    (body && along > -6.5 && along < 7.2) || (side < 7.4 && along < 2.6 - sweep && along > -0.6 - sweep * 0.78) || (side < 3.0 && along < -4.2 - sweep * 0.6 && along > -6.4 - sweep * 0.4)
+}
+
+/// Something written on the map.
+pub struct Tag { pub text: str, pub x: f64, pub y: f64, pub strength: Strength }
+
+@derive(Copy, Eq)
+pub enum Strength { Chosen, Strong, Quiet }
+
+priv const MOST_TOWNS: u64 = 16
+
+/// What to write and where, on a screen of `w` by `h` with letters `lw` wide and lines `lh` high. The most
+/// important goes first, and nothing covers anything else. `gap` is how far an aircraft's name is from it. Unless
+/// `roomy`, there are only names of aircraft and the biggest towns, and no room is kept for the card.
+pub fn Chart.tags(c: Chart, w: f64, h: f64, lw: f64, lh: f64, gap: f64, roomy: bool = true) -> Vec<Tag> {
+    let out: Vec<Tag> = []
+    let taken: Vec<(f64, f64, f64, f64)> = []
+    // The aircraft and the bat need their room too.
+    for b in c.blips { if b.now() is .Some(at) {
+        let (x, y) = c.on_screen(at)
+        taken.push((x * h + w / 2.0 - gap * 0.8, y * h + h / 2.0 - gap * 0.8, gap * 1.6, gap * 1.6))
+    } }
+    let (hx, hy) = c.on_screen(c.home)
+    taken.push((hx * h + w / 2.0 - gap * 1.3, hy * h + h / 2.0 - gap, gap * 2.6, gap * 2.0))
+    let card = c.card()
+    if roomy && !card.is_empty() {
+        let long: u64 = 0
+        for l in card { long = std.num.max(long, std.text.str_width(l)) }
+        taken.push((0.0, 0.0, (long + 5).to_f64() * lw, (card.len() + 2).to_f64() * lh))
+    }
+    for first in [true, false] {
+        for b in c.blips {
+            let mine = c.chosen == .Some(b.plane.icao) || c.over == .Some(b.plane.icao)
+            if mine != first { continue }
+            let .Some(at) = b.now() else { continue }
+            let (x, y) = c.on_screen(at)
+            let lines: Vec<str> = [morcego.fleet.name(b.plane)]
+            if roomy && b.plane.alt_ft is .Some(ft) { lines.push("${morcego.fleet.thousands(ft)} ft") }
+            write(mut out, mut taken, lines, x * h + w / 2.0, y * h + h / 2.0, gap, w, h, lw, lh, if c.chosen == .Some(b.plane.icao) { .Chosen } else { .Strong })
+        }
+    }
+    for km in c.circles() { write(mut out, mut taken, ["${std.text.fmt_f64_fixed(km, 0)} km"], hx * h + w / 2.0, hy * h + h / 2.0 + km / c.km * h - lh * 0.5, -1.0, w, h, lw, lh, .Quiet) }
+    let worth: u8 = if c.km > 2_500.0 { 1 } else if c.km > 1_200.0 { 3 } else if c.km > 500.0 { 5 } else { 10 }
+    for a in c.earth.airports {
+        if !roomy || a.rank > worth { continue }
+        let (x, y) = c.on_screen(a.at)
+        write(mut out, mut taken, ["+${a.name}"], x * h + w / 2.0 + lw * 1.5, y * h + h / 2.0, -1.0, w, h, lw, lh, .Quiet)
+    }
+    let towns: u64 = 0
+    for t in c.earth.towns {
+        if t.rank > worth || towns == (if roomy { MOST_TOWNS } else { 5 }) { continue }
+        let (x, y) = c.on_screen(t.at)
+        if write(mut out, mut taken, [t.name.clone()], x * h + w / 2.0, y * h + h / 2.0, -1.0, w, h, lw, lh, .Quiet) { towns += 1 }
+    }
+    out
+}
+
+/// Writes lines beside a place, or in the middle of it if `gap` is below 0, if there is room. Returns whether there was.
+priv fn write(mut out: Vec<Tag>, mut taken: Vec<(f64, f64, f64, f64)>, lines: Vec<str>, x: f64, y: f64, gap: f64, w: f64, h: f64, lw: f64, lh: f64, strength: Strength) -> bool {
+    if x < 0.0 || y < 0.0 || x > w || y > h { return false }
+    let long: u64 = 0
+    for l in lines { long = std.num.max(long, std.text.str_width(l)) }
+    let (wide, tall) = (long.to_f64() * lw, lines.len().to_f64() * lh)
+    let tries: Vec<(f64, f64)> = if gap < 0.0 { [(x - wide / 2.0, y - tall / 2.0)] } else { [(x + gap, y - tall / 2.0), (x - gap - wide, y - tall / 2.0), (x - wide / 2.0, y + gap), (x - wide / 2.0, y - gap - tall)] }
+    for (left, top) in tries {
+        if left < lw || top < 0.0 || left + wide > w - lw || top + tall > h { continue }
+        if taken.any({ t => left < t.0 + t.2 + lw && left + wide + lw > t.0 && top < t.1 + t.3 && top + tall > t.1 }) { continue }
+        taken.push((left, top, wide, tall))
+        for i in 0..lines.len() { out.push(Tag { text: lines[i].clone(), x: left, y: top + i.to_f64() * lh, strength: if i > 0 && strength != .Chosen { .Quiet } else { strength } }) }
+        return true
+    }
+    false
+}
+
+/// The map as a picture.
+pub fn paint_ground(mut p: morcego.paint.Pix, c: Chart, k: morcego.paint.Look) {
+    p.clear()
+    for d in c.ground(p.w.to_f64(), p.h.to_f64(), 7.0) { p.dot(d.x, d.y, 3, k.ink, d.light) }
+}
+
+/// What moves over it as a picture, with the bat at home in the middle of his circles. `cell` is as in `Chart.air`.
+pub fn paint_air(mut p: morcego.paint.Pix, c: Chart, k: morcego.paint.Look, cell: i64 = 5) {
+    p.clear()
+    aloft(mut p, c, k, cell)
+}
+
+/// Both in one, for a small place.
+pub fn paint_all(mut p: morcego.paint.Pix, c: Chart, k: morcego.paint.Look, cell: i64) {
+    paint_ground(mut p, c, k)
+    aloft(mut p, c, k, cell)
+}
+
+priv fn aloft(mut p: morcego.paint.Pix, c: Chart, k: morcego.paint.Look, cell: i64) {
+    let (w, h) = (p.w.to_f64(), p.h.to_f64())
+    for d in c.air(w, h, 9.0, cell.to_f64()) { p.dot(d.x, d.y, if d.body { cell } else { 4 }, if d.hot { k.accent } else { k.ink }, d.light) }
+    let (x, y) = c.on_screen(c.home)
+    let up = c.calm || (c.clock * 7.0).sin() > 0.0
+    for s in (morcego.paint.Pup { hz: 0, at: 0.0, pose: if up { .WingsUp } else { .WingsDown } }).specks(k) { p.dot((x * h + w / 2.0).to_i64() + s.x * 6 - 3, (y * h + h / 2.0).to_i64() + s.y * 6 - 18, 5, s.rgb, s.light) }
+}

@@ -1,0 +1,144 @@
+namespace morcego.chart
+
+priv const HOME: (f64, f64) = (-19.59, -43.94)
+
+priv fn jet(icao: u32, at: (f64, f64), flight: str = "") -> morcego.sky.Plane { morcego.sky.Plane { icao, flight: flight.clone(), kind: .Jet, lat: .Some(at.0), lon: .Some(at.1), alt_ft: .Some(36_000) } }
+
+priv fn chart() -> Chart {
+    let c = Chart.new()
+    c.settle(HOME, true)
+    c.rise()
+    c
+}
+
+priv fn Chart.wait(mut c: Chart, seconds: f64) { for _ in 0..(seconds * 60.0).to_u64() { let _ = c.advance(1.0 / 60.0) } }
+
+test "places on the screen and on the earth agree, across the date line too" {
+    for home in [HOME, (40.0, 179.9)] {
+        let c = chart()
+        c.at = home
+        for (x, y) in [(0.0f64, 0.0f64), (0.7, -0.4), (-0.7, 0.4)] {
+            let at = c.on_earth(x, y)
+            assert at.1.abs() <= 180.0
+            let (sx, sy) = c.on_screen(at)
+            assert (sx - x).abs() < 1.0e-9 && (sy - y).abs() < 1.0e-9
+        }
+    }
+}
+
+test "the map shows everyone, until someone moves it" {
+    let c = chart()
+    c.hear([jet(1, (-22.0, -43.9)), jet(2, (-19.6, -40.0))], 1.0, 2)
+    c.wait(3.0)
+    for b in c.blips {
+        let .Some(at) = b.now() else { assert false; return }
+        let (x, y) = c.on_screen(at)
+        assert x.abs() < c.shape / 2.0 && y.abs() < 0.5
+    }
+    c.grab(0.0, 0.0)
+    c.point(0.2, 0.0)
+    c.drop()
+    let at = c.at
+    assert at.1 < HOME.1
+    c.hear([jet(1, (-24.0, -43.9))], 2.0, 3)
+    c.wait(2.0)
+    assert c.at == at && c.chosen.is_none()
+    c.refit()
+    c.wait(4.0)
+    assert morcego.sky.km(c.at, HOME) < 1.0
+}
+
+test "zooming keeps the place under the pointer where it is" {
+    let c = chart()
+    let at = c.on_earth(0.4, -0.2)
+    c.zoom(0.4, -0.2, 0.5)
+    c.zoom(0.4, -0.2, 0.5)
+    c.wait(4.0)
+    let (x, y) = c.on_screen(at)
+    assert (c.km - 125.0).abs() < 0.5 && (x - 0.4).abs() < 0.01 && (y + 0.2).abs() < 0.01
+}
+
+test "a click follows an aircraft, and so do the keys, from the nearest on" {
+    let c = chart()
+    c.hear([jet(1, (-21.0, -43.94), "AZU9293"), jet(2, (-19.8, -43.94)), jet(3, (-20.4, -43.94))], 1.0, 2)
+    let (x, y) = c.on_screen((-21.0, -43.94))
+    c.point(x, y)
+    assert c.over == .Some(1)
+    c.grab(x, y)
+    c.drop()
+    assert c.chosen == .Some(1)
+    let card = c.card()
+    assert card[0] == "Azul 9293" && card.any({ l => l == "36,000 ft" }) && card.any({ l => l == "157 km away" })
+    c.chosen = .None
+    for icao in [2u32, 3, 1, 2] {
+        c.next(true)
+        assert c.chosen == .Some(icao)
+    }
+    c.next(false)
+    assert c.chosen == .Some(1)
+    // Someone gone can't be followed.
+    c.hear([jet(2, (-19.8, -43.94))], 2.0, 3)
+    assert c.chosen.is_none()
+}
+
+test "aircraft fly on between messages, but not for ever" {
+    let p = jet(1, HOME)
+    p.knots = .Some(360.0)
+    p.track = .Some(90.0)
+    let c = chart()
+    c.hear([p], 1.0, 1)
+    c.wait(10.0)
+    let .Some(at) = c.blips[0].now() else { assert false; return }
+    assert (morcego.sky.km(HOME, at) - 1.852).abs() < 0.02 && at.1 > HOME.1
+    c.wait(60.0)
+    assert c.blips[0].now() == .Some(HOME)
+}
+
+test "without a home, it is among the aircraft" {
+    let c = Chart.new()
+    c.settle((-23.5, -46.6), false)
+    c.rise()
+    c.hear([jet(1, (-19.0, -47.0)), jet(2, (-20.0, -46.0))], 1.0, 2)
+    assert morcego.sky.km(c.home, (-19.5, -46.5)) < 0.1 && !c.settled
+    c.point(0.1, 0.1)
+    let there = c.on_earth(0.1, 0.1)
+    c.perch()
+    c.hear([jet(1, (-10.0, -47.0))], 1.0, 2)
+    assert c.home == there && c.settled && c.unsaved
+}
+
+test "names never cover each other" {
+    let c = chart()
+    let crowd: Vec<morcego.sky.Plane> = []
+    for i in 0..40u64 { crowd.push(jet(i.to_u32() + 1, (HOME.0 + (i % 7).to_f64() * 0.2 - 0.6, HOME.1 + (i % 6).to_f64() * 0.25 - 0.6), "AZU${1000 + i}")) }
+    c.hear(crowd, 1.0, 40)
+    let tags = c.tags(1180.0, 600.0, 7.8, 16.0, 20.0)
+    assert tags.len() > 4
+    for i in 0..tags.len() { for j in 0..i {
+        let a = tags[i]
+        let b = tags[j]
+        assert a.x + a.text.len().to_f64() * 7.8 <= b.x || b.x + b.text.len().to_f64() * 7.8 <= a.x || a.y + 16.0 <= b.y + 0.01 || b.y + 16.0 <= a.y + 0.01
+    } }
+}
+
+test "a jet points where it flies" {
+    // Swept wings, so there are more dots behind the middle of them than ahead.
+    let north = shape(.Jet, .Some(0.0), 1.0)
+    let east = shape(.Jet, .Some(90.0), 1.0)
+    assert north.any({ d => d.0 == 0 && d.1 == -7 }) && !north.any({ d => d.0 == 0 && d.1 == 7 })
+    assert east.any({ d => d.0 == 7 && d.1 == 0 }) && !east.any({ d => d.0 == -7 && d.1 == 0 })
+}
+
+test "the map only draws what is in view" {
+    provide { morcego.earth.EarthSys } {
+        let c = chart()
+        c.earth = morcego.earth.load()
+        for km in [100.0f64, 500.0, 6_000.0] {
+            c.km = km
+            let dots = c.ground(1600.0, 1000.0, 7.0)
+            assert dots.len() < 60_000 && (km == 100.0 || dots.len() > 300)
+        }
+        c.km = 500.0
+        assert c.tags(1180.0, 600.0, 7.8, 16.0, 20.0).any({ t => t.text == "Belo Horizonte" })
+    }
+}

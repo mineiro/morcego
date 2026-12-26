@@ -1,0 +1,251 @@
+/// What aircraft say about themselves on 1090 MHz: samples in, messages out. Each message is a preamble
+/// of four pulses and then 56 or 112 bits, a millionth of a second each, sent as a pulse in the first half
+/// for 1 and in the second half for 0.
+namespace morcego.adsb
+
+pub const FREQ_HZ: u32 = 1_090_000_000
+pub const RATE: u32 = 2_400_000
+
+/// Messages begin anywhere between samples, so energies are measured from every fifth of a sample. Half a
+/// bit is then 6 steps, which makes everything below whole.
+priv const PHASES: u64 = 5
+priv const HALF: u64 = 6
+priv const BIT: u64 = 12
+priv const DATA: u64 = 96
+priv const LONG: u64 = 112
+priv const SHORT: u64 = 56
+/// Steps from the start of a long message to its last half bit, and the samples that hold them.
+priv const REACH: u64 = DATA + LONG * BIT
+priv const REACH_SAMPLES: u64 = REACH / PHASES + 2
+
+/// The pulses of a preamble must be this much louder than the silence between them.
+priv const CLEAR: f32 = 1.7
+
+/// What kind of aircraft it says it is.
+@derive(Copy, Eq, Show, std.Json)
+@std.Json(rename_all: "snake_case")
+pub enum Kind { Unknown, Light, Jet, Heavy, Fast, Helicopter, Glider, Balloon, Drone, Vehicle }
+
+@derive(Eq, Show)
+pub enum Word {
+    /// Only that it is there.
+    Here
+    Name { flight: str, kind: Kind }
+    /// Half of a position: see `sky.settle`.
+    Spot { y: u32, x: u32, odd: bool, alt_ft: Option<i32> }
+    /// Over the ground, in knots and degrees from north, and how fast it climbs in feet a minute.
+    Speed { knots: f64, track: f64, climb: Option<i32> }
+    Squawk { code: str, alarm: bool }
+}
+
+@derive(Eq, Show)
+pub struct Message {
+    /// The address of the aircraft, which never changes.
+    pub icao: u32
+    pub word: Word
+    /// Doubtful, so only good for an aircraft that is known already.
+    pub unsure: bool = false
+}
+
+pub struct Decoder {
+    /// The strength of a sample for each pair of bytes.
+    priv loud: Vec<f32>
+    /// What each bit of a long message adds to its checksum. A short one uses the last of them.
+    priv marks: Vec<u32>
+    priv air: Vec<f32> = []
+    priv energy: Vec<f32> = []
+}
+
+pub fn Decoder.new() -> Decoder {
+    let loud: Vec<f32> = Vec.with_capacity(65_536)
+    for q in 0..256u32 { for i in 0..256u32 { loud.push((morcego.iq.from_cu8(i.to_u8()) * morcego.iq.from_cu8(i.to_u8()) + morcego.iq.from_cu8(q.to_u8()) * morcego.iq.from_cu8(q.to_u8())).sqrt()) } }
+    let marks: Vec<u32> = Vec.filled(LONG, 0)
+    let mark: u32 = 1
+    for k in 0..LONG {
+        marks[LONG - 1 - k] = mark
+        mark = mark << 1
+        if mark & 0x1000000 != 0 { mark = mark ^ 0x1FFF409 }
+    }
+    Decoder { loud, marks }
+}
+
+/// Takes cu8 samples at `RATE`, in pieces of any even length, and adds the messages in them to `out`.
+pub fn Decoder.push(mut d: Decoder, bytes: [u8], mut out: Vec<Message>) {
+    for k in 0..bytes.len() / 2 { d.air.push(d.loud[bytes[k * 2].to_u64() | (bytes[k * 2 + 1].to_u64() << 8)]) }
+    if d.air.len() <= REACH_SAMPLES + 2 { return }
+    let n = d.air.len() - 1
+    if d.energy.len() < n * PHASES { d.energy = Vec.filled(n * PHASES, 0.0) }
+    // Half a bit is 1.2 samples long, so each energy is a part of one and a part of the next.
+    for k in 0..n {
+        let (a, b) = (d.air[k], d.air[k + 1])
+        let at = k * PHASES
+        d.energy[at] = a + 0.2 * b
+        d.energy[at + 1] = 0.8 * a + 0.4 * b
+        d.energy[at + 2] = 0.6 * a + 0.6 * b
+        d.energy[at + 3] = 0.4 * a + 0.8 * b
+        d.energy[at + 4] = 0.2 * a + b
+    }
+    let e = d.energy.view_of()
+    let end = (n - REACH_SAMPLES - 1) * PHASES
+    let at: u64 = 0
+    while at < end {
+        if !preamble(e, at) {
+            at += 1
+            continue
+        }
+        // The first step that looks like a message is often a little early, so a doubtful one gets better.
+        let best: Option<(Message, u64)> = .None
+        for later in 0..PHASES + 1 {
+            if best is .Some((m, _)) && !m.unsure { break }
+            if d.read(e, at + later + DATA) is .Some((m, bits)) && (best.is_none() || !m.unsure) { best = .Some((m, later + DATA + bits * BIT)) }
+        }
+        if best is .Some((m, long)) {
+            out.push(m.clone())
+            at += long
+        } else { at += 1 }
+    }
+    let used = std.num.min(at / PHASES, d.air.len())
+    let left = d.air.len() - used
+    d.air.items.copy_within(0, used, left)
+    d.air.truncate(left)
+}
+
+/// Whether a message may begin here: pulses at 0, 1, 3.5 and 4.5 millionths of a second.
+@inline
+priv fn preamble(e: [f32], at: u64) -> bool {
+    let (a, b, c, d) = (e[at], e[at + 2 * HALF], e[at + 7 * HALF], e[at + 9 * HALF])
+    if a <= e[at + HALF] || b <= e[at + 3 * HALF] || c <= e[at + 6 * HALF] || d <= e[at + 10 * HALF] { return false }
+    let quiet: f32 = 0.0
+    for k in [1u64, 3, 4, 5, 6, 8, 10, 11, 12, 13, 14, 15] { quiet += e[at + k * HALF] }
+    quiet /= 12.0
+    (a + b + c + d) / 4.0 > CLEAR * quiet && std.f32.min(std.f32.min(a, b), std.f32.min(c, d)) > quiet
+}
+
+/// Reads the bits from `at`. Returns the message, if there is one, and how many bits it had.
+priv fn Decoder.read(d: Decoder, e: [f32], at: u64) -> Option<(Message, u64)> {
+    let format: u32 = 0
+    for k in 0..5u64 { format = format * 2 + (if e[at + k * BIT] > e[at + k * BIT + HALF] { 1 } else { 0 }) }
+    let bits = if format == 17 || format == 18 { LONG } else if format == 11 { SHORT } else { return .None }
+    let data: Vec<u8> = Vec.filled(bits / 8, 0)
+    let sum: u32 = 0
+    let sure: f32 = 0.0
+    for k in 0..bits {
+        let gap = e[at + k * BIT] - e[at + k * BIT + HALF]
+        sure += gap.abs()
+        if gap <= 0.0 { continue }
+        data[k / 8] = data[k / 8] | (128u8 >> (k % 8).to_u8())
+        sum = sum ^ d.marks[LONG - bits + k]
+    }
+    let unsure = sum != 0
+    if unsure && bits == LONG {
+        let bad = d.wrong(e, at, sum)
+        if bad.is_empty() { return .None }
+        for k in bad { data[k / 8] = data[k / 8] ^ (128u8 >> (k % 8).to_u8()) }
+    }
+    // Answers to a radar have its number here instead of 0.
+    if unsure && bits == SHORT && sum >= 80 { return .None }
+    // The other kinds of 18 aren't from the aircraft itself.
+    if format == 18 && field(data, 5, 3) != 0 { return .None }
+    let icao = field(data, 8, 24)
+    if icao == 0 { return .None }
+    .Some((Message { icao, word: if bits == LONG { word(data) } else { .Here }, unsure }, bits))
+}
+
+/// How many of the bits that were hardest to read may be wrong.
+priv const SHAKY: u64 = 8
+
+/// The one or two bits of a long message that are likely wrong: the checksum is off by `sum`, and only
+/// bits that were hard to read are to blame.
+priv fn Decoder.wrong(d: Decoder, e: [f32], at: u64, sum: u32) -> Vec<u64> {
+    let shaky: Vec<(f32, u64)> = []
+    for k in 5..LONG {
+        let gap = (e[at + k * BIT] - e[at + k * BIT + HALF]).abs()
+        if shaky.len() == SHAKY && gap >= shaky[SHAKY - 1].0 { continue }
+        if shaky.len() == SHAKY { shaky.truncate(SHAKY - 1) }
+        shaky.push((gap, k))
+        let i = shaky.len() - 1
+        while i > 0 && shaky[i].0 < shaky[i - 1].0 {
+            let was = shaky[i]
+            shaky[i] = shaky[i - 1]
+            shaky[i - 1] = was
+            i -= 1
+        }
+    }
+    for a in shaky { if d.marks[a.1] == sum { return [a.1] } }
+    for i in 0..shaky.len() { for j in 0..i { if d.marks[shaky[i].1] ^ d.marks[shaky[j].1] == sum { return [shaky[i].1, shaky[j].1] } } }
+    []
+}
+
+/// `count` bits from bit `from`, the first one being 0.
+pub fn field(data: Vec<u8>, from: u64, count: u64) -> u32 {
+    let x: u32 = 0
+    for k in from..from + count { x = x * 2 + ((data[k / 8] >> (7 - k % 8).to_u8()) & 1).to_u32() }
+    x
+}
+
+/// Bytes 4 to 10 of a long message are what it says. The first 5 bits of them are what about.
+priv fn word(data: Vec<u8>) -> Word {
+    let about = field(data, 32, 5)
+    let sub = field(data, 37, 3)
+    if about >= 1 && about <= 4 { return .Name { flight: flight(data), kind: kind(about, sub) } }
+    if (about >= 9 && about <= 18) || (about >= 20 && about <= 22) {
+        // From 20 on, it is the height above the globe, which can be far from what the others say.
+        let alt: Option<i32> = if about <= 18 { altitude(field(data, 40, 12)) } else { .None }
+        return .Spot { odd: field(data, 53, 1) == 1, y: field(data, 54, 17), x: field(data, 71, 17), alt_ft: alt }
+    }
+    if about == 19 && (sub == 1 || sub == 2) { return speed(data, if sub == 2 { 4.0 } else { 1.0 }) }
+    if about == 28 && sub == 1 { return .Squawk { code: squawk(field(data, 43, 13)), alarm: field(data, 40, 3) != 0 } }
+    .Here
+}
+
+priv const LETTERS: str = "#ABCDEFGHIJKLMNOPQRSTUVWXYZ##### ###############0123456789######"
+
+priv fn flight(data: Vec<u8>) -> str {
+    let out = ""
+    for k in 0..8u64 {
+        let c = field(data, 40 + k * 6, 6).to_u64()
+        out.push(LETTERS[c..c + 1])
+    }
+    // Nobody is called that.
+    if out.contains("#") { return "" }
+    out.trim().clone()
+}
+
+priv fn kind(about: u32, sub: u32) -> Kind {
+    match (about, sub) {
+        (4, 1) | (4, 2) => .Light,
+        (4, 3) | (4, 4) => .Jet,
+        (4, 5) => .Heavy,
+        (4, 6) => .Fast,
+        (4, 7) => .Helicopter,
+        (3, 1) | (3, 4) => .Glider,
+        (3, 2) => .Balloon,
+        (3, 6) => .Drone,
+        (2, 1) | (2, 3) => .Vehicle,
+        _ => .Unknown,
+    }
+}
+
+/// In feet, or `None` if it isn't known or in the old code that hardly anyone uses.
+priv fn altitude(code: u32) -> Option<i32> {
+    if code == 0 || code & 16 == 0 { return .None }
+    .Some((((code & 0xFE0) >> 1) | (code & 15)).to_i32() * 25 - 1000)
+}
+
+priv fn speed(data: Vec<u8>, unit: f64) -> Word {
+    let (east, north) = (field(data, 46, 10), field(data, 57, 10))
+    if east == 0 || north == 0 { return .Here }
+    let x = (east - 1).to_f64() * unit * (if field(data, 45, 1) == 1 { -1.0 } else { 1.0 })
+    let y = (north - 1).to_f64() * unit * (if field(data, 56, 1) == 1 { -1.0 } else { 1.0 })
+    let rate = field(data, 69, 9)
+    let climb: Option<i32> = if rate == 0 { .None } else { .Some((rate - 1).to_i32() * 64 * (if field(data, 68, 1) == 1 { -1 } else { 1 })) }
+    let track = x.atan2(y) * 180.0 / std.f64.PI
+    .Speed { knots: (x * x + y * y).sqrt(), track: if track < 0.0 { track + 360.0 } else { track }, climb }
+}
+
+/// Four digits from 0 to 7, whose bits are sent as C1 A1 C2 A2 C4 A4 X B1 D1 B2 D2 B4 D4.
+priv fn squawk(code: u32) -> str {
+    "${digit(code, 1, 3, 5)}${digit(code, 7, 9, 11)}${digit(code, 0, 2, 4)}${digit(code, 8, 10, 12)}"
+}
+
+priv fn digit(code: u32, one: u32, two: u32, four: u32) -> u32 { ((code >> (12 - one)) & 1) + ((code >> (12 - two)) & 1) * 2 + ((code >> (12 - four)) & 1) * 4 }

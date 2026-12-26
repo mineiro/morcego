@@ -1,0 +1,25 @@
+namespace morcego.earth
+
+test "the map has everything in its place" {
+    provide { EarthSys } {
+        let e = load()
+        assert e.lines.len() > 5_000 && e.towns.len() > 7_000 && e.airports.len() > 800
+        for l in e.lines { for p in l.points { assert p.0.abs() <= 180.5 && p.1.abs() <= 90.0 } }
+        assert e.town((-19.92, -43.94)) is .Some((name, km)) && name == "Belo Horizonte" && km < 10.0
+        for a in e.airports { if a.name == "GRU" { assert morcego.sky.km(a.at, (-23.43, -46.47)) < 3.0 } }
+    }
+}
+
+test "the time zone is a first guess at where we are" {
+    let table = "# x\nBR\t-2332-04637\tAmerica/Sao_Paulo\tBrazil\nUS\t+404251-0740023\tAmerica/New_York\n"
+    let .Some((lat, lon)) = of_zone("/var/db/timezone/zoneinfo/America/Sao_Paulo", table) else { assert false; return }
+    assert (lat + 23.533).abs() < 0.01 && (lon + 46.617).abs() < 0.01
+    let .Some((north, west)) = of_zone("/usr/share/zoneinfo/America/New_York", table) else { assert false; return }
+    assert (north - 40.714).abs() < 0.01 && (west + 74.006).abs() < 0.01
+    assert of_zone("/x/Mars/Base", table).is_none()
+}
+
+test "coordinates are read as people write them" {
+    assert read("-19.59, -43.94\n") == .Some((-19.59, -43.94)) && read("-19.59 -43.94") == .Some((-19.59, -43.94))
+    assert read("").is_none() && read("99 0").is_none() && read("here").is_none()
+}

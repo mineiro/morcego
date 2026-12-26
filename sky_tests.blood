@@ -1,0 +1,115 @@
+namespace morcego.sky
+
+priv fn spot(icao: u32, y: u32, x: u32, odd: bool) -> morcego.adsb.Message { morcego.adsb.Message { icao, word: .Spot { y, x, odd, alt_ft: .Some(38_000) } } }
+
+/// The halves an aircraft at this place would send.
+priv fn halves(at: (f64, f64), odd: bool) -> (u32, u32) {
+    let tall = 360.0 / (if odd { 59.0 } else { 60.0 })
+    let y = (rest(at.0, tall) / tall * 131_072.0 + 0.5).floor()
+    let lat = tall * (y / 131_072.0 + (at.0 / tall).floor())
+    let wide = 360.0 / (zones(lat) - (if odd { 1.0 } else { 0.0 }))
+    let x = (rest(at.1, wide) / wide * 131_072.0 + 0.5).floor()
+    (rest(y, 131_072.0).to_u32(), rest(x, 131_072.0).to_u32())
+}
+
+priv fn send(mut s: Sky, icao: u32, at: (f64, f64), odd: bool, now: f64) {
+    let (y, x) = halves(at, odd)
+    s.hear(spot(icao, y, x, odd), now)
+}
+
+/// A sky that has heard aircraft 1 before.
+priv fn met(home: Option<(f64, f64)>) -> Sky {
+    let s = Sky { home }
+    s.hear(morcego.adsb.Message { icao: 1, word: .Here }, 0.0)
+    s
+}
+
+test "two halves make a position" {
+    // From "The 1090 Megahertz Riddle" by Junzi Sun.
+    let s = Sky {}
+    s.hear(morcego.adsb.Message { icao: 0x40621D, word: .Here }, 0.0)
+    s.hear(spot(0x40621D, 74_158, 50_194, true), 0.0)
+    assert s.planes(0.0)[0].at().is_none()
+    s.hear(spot(0x40621D, 93_000, 51_372, false), 1.0)
+    let .Some((lat, lon)) = s.planes(1.0)[0].at() else { assert false; return }
+    assert (lat - 52.2572).abs() < 0.0001 && (lon - 3.91937).abs() < 0.0001
+}
+
+test "positions are right everywhere" {
+    for at in [(-19.59f64, -43.94f64), (40.64, -73.78), (-33.95, 151.18), (64.13, -21.94), (0.01, 0.01), (-0.02, 179.95), (78.2, 15.6)] {
+        let s = met(.None)
+        send(mut s, 1, at, false, 0.0)
+        send(mut s, 1, at, true, 0.5)
+        let .Some(got) = s.planes(1.0)[0].at() else { assert false; return }
+        assert km(got, at) < 0.02
+        // From then on, one half is enough.
+        let next = (at.0 + 0.05, at.1 + 0.03)
+        send(mut s, 1, next, true, 40.0)
+        let .Some(moved) = s.planes(40.0)[0].at() else { assert false; return }
+        assert km(moved, next) < 0.02
+        // And the first one is, for whoever knows where the radio is.
+        let known = met(.Some((at.0 + 1.0, at.1 - 1.0)))
+        send(mut known, 1, at, false, 0.0)
+        let .Some(guess) = known.planes(0.0)[0].at() else { assert false; return }
+        assert km(guess, at) < 0.02
+    }
+}
+
+test "halves far apart in time, and impossible jumps, are left out" {
+    let s = met(.None)
+    send(mut s, 1, (-19.0, -46.0), false, 0.0)
+    send(mut s, 1, (-19.0, -46.0), true, 30.0)
+    assert s.planes(30.0)[0].at().is_none()
+    send(mut s, 1, (-19.0, -46.0), false, 31.0)
+    let was = s.planes(31.0)[0].at()
+    assert was.is_some()
+    send(mut s, 1, (-20.0, -46.0), true, 33.0)
+    assert s.planes(33.0)[0].at() == was
+}
+
+test "a stranger counts from the second message" {
+    let s = Sky {}
+    s.hear(morcego.adsb.Message { icao: 7, word: .Here }, 0.0)
+    assert s.planes(0.0).is_empty()
+    s.hear(morcego.adsb.Message { icao: 7, word: .Name { flight: "AZU9293", kind: .Jet }, unsure: true }, 5.0)
+    assert s.planes(5.0).len() == 1 && s.planes(5.0)[0].flight == "AZU9293"
+    s.hear(morcego.adsb.Message { icao: 7, word: .Squawk { code: "7700", alarm: false }, unsure: true }, 6.0)
+    assert s.planes(6.0)[0].alarm
+    assert s.planes(6.0 + GONE_S).is_empty()
+}
+
+test "distances and directions" {
+    // From São Paulo's Guarulhos to Rio's Galeão.
+    let (gru, gig): ((f64, f64), (f64, f64)) = ((-23.4356, -46.4731), (-22.81, -43.2506))
+    assert (km(gru, gig) - 337.0).abs() < 3.0
+    assert (bearing(gru, gig) - 78.5).abs() < 1.5
+    assert (bearing((0.0, 0.0), (0.0, -1.0)) - 270.0).abs() < 0.001
+}
+
+/// Watches through a fake radio, with `pump` in place of the helper. Returns whether it ended well, and how
+/// often the radio was opened and closed.
+priv fn rehearse(fault: morcego.radio.Fault, mut desk: morcego.desk.Desk, pump: (mut morcego.desk.Desk) -> ()) -> (bool, u64, u64) {
+    let opens = std.cell.Cell.new<u64>(0)
+    let closes = std.cell.Cell.new<u64>(0)
+    let sent = std.cell.Cell.new<u64>(0)
+    let running = std.cell.Cell.new<bool>(false)
+    let ok = false
+    provide { morcego.radio.Radio.Fake(fault, opens, closes, sent, running) } {
+        let first = morcego.desk.Want { device: 0, station_hz: 98_000_000, gain: .Auto, deemphasis_us: 75, muted: false }
+        desk.want = .Some(first)
+        desk.sky = true
+        let got: Option<()> = try watch(mut desk, first, .None) { mut d => pump(mut d) }
+        ok = got.is_some()
+    }
+    (ok, opens.get(), closes.get())
+}
+
+test "watching goes on until the desk wants the radio, and then closes everything" {
+    let desk = morcego.desk.Desk.new()
+    let turns = std.cell.Cell.new<u64>(0)
+    let got = rehearse(morcego.radio.Fault.None, mut desk) { mut d =>
+        turns.set(turns.get() + 1)
+        if turns.get() == 200 { d.swap = true }
+    }
+    assert got == (true, 1, 1) && turns.get() == 200 && desk.now.sky && desk.now.playing
+}

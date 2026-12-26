@@ -1,0 +1,262 @@
+/// The aircraft around: where each one is, from the messages it sends, and the radio that listens for them.
+namespace morcego.sky
+
+/// An aircraft, as the front ends get it.
+@derive(Eq, Show, std.Json)
+pub struct Plane {
+    pub icao: u32
+    /// Like GLO1234, or the registration. Empty until it says.
+    pub flight: str = ""
+    pub kind: morcego.adsb.Kind = .Unknown
+    /// In degrees, once they are known.
+    pub lat: Option<f64> = .None
+    pub lon: Option<f64> = .None
+    pub alt_ft: Option<i32> = .None
+    pub knots: Option<f64> = .None
+    /// Where it flies to, in degrees from north.
+    pub track: Option<f64> = .None
+    /// In feet a minute.
+    pub climb: Option<i32> = .None
+    pub squawk: str = ""
+    /// It says that something is wrong.
+    pub alarm: bool = false
+    /// Seconds since its last message, and since it last said where it is.
+    pub heard: f64 = 0.0
+    pub placed: f64 = 0.0
+    pub messages: u64 = 0
+}
+
+/// Where it was when it last said so: latitude and longitude.
+pub fn Plane.at(p: Plane) -> Option<(f64, f64)> { if p.lat is .Some(lat) && p.lon is .Some(lon) { .Some((lat, lon)) } else { .None } }
+
+/// Forget an aircraft after this long without a word, in seconds.
+pub const GONE_S: f64 = 120.0
+/// A stranger must send a second message within this time to be believed.
+priv const STRANGER_S: f64 = 60.0
+/// The two halves of a position must be this close in time.
+priv const PAIR_S: f64 = 10.0
+/// For this long, half a position is enough to tell where an aircraft is now.
+priv const NEAR_S: f64 = 180.0
+/// Nothing flies faster, in km a second: 1400 km/h.
+priv const FASTEST: f64 = 0.39
+/// Nobody hears an aircraft from farther away.
+priv const FARTHEST_KM: f64 = 550.0
+/// Half a position says which of many places, this far apart in km. Less than half of it is safe to guess.
+priv const GUESS_KM: f64 = 320.0
+
+@derive(Copy)
+priv struct Half { y: f64, x: f64, time: f64 }
+
+priv struct Track {
+    plane: Plane
+    at: Option<(f64, f64)> = .None
+    even: Option<Half> = .None
+    odd: Option<Half> = .None
+    time: f64
+    placed: f64 = 0.0
+    /// Positions in a row that made no sense.
+    odds: u64 = 0
+}
+
+pub struct Sky {
+    tracks: Vec<Track> = []
+    /// Addresses heard once, and when.
+    maybe: Vec<(u32, f64)> = []
+    /// Where the radio is, if anyone said.
+    pub home: Option<(f64, f64)> = .None
+    pub messages: u64 = 0
+}
+
+/// Takes a message that came `now` seconds after the radio started.
+pub fn Sky.hear(mut s: Sky, m: morcego.adsb.Message, now: f64) {
+    let i = s.tracks.len()
+    for k in 0..s.tracks.len() { if s.tracks[k].plane.icao == m.icao { i = k } }
+    if i == s.tracks.len() {
+        // Noise passes for a message now and then, but not twice with the same address.
+        s.maybe.retain { x => now - x.1 < STRANGER_S }
+        if !s.maybe.any({ x => x.0 == m.icao }) {
+            s.maybe.push((m.icao, now))
+            return
+        }
+        s.tracks.push(Track { plane: Plane { icao: m.icao }, time: now })
+    }
+    s.messages += 1
+    let home = s.home
+    s.tracks[i].time = now
+    s.tracks[i].plane.messages += 1
+    match m.word {
+        .Here => {},
+        .Name { flight, kind } => {
+            if !flight.is_empty() { s.tracks[i].plane.flight = flight.clone() }
+            s.tracks[i].plane.kind = kind
+        },
+        .Speed { knots, track, climb } => {
+            s.tracks[i].plane.knots = .Some(knots)
+            s.tracks[i].plane.track = .Some(track)
+            s.tracks[i].plane.climb = climb
+        },
+        .Squawk { code, alarm } => {
+            s.tracks[i].plane.squawk = code.clone()
+            s.tracks[i].plane.alarm = alarm || code == "7500" || code == "7600" || code == "7700"
+        },
+        .Spot { y, x, odd, alt_ft } => {
+            if alt_ft.is_some() { s.tracks[i].plane.alt_ft = alt_ft }
+            let half = Half { y: y.to_f64() / 131_072.0, x: x.to_f64() / 131_072.0, time: now }
+            if odd { s.tracks[i].odd = .Some(half) } else { s.tracks[i].even = .Some(half) }
+            let at = where_now(s.tracks[i].at, now - s.tracks[i].placed, s.tracks[i].even, s.tracks[i].odd, odd, home)
+            s.place(i, at, now)
+        },
+    }
+}
+
+/// Moves an aircraft, unless it can't have got there.
+priv fn Sky.place(mut s: Sky, i: u64, at: Option<(f64, f64)>, now: f64) {
+    let .Some(to) = at else { return }
+    let far = s.home is .Some(h) && km(h, to) > FARTHEST_KM
+    let jump = s.tracks[i].at is .Some(was) && km(was, to) > 3.0 + (now - s.tracks[i].placed) * FASTEST
+    if far || jump {
+        s.tracks[i].odds += 1
+        // Perhaps it was the first one that was wrong.
+        if s.tracks[i].odds >= 3 {
+            s.tracks[i].at = .None
+            s.tracks[i].even = .None
+            s.tracks[i].odd = .None
+            s.tracks[i].odds = 0
+        }
+        return
+    }
+    s.tracks[i].odds = 0
+    s.tracks[i].placed = now
+    s.tracks[i].at = .Some(to)
+}
+
+/// Every aircraft heard lately.
+pub fn Sky.planes(mut s: Sky, now: f64) -> Vec<Plane> {
+    s.tracks.retain { t => now - t.time < GONE_S }
+    let out: Vec<Plane> = []
+    for t in s.tracks {
+        let p = t.plane.clone()
+        if t.at is .Some((lat, lon)) {
+            p.lat = .Some((lat * 1.0e5).round() / 1.0e5)
+            p.lon = .Some((lon * 1.0e5).round() / 1.0e5)
+        }
+        p.heard = tenth(now - t.time)
+        p.placed = tenth(now - t.placed)
+        out.push(p)
+    }
+    out
+}
+
+priv fn tenth(x: f64) -> f64 { (x * 10.0).round() / 10.0 }
+
+/// The best that the halves can say about where an aircraft is. It was at `last` `since` seconds ago.
+priv fn where_now(last: Option<(f64, f64)>, since: f64, even: Option<Half>, odd: Option<Half>, latest_odd: bool, home: Option<(f64, f64)>) -> Option<(f64, f64)> {
+    let .Some(half) = (if latest_odd { odd } else { even }) else { return .None }
+    if last is .Some(l) && since < NEAR_S { return .Some(beside(half, latest_odd, l)) }
+    if even is .Some(e) && odd is .Some(o) && (e.time - o.time).abs() < PAIR_S { return settle(e, o, latest_odd) }
+    if home is .Some(h) {
+        let at = beside(half, latest_odd, h)
+        if km(h, at) < GUESS_KM { return .Some(at) }
+    }
+    .None
+}
+
+/// How many zones of longitude there are at a latitude, so that they are about as wide everywhere.
+priv fn zones(lat: f64) -> f64 {
+    if lat.abs() >= 87.0 { return if lat.abs() > 87.0 { 1.0 } else { 2.0 } }
+    let c = (lat * std.f64.PI / 180.0).cos()
+    (std.f64.TAU / (1.0 - (1.0 - (std.f64.PI / 30.0).cos()) / (c * c)).acos()).floor()
+}
+
+/// The rest of dividing, never below 0.
+priv fn rest(x: f64, by: f64) -> f64 { x - by * (x / by).floor() }
+
+/// The place that one half means, if the aircraft is near `at`.
+priv fn beside(h: Half, odd: bool, at: (f64, f64)) -> (f64, f64) {
+    let tall = 360.0 / (if odd { 59.0 } else { 60.0 })
+    let lat = tall * ((at.0 / tall).floor() + (0.5 + rest(at.0, tall) / tall - h.y).floor() + h.y)
+    let wide = 360.0 / std.f64.max(zones(lat) - (if odd { 1.0 } else { 0.0 }), 1.0)
+    let lon = wide * ((at.1 / wide).floor() + (0.5 + rest(at.1, wide) / wide - h.x).floor() + h.x)
+    (lat, turned(lon))
+}
+
+/// The place that both halves mean, anywhere on the globe. `None` if it crossed into another zone between
+/// them.
+priv fn settle(e: Half, o: Half, latest_odd: bool) -> Option<(f64, f64)> {
+    let j = (59.0 * e.y - 60.0 * o.y + 0.5).floor()
+    let north = turned(6.0 * (rest(j, 60.0) + e.y))
+    let north_odd = turned(360.0 / 59.0 * (rest(j, 59.0) + o.y))
+    if north.abs() > 90.0 || north_odd.abs() > 90.0 || zones(north) != zones(north_odd) { return .None }
+    let lat = if latest_odd { north_odd } else { north }
+    let n = zones(lat)
+    let m = (e.x * (n - 1.0) - o.x * n + 0.5).floor()
+    let parts = std.f64.max(n - (if latest_odd { 1.0 } else { 0.0 }), 1.0)
+    .Some((lat, turned(360.0 / parts * (rest(m, parts) + (if latest_odd { o.x } else { e.x })))))
+}
+
+/// The same angle, from -180 to 180.
+priv fn turned(degrees: f64) -> f64 { rest(degrees + 180.0, 360.0) - 180.0 }
+
+/// The distance over the ground.
+pub fn km(a: (f64, f64), b: (f64, f64)) -> f64 {
+    let rad = std.f64.PI / 180.0
+    let u = ((b.0 - a.0) * rad / 2.0).sin()
+    let v = ((b.1 - a.1) * rad / 2.0).sin()
+    12_742.0 * std.f64.min((u * u + (a.0 * rad).cos() * (b.0 * rad).cos() * v * v).sqrt(), 1.0).asin()
+}
+
+/// The direction from one place to another, in degrees from north.
+pub fn bearing(a: (f64, f64), b: (f64, f64)) -> f64 {
+    let rad = std.f64.PI / 180.0
+    let turn = (b.1 - a.1) * rad
+    let y = turn.sin() * (b.0 * rad).cos()
+    let x = (a.0 * rad).cos() * (b.0 * rad).sin() - (a.0 * rad).sin() * (b.0 * rad).cos() * turn.cos()
+    rest(y.atan2(x) / rad, 360.0)
+}
+
+/// 14 ms of samples.
+priv const BLOCK_BYTES: u64 = 65_536
+/// How often to tell what is up there, in seconds.
+priv const NEWS_S: f64 = 0.5
+/// More than any tuner has. Aircraft are far away, and nothing else is on this frequency.
+priv const GAIN: morcego.radio.Gain = morcego.radio.Gain.Tenths(600)
+
+/// Watches the sky until the desk wants something else. `home` is where the radio is, if anyone said.
+/// `pump` is as in `play.play`.
+pub fn watch(mut desk: morcego.desk.Desk, first: morcego.desk.Want, home: Option<(f64, f64)>, pump: (mut morcego.desk.Desk) -> () fails E)
+needs { morcego.radio.Radio } fails { morcego.radio.Error, E } {
+    desk.swap = false
+    let dev = morcego.radio.Radio.open(first.device)?
+    defer morcego.radio.Radio.close(move dev)
+    morcego.radio.Radio.correct(dev, desk.ppm)
+    let tuned = morcego.radio.Radio.configure(dev, morcego.radio.Settings { freq_hz: morcego.adsb.FREQ_HZ, rate_hz: morcego.adsb.RATE, gain: GAIN })?
+    let stream = morcego.radio.Radio.start(dev)?
+    defer morcego.radio.Radio.stop(move stream)
+    desk.now = morcego.wire.State { sky: true }
+    desk.applied(first.station_hz, tuned.freq_hz, tuned.gain, first.muted)
+
+    let bytes: Vec<u8> = Vec.filled(BLOCK_BYTES, 0)
+    let ears = morcego.adsb.Decoder.new()
+    let got: Vec<morcego.adsb.Message> = []
+    let sky = Sky { home }
+    let idle: u64 = 0
+    let samples: u64 = 0
+    let told: f64 = 0.0
+    loop {
+        pump(mut desk)?
+        let .Some(want) = desk.want else { break }
+        if desk.swap { break }
+        if desk.changed { desk.applied(want.station_hz, tuned.freq_hz, tuned.gain, want.muted) }
+        let n = morcego.radio.take(stream, mut bytes.items.slice_mut(0, BLOCK_BYTES), mut idle)?
+        samples += n / morcego.iq.CU8_BYTES
+        let now = samples.to_f64() / morcego.adsb.RATE.to_f64()
+        got.clear()
+        ears.push(bytes.view_of()[..n], mut got)
+        for m in got { sky.hear(m, now) }
+        desk.now.lost_samples = morcego.radio.Radio.dropped(stream) / morcego.iq.CU8_BYTES
+        if now - told >= NEWS_S {
+            told = now
+            desk.fly(sky.planes(now), now, sky.messages)
+        }
+    }
+}

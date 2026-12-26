@@ -188,3 +188,21 @@ test "ears in the terminal" {
     let _ = r.send("A")
     assert r.asked() == [.Alone] && r.row(r.t.plan.top + 1).contains("2 at once")
 }
+
+test "the sky fills the terminal, and its keys are at the bottom" {
+    for (w, h) in [(120u16, 44u16), (60, 20)] {
+        let r = rig(w, h)
+        r.t.app.chart.settle((-19.59, -43.94), true)
+        r.t.app.hear(.State { state: morcego.wire.State { playing: true, sky: true, station_hz: 98_300_000, listeners: 1, tuned_by: NAME } })
+        r.t.app.hear(.Planes { planes: [morcego.sky.Plane { icao: 1, flight: "AZU9293", lat: .Some(-19.0), lon: .Some(-43.0) }], seconds: 3.0, messages: 9 })
+        let _ = r.send("")
+        r.t.paint(mut r.s.grid)
+        let all = ""
+        for y in 0..h.to_u64() { all.push(r.row(y)) }
+        assert all.contains("AZU9293") && r.row(h.to_u64() - 1).contains("p radio")
+        let _ = r.send("\u{1b}[C")
+        assert r.t.app.chart.chosen == .Some(1)
+        let _ = r.send("p")
+        assert r.asked() == [.Sky { on: false, station_hz: 98_300_000 }]
+    }
+}

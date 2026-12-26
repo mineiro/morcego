@@ -15,6 +15,8 @@ priv const GAP: f32 = 4.0
 /// Where the waterfall begins, below the top of the air.
 priv const FALL_Y: f32 = AIR_H + GAP
 pub const FALL_H: f32 = 100.0
+/// The sky takes the place of both.
+pub const SKY_H: f32 = FALL_Y + FALL_H
 /// Lines of the waterfall in each of its points: 8 seconds in all.
 pub const LINES_EACH: u64 = 5
 pub const MAP_W: f32 = 192.0
@@ -143,7 +145,7 @@ pub fn on(mut p: Panel, move m: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
     p.app.dirty = true
     match m {
         .Do(what) => {
-            if what is .Forget && p.app.naming.is_none() && p.app.state.showing.is_none() && p.app.typed.is_empty() && !p.app.state.scanning && !p.app.state.hunting { p.hide = true }
+            if what is .Forget && p.app.naming.is_none() && p.app.state.showing.is_none() && p.app.typed.is_empty() && !p.app.state.scanning && !p.app.state.hunting && !p.app.state.sky { p.hide = true }
             else {
                 let asks = what is .Name
                 if !p.app.act(what) { cmds.quit() }
@@ -208,6 +210,7 @@ pub fn Panel.caption(p: Panel) -> (str, str) {
     if a.radio is .Waking { return ("waking up", "") }
     if a.radio is .Off { return if a.trouble.is_empty() { ("asleep", "not listening") } else { ("no radio", a.trouble.clone()) } }
     if !a.trouble.is_empty() { return ("hm", a.trouble.clone()) }
+    if s.sky { return ("aircraft around", a.caption()) }
     if s.scanning && s.hunting { return (band.name(), "listening, nobody yet") }
     if s.scanning {
         let n: u64 = 0
@@ -247,7 +250,7 @@ pub fn draw(p: Panel, mut v: ui.View<Msg>) {
         v.row("head", ui.Box { h: .Fixed(AIR_Y), pad: ui.Insets { left: 18.0, top: 14.0, right: 12.0, bottom: 0.0 }, gap: 10.0 }) { mut v =>
             v.col("number", ui.Box { w: .Hug, pad: ui.Insets { left: 0.0, top: 3.0 + (DIGITS_H - p.art.digits_h) / 2.0, right: 0.0, bottom: 0.0 } }) { mut v =>
                 v.image("station", ui.Size { w: p.art.digits_w, h: p.art.digits_h }, p.art.digits)
-                v.describe(0, "${p.number()} megahertz")
+                v.describe(0, "${p.number()} ${if a.state.sky { "aircraft" } else { "megahertz" }}")
             }
             let (what, more) = p.caption()
             v.col("say", ui.Box { gap: 1.0, style: clip }) { mut v =>
@@ -267,6 +270,10 @@ pub fn draw(p: Panel, mut v: ui.View<Msg>) {
             }
         }
         v.col("below", at(0.0, AIR_Y)) { mut v =>
+            if a.state.sky {
+                sky(p, mut v, tiny)
+                return
+            }
             v.stack("air", ui.Box { h: .Fixed(FALL_Y + FALL_H), style: clip }) { mut v =>
                 v.image("signals", ui.Size { w: W, h: AIR_H }, p.art.air)
                 v.describe(0, "the air around ${p.number()} megahertz. drag sideways to tune")
@@ -327,6 +334,7 @@ pub fn draw(p: Panel, mut v: ui.View<Msg>) {
     v.key(.Char { ch: 'b' }, none, .Do(.Cross { up: true }))
     v.key(.Char { ch: 'b' }, ui.Mods { shift: true }, .Do(.Cross { up: false }))
     v.key(.Char { ch: 'k' }, none, .Do(.Knot))
+    v.key(.Char { ch: 'p' }, none, .Do(.Sky))
     v.key(.Char { ch: 'a' }, none, .Do(.Stay))
     v.key(.Char { ch: 'a' }, ui.Mods { shift: true }, .Do(.Alone))
     v.key(.Char { ch: 'n' }, none, .Do(.Name))
@@ -335,6 +343,40 @@ pub fn draw(p: Panel, mut v: ui.View<Msg>) {
     v.key(.Char { ch: 't' }, none, .Do(.Dress))
     v.key(.Space, none, .Do(.Doze))
     v.key(.Char { ch: 'w' }, ui.Mods { cmd: true }, .Hide)
+}
+
+/// The map of the sky, in place of the air. Drag it, or click an aircraft to follow it.
+priv fn sky(p: Panel, mut v: ui.View<Msg>, quiet: ui.StyleId) {
+    let a = p.app
+    let clip = v.style(ui.Style { clip_children: true })
+    let ink = v.style(ui.Style { color: .Some(ui.Color.from_rgb(a.look.ink, 1.0)), font: font(10.5, ui.FACE_MEDIUM) })
+    let hot = v.style(ui.Style { color: .Some(ui.Color.from_rgb(a.look.accent, 1.0)), font: font(10.5, ui.FACE_SEMIBOLD) })
+    v.stack("sky", ui.Box { h: .Fixed(SKY_H), style: clip }) { mut v =>
+        v.image("map", ui.Size { w: W, h: SKY_H }, p.art.air)
+        v.describe(0, a.caption())
+        let i: u64 = 0
+        for t in a.chart.tags(W.to_f64(), SKY_H.to_f64(), 6.2, 13.0, 14.0, false) {
+            v.col_ix(i, at(t.x.to_f32(), t.y.to_f32())) { mut v => v.text("tag", t.text, match t.strength { .Chosen => hot, .Strong => ink, .Quiet => quiet }) }
+            i += 1
+        }
+    }
+    v.on_input({ (move e: ui.InputEvent) -> ui.Reply<Msg> =>
+        let x = ((e.x - e.rect.w / 2.0) / e.rect.h).to_f64()
+        let y = ((e.y - e.rect.h / 2.0) / e.rect.h).to_f64()
+        match e.kind {
+            .Down { button: .Left, .. } => .Send(.Do(.Grab { x, y })),
+            .Move => .Send(.Do(.Drift { x, y })),
+            .Up { .. } => .Send(.Do(.Drop)),
+            .Leave | .Cancel => .Send(.Do(.Away)),
+            .Wheel { dy, .. } => .Send(.Do(.Scale { x, y, by: dy.to_f64() })),
+            _ => .Pass,
+        }
+    })
+    v.row("foot", ui.Box { h: .Fixed(40.0), pad: ui.Insets { left: 14.0, top: 4.0, right: 12.0, bottom: 0.0 }, justify: .SpaceBetween }) { mut v =>
+        v.text("messages", a.aside(), quiet)
+        v.button_box("radio", "radio", .Fixed(60.0), .Fixed(24.0), v.style(ui.Style { bg: .Some(raised(a.look, 0.09)), hover_bg: .Some(raised(a.look, 0.16)), color: .Some(ui.Color.from_rgb(a.look.ink, 1.0)), radius: 14.0, font: ui.Font { align: .Center, ..font(11.0, ui.FACE_SEMIBOLD) } }), .Do(.Sky))
+        v.describe(0, "go back to the radio")
+    }
 }
 
 /// The ground, `by` of the way to the ink.

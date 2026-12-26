@@ -62,6 +62,8 @@ pub struct Desk {
     pub kept: Vec<morcego.knobs.Kept> = []
     /// Someone asked to play with this gain, on any band, which isn't kept.
     priv gain_picked: bool = false
+    /// The radio should be watching the sky.
+    pub sky: bool = false
     /// The radio should be playing the past.
     pub echo: Option<morcego.wire.Echo> = .None
     priv echo_for: u64 = 0
@@ -214,6 +216,13 @@ priv fn Desk.handle(mut d: Desk, i: u64, r: morcego.wire.Request) {
         d.dismiss(i, "this is a different version of Morcego")
         return
     }
+    if d.sky { match r {
+        .Scan | .Hunt { .. } | .Ear { .. } | .Alone | .Turn { .. } | .Replay { .. } | .Record { .. } | .Keep { .. } | .Seek { .. } => {
+            d.say(i, .Refused { why: "Morcego is watching the sky; go back to a station first" })
+            return
+        },
+        _ => {},
+    } }
     match r {
         .Hello { .. } | .Quit => {},
         .Status => { let s = d.state(); d.say(i, .State { state: s }) },
@@ -255,6 +264,7 @@ priv fn Desk.handle(mut d: Desk, i: u64, r: morcego.wire.Request) {
             }
             d.clients[i].listening = true
             d.swap = true
+            d.sky = false
             d.seek = .None
             d.tape.cut()
             d.ears.clear()
@@ -373,6 +383,24 @@ priv fn Desk.handle(mut d: Desk, i: u64, r: morcego.wire.Request) {
             d.now.taping = .Some(morcego.wire.Taping { seconds: 0.0, by: d.clients[i].name.clone() })
             d.tell(i)
         },
+        .Sky { on } if on == d.sky => {
+            if on { d.clients[i].listening = true }
+            let s = d.state()
+            d.say(i, .State { state: s })
+        },
+        .Sky { on, station_hz } => {
+            let there = if on && d.reel.is_some() && d.home_hz != 0 { d.home_hz } else if d.want is .Some(w) { w.station_hz } else { station_hz }
+            let base = d.want ?? Want { device: 0, station_hz: there, gain: to_gain(d.setting(there, .Gain)), deemphasis_us: 75, muted: false }
+            if !d.choose(i, Want { station_hz: there, ..base }) { return }
+            d.swap = true
+            d.sky = on
+            if !on { return }
+            d.clients[i].listening = true
+            d.reel = .None
+            d.seek = .None
+            d.tape.cut()
+            d.ears.clear()
+        },
         .Stop => if d.now.playing {
             d.want = .None
             d.clients[i].waiting = true
@@ -482,6 +510,10 @@ priv fn Desk.choose(mut d: Desk, i: u64, w: Want) -> bool {
         return false
     }
     d.want = .Some(d.fitted(w))
+    if d.sky {
+        d.sky = false
+        d.swap = true
+    }
     d.part(w.station_hz)
     d.scan = false
     d.hunt = false
@@ -500,6 +532,12 @@ pub fn Desk.show(mut d: Desk, at: u64, db: [f32]) {
     let ears: Vec<u32> = []
     if !d.now.muted && d.now.echo.is_none() { for e in d.now.ears { if !e.quiet && e.station_hz != d.now.station_hz { ears.push(e.station_hz) } } }
     let line = morcego.wire.encode(morcego.wire.Reply.Row { row: morcego.wire.Row.new(d.now.centre_hz, d.now.station_hz, d.now.muted || d.now.quiet || d.now.echo.is_some(), at, db, if d.want is .Some(w) { w.width_hz } else { 0 }, ears) })
+    for c in mut d.clients { if c.watching && c.output.len() < MAX_ROWS_UNREAD { c.output.push_str(line) } }
+}
+
+/// Passes on what is in the sky.
+pub fn Desk.fly(mut d: Desk, planes: Vec<morcego.sky.Plane>, seconds: f64, messages: u64) {
+    let line = morcego.wire.encode(morcego.wire.Reply.Planes { planes: planes.clone(), seconds, messages })
     for c in mut d.clients { if c.watching && c.output.len() < MAX_ROWS_UNREAD { c.output.push_str(line) } }
 }
 
@@ -605,6 +643,8 @@ pub fn Desk.stopped(mut d: Desk, trouble: Option<str>) {
     d.can.cut()
     d.keep = .None
     d.reel = .None
+    d.sky = false
+    d.now.sky = false
     d.seek = .None
     d.swap = false
     d.now.showing = .None

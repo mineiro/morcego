@@ -8,6 +8,8 @@ pub enum Command {
     Window {
         @cli.Command(short: "t", help: "Station, like 88.9; the last one heard if left out")
         tune: Option<str>
+        @cli.Command(help: "Start with the map of the aircraft around")
+        sky: bool
         @cli.Command(help: "Save a picture to this PNG file, then close")
         screenshot: Option<str>
         @cli.Command(help: "Seconds to wait before the picture", default: "5")
@@ -119,6 +121,15 @@ pub enum Command {
         station: str
         @cli.Command(help: "Stop hearing it")
         off: bool
+    }
+    /// Watch the aircraft around until Ctrl-C, and print each one. The sound pauses meanwhile.
+    Planes {
+        @cli.Command(short: "s", help: "Stop after this many seconds")
+        seconds: Option<u32>
+        @cli.Command(help: "Print them as JSON at the end; stops after 30 seconds unless you say otherwise")
+        json: bool
+        @cli.Command(help: "Where the antenna is, like \"-23.55, -46.63\"; kept for next time")
+        home: Option<str>
     }
     /// Hunt for voices until Ctrl-C: sweep a band, stop where someone speaks, and go on.
     Hunt {
@@ -357,6 +368,61 @@ priv fn listen(what: morcego.wire.Request, seconds: Option<u32>) needs { Local }
     warn_if_clipped(last.clipped)
 }
 
+/// Prints a line for every aircraft, or all of them at the end.
+pub fn planes(seconds: Option<u32>, json: bool, home: Option<str>) needs { Local } fails { Invalid, morcego.client.Error, std.sys.IoError } {
+    let there = place()?
+    if home is .Some(text) {
+        let .Some(at) = morcego.earth.read(text) else { fail Invalid { why: "$text is no place; try \"-23.55, -46.63\"" } }
+        morcego.earth.settle(there, at)?
+    }
+    let from = morcego.earth.home(there)
+    let interrupt = std.sys.Signals.open([.Int, .Term])?
+    defer std.sys.Signals.close(move interrupt)?
+    let .Some(line) = morcego.client.connect(there, "morcego planes", true)? else { return }
+    defer morcego.client.Line.close(move line)
+    let was = line.ask(.Status)?
+    let _ = line.ask(.Watch { on: true })?
+    let _ = line.ask(.Sky { on: true, station_hz: morcego.dial.Band.Fm.home() })?
+    if !json { std.sys.Stdio.eprintln("Watching the sky. The first one can take a minute. Press Ctrl-C to stop.") }
+    let now = std.sys.Clock.now()
+    let until = match seconds { .Some(n) => now + n.to_u64() * 1_000_000_000, .None => if json { now + 30_000_000_000 } else { std.u64.MAX } }
+    let last: Vec<morcego.sky.Plane> = []
+    // The line printed for each, so that news about it gets another.
+    let said: Vec<(u32, str)> = []
+    while now < until {
+        if std.sys.Signals.try_recv(interrupt)? is .Some(_) { break }
+        match line.next(std.num.min(until - now, 60_000_000_000), std.sys.Signals.poll_fd(interrupt))? {
+            .Some(.Planes { planes, .. }) => {
+                last = planes.clone()
+                for p in planes {
+                    let text = morcego.agent.Aircraft.of(p, from).line()
+                    // Once when it shows up, and once when all is known.
+                    let key = "${p.flight.is_empty()}${p.at().is_none()}${p.alt_ft.is_none()}"
+                    if json || said.any({ s => s.0 == p.icao && s.1 == key }) { continue }
+                    said.retain { s => s.0 != p.icao }
+                    said.push((p.icao, key))
+                    std.sys.Stdio.write_out("$text\n")?
+                }
+            },
+            .Some(.State { state }) => if !state.sky {
+                if state.trouble is .Some(why) && !state.playing { fail morcego.client.Error.Refused { why: why.clone() } }
+                if state.playing || !state.trouble.is_none() { std.sys.Stdio.eprintln("${state.tuned_by} went back to the radio.") }
+                was.sky = true
+                break
+            },
+            _ => {},
+        }
+        now = std.sys.Clock.now()
+    }
+    if json {
+        let out: Vec<morcego.agent.Aircraft> = []
+        for p in last { out.push(morcego.agent.Aircraft.of(p, from)) }
+        std.sys.Stdio.write_out(morcego.wire.encode(out))?
+    }
+    // Whoever was listening gets the radio back.
+    if was.playing && !was.sky { let _ = line.ask(.Sky { on: false, station_hz: was.station_hz })? }
+}
+
 /// Prints a line for every voice.
 pub fn hunt(name: str, seconds: Option<u32>) needs { Local } fails { Invalid, morcego.client.Error, std.sys.IoError } {
     let .Some(band) = morcego.dial.named(name) else { fail Invalid { why: "there is no band called $name; try aircraft, ham, marine, ham-uhf or walkies" } }
@@ -515,7 +581,7 @@ pub fn status(json: bool) needs { Local } fails { Invalid, morcego.client.Error,
     if json {
         std.sys.Stdio.write_out(morcego.wire.encode(s))?
     } else if s.playing {
-        let what = if s.showing is .Some(x) { "Playing ${x.reel.name()}, ${describe(s)}" } else if s.hunting && s.scanning { "Hunting for voices" } else { "Playing ${describe(s)}" }
+        let what = if s.sky { "Watching the sky, on 1090 MHz" } else if s.showing is .Some(x) { "Playing ${x.reel.name()}, ${describe(s)}" } else if s.hunting && s.scanning { "Hunting for voices" } else { "Playing ${describe(s)}" }
         std.sys.Stdio.write_out("$what, chosen by ${s.tuned_by}. ${s.listeners} listening.\n")?
     } else {
         std.sys.Stdio.write_out("Nothing is playing.\n")?
@@ -531,10 +597,10 @@ pub fn stop() needs { Local } fails { Invalid, morcego.client.Error, std.sys.IoE
     let _ = line.ask(.Stop)?
 }
 
-priv fn run(c: Command) needs { morcego.radio.Radio, morcego.raw.DiskSys, morcego.speaker.Speaker, morcego.bar.BarSys, morcego.dock.DockSys, morcego.comfort.ComfortSys, ui.WindowHost, terminal.HostSys, std.os.Libc, std.os.ExitCleanup, std.sys.Env, Local } fails { Invalid, morcego.client.Error, morcego.radio.Error, std.sys.IoError } {
+priv fn run(c: Command) needs { morcego.radio.Radio, morcego.raw.DiskSys, morcego.speaker.Speaker, morcego.bar.BarSys, morcego.dock.DockSys, morcego.earth.EarthSys, morcego.comfort.ComfortSys, ui.WindowHost, terminal.HostSys, std.os.Libc, std.os.ExitCleanup, std.sys.Env, Local } fails { Invalid, morcego.client.Error, morcego.radio.Error, std.sys.IoError } {
     match c {
-        .Window { tune: station, screenshot, after } => {
-            try { morcego.window.run(place()?, morcego.window.Options { station_hz: if station is .Some(t) { .Some(find(t)?) } else { .None }, screenshot: screenshot.clone(), after_s: after })? } catch {
+        .Window { tune: station, sky, screenshot, after } => {
+            try { morcego.window.run(place()?, morcego.window.Options { station_hz: if station is .Some(t) { .Some(find(t)?) } else { .None }, sky, screenshot: screenshot.clone(), after_s: after })? } catch {
                 morcego.window.Error.NoWindow => fail Invalid { why: "could not open a window" },
                 _ => ?,
             }
@@ -577,6 +643,7 @@ priv fn run(c: Command) needs { morcego.radio.Radio, morcego.raw.DiskSys, morceg
         .Raw { seconds } => keep(seconds)?,
         .Open { file, freq, seconds } => open_raw(file, freq, seconds)?,
         .Save { seconds } => save(seconds)?,
+        .Planes { seconds, json, home } => planes(seconds, json, home)?,
         .Hunt { band, seconds } => hunt(band, seconds)?,
         .Knob { name, to } => knob(name, to)?,
         .Name { station, to, forget } => name_station(if station.is_empty() { 0 } else { find(station)? }, to, forget)?,
@@ -603,7 +670,7 @@ pub fn main() -> u8 needs { Local, std.os.Libc, std.os.ExitCleanup, std.sys.Env 
     }
     let c = try { cli.parse<Command>(args)? } catch { u => return cli.report(u) }
     try {
-        provide { morcego.raw.DiskSys, morcego.radio.RtlSys, morcego.radio.Radio.RtlSdr, morcego.speaker.SpeakerSys, morcego.speaker.Speaker.Native, morcego.bar.BarSys, morcego.dock.DockSys, morcego.comfort.ComfortSys, ui.WindowHost, terminal.HostSys } { run(c)? }
+        provide { morcego.raw.DiskSys, morcego.radio.RtlSys, morcego.radio.Radio.RtlSdr, morcego.speaker.SpeakerSys, morcego.speaker.Speaker.Native, morcego.bar.BarSys, morcego.dock.DockSys, morcego.earth.EarthSys, morcego.comfort.ComfortSys, ui.WindowHost, terminal.HostSys } { run(c)? }
         0
     } catch {
         Invalid { why } => complain(why),

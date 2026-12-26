@@ -1,0 +1,104 @@
+namespace morcego.adsb
+
+/// The bytes of a message written in hex.
+pub fn unhex(s: str) -> Vec<u8> {
+    let out: Vec<u8> = []
+    for k in 0..s.len() / 2 {
+        let v: u8 = 0
+        for c in [s.byte(k * 2), s.byte(k * 2 + 1)] { v = v * 16 + (if c >= 'A' { c - 'A' + 10 } else { c - '0' }) }
+        out.push(v)
+    }
+    out
+}
+
+/// Samples with messages in them, each `late` samples later than a whole sample, with noise around.
+pub fn aired(messages: Vec<str>, late: f64, level: f64, noise: f64) -> Vec<u8> {
+    let out: Vec<u8> = []
+    let seed: u64 = 7
+    let rnd: f64 = 0.0
+    for m in messages {
+        let data = unhex(m)
+        // When there is a carrier, in halves of a millionth of a second.
+        let on: Vec<bool> = [true, false, true, false, false, false, false, true, false, true, false, false, false, false, false, false]
+        for k in 0..data.len() * 8 {
+            let bit = (data[k / 8] >> (7 - k % 8).to_u8()) & 1 == 1
+            on.push(bit)
+            on.push(!bit)
+        }
+        for s in 0..(on.len().to_f64() * 1.2).to_u64() + 300 {
+            // Each sample sees the carrier for as long as it lasts, in tenths.
+            let seen: f64 = 0.0
+            for t in 0..10u64 {
+                let half = ((s.to_f64() + t.to_f64() / 10.0 - 40.0 - late) / 1.2).floor()
+                if half >= 0.0 && half < on.len().to_f64() && on[half.to_u64()] { seen += 0.1 }
+            }
+            let turn = s.to_f64() * 0.3
+            for axis in [turn.cos(), turn.sin()] {
+                let sum: f64 = 0.0
+                for _ in 0..4u64 {
+                    seed = (seed * 1_103_515_245 + 12_345) % 2_147_483_648
+                    sum += seed.to_f64() / 2_147_483_648.0 - 0.5
+                }
+                rnd = sum * noise
+                out.push(std.f64.clamp(127.5 + (axis * seen * level + rnd) * 127.5, 0.0, 255.0).round().to_u8())
+            }
+        }
+    }
+    out
+}
+
+priv fn heard(bytes: Vec<u8>, piece: u64) -> Vec<Message> {
+    let d = Decoder.new()
+    let out: Vec<Message> = []
+    let at: u64 = 0
+    while at < bytes.len() {
+        let end = std.num.min(at + piece, bytes.len())
+        d.push(bytes.view_of()[at..end], mut out)
+        at = end
+    }
+    out
+}
+
+/// Known messages, from "The 1090 Megahertz Riddle" by Junzi Sun.
+priv const NAME: str = "8D4840D6202CC371C32CE0576098"
+priv const EVEN: str = "8D40621D58C382D690C8AC2863A7"
+priv const ODD: str = "8D40621D58C386435CC412692AD6"
+priv const SPEED: str = "8D485020994409940838175B284F"
+
+test "messages come out of the air, wherever they fall between samples" {
+    for late in [0.0f64, 0.17, 0.39, 0.5, 0.74, 0.95] {
+        for piece in [512u64, 65_536] {
+            let got = heard(aired([NAME, EVEN, ODD, SPEED], late, 0.4, 0.05), piece)
+            assert got.len() == 4
+            assert got[0] == (Message { icao: 0x4840D6, word: .Name { flight: "KLM1023", kind: .Unknown } })
+            assert got[1] == (Message { icao: 0x40621D, word: .Spot { y: 93_000, x: 51_372, odd: false, alt_ft: .Some(38_000) } })
+            assert got[2] == (Message { icao: 0x40621D, word: .Spot { y: 74_158, x: 50_194, odd: true, alt_ft: .Some(38_000) } })
+            let .Speed { knots, track, climb } = got[3].word else { assert false; return }
+            assert (knots - 159.2).abs() < 0.1 && (track - 182.88).abs() < 0.01 && climb == .Some(-832)
+        }
+    }
+}
+
+test "weak messages are found and noise is not" {
+    assert heard(aired([NAME, EVEN, ODD, SPEED, NAME, EVEN, ODD, SPEED], 0.3, 0.12, 0.035), 65_536).len() >= 7
+    let empty: Vec<str> = []
+    for _ in 0..400u64 { empty.push("") }
+    assert heard(aired(empty, 0.0, 0.0, 0.3), 65_536).is_empty()
+}
+
+test "a damaged message is dropped, unless it is clear which bit is wrong" {
+    // One bit flipped, but loud and clear.
+    assert heard(aired(["8D4840D6202CC371C32CE0576099"], 0.0, 0.4, 0.02), 65_536).is_empty()
+    assert heard(aired(["8D4840D6202CC371C32CE0576198"], 0.0, 0.4, 0.02), 65_536).is_empty()
+}
+
+test "a short message says who is there" {
+    assert heard(aired(["5DE4A7169B8698"], 0.2, 0.4, 0.02), 65_536) == [Message { icao: 0xE4A716, word: .Here }]
+}
+
+test "a squawk is four digits" {
+    // A1, B2, C4 and D1.
+    assert squawk(0b0100100011000 & 0x1FFF) == squawk(0b0100100011000)
+    assert squawk(0x1FFF) == "7777" && squawk(0) == "0000"
+    assert squawk(1 << 11) == "1000" && squawk(1 << 5) == "0100" && squawk(1 << 12) == "0010" && squawk(1 << 4) == "0001"
+}

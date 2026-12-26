@@ -4,7 +4,7 @@ namespace morcego.wire
 
 /// Raise this when a message changes meaning. `Hello`, `Quit` and `Welcome` must never change,
 /// because versions use them to replace each other.
-pub const PROTOCOL: u32 = 10
+pub const PROTOCOL: u32 = 11
 
 /// Longer lines are a mistake or an attack.
 pub const MAX_LINE: u64 = 65_536
@@ -54,6 +54,9 @@ pub enum Request {
     Ear { station_hz: u32, on: bool }
     /// Take back all of them.
     Alone
+    /// Watch the aircraft around instead of playing, for everyone, becoming a listener. `on: false` goes back
+    /// to the station, or to this one if there was none. Choosing any station does the same.
+    Sky { on: bool, station_hz: u32 }
     /// Stop the sound for everyone.
     Stop
     /// Stop the sound and end the helper.
@@ -119,6 +122,8 @@ pub struct State {
     pub muted: bool = false
     /// Looking for stations, so nothing is heard for now.
     pub scanning: bool = false
+    /// Watching aircraft instead of playing. The station is the one to go back to.
+    pub sky: bool = false
     /// Hunting for voices in the station's band. While `scanning` too, there is none yet.
     pub hunting: bool = false
     /// Nobody speaks on this channel. FM stations are never quiet.
@@ -158,6 +163,9 @@ pub enum Reply {
     State { state: State }
     Refused { why: str }
     Row { row: Row }
+    /// The aircraft around, twice a second while watching the sky. It has listened for `seconds`, and got so
+    /// many messages.
+    Planes { planes: Vec<morcego.sky.Plane>, seconds: f64, messages: u64 }
     /// Every station a scan has found below `reached_hz`, lowest first.
     Finds { reached_hz: u32, stations: Vec<morcego.find.Found>, done: bool }
 }
