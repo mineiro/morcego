@@ -3,10 +3,10 @@ namespace morcego.book
 test "stepping through the book visits every station and goes round" {
     let b = Book { found: [morcego.find.Found { hz: 88_900_000, db: 40.0 }, morcego.find.Found { hz: 101_300_000, db: 10.0 }], knots: [] }
     assert b.knot(95_000_000) && b.knot(88_900_000)
-    assert b.all() == [88_900_000u32, 95_000_000, 101_300_000]
+    assert b.all(.Fm) == [88_900_000u32, 95_000_000, 101_300_000]
     assert b.next(88_900_000, true) == .Some(95_000_000) && b.next(101_300_000, true) == .Some(88_900_000)
     assert b.next(95_000_000, false) == .Some(88_900_000) && b.next(88_900_000, false) == .Some(101_300_000)
     assert b.next(90_000_000, false) == .Some(88_900_000)
-    assert !b.knot(95_000_000) && b.all().len() == 2
+    assert !b.knot(95_000_000) && b.all(.Fm).len() == 2
     assert Book {}.next(90_000_000, true).is_none()
 }

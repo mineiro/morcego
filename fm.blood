@@ -28,7 +28,7 @@ pub enum Error {
 }
 
 /// A FIR low-pass filter that keeps one output in `every`.
-priv struct Fir {
+pub struct Fir {
     taps: Vec<f32>
     every: u64
     /// Samples still needed by later outputs.
@@ -36,7 +36,7 @@ priv struct Fir {
 }
 
 /// Hamming-windowed sinc with unity gain at 0 Hz. `edge` is the width of its slope.
-priv fn Fir.lowpass(rate: f64, cutoff: f64, edge: f64, every: u64) -> Fir {
+pub fn Fir.lowpass(rate: f64, cutoff: f64, edge: f64, every: u64) -> Fir {
     let half = (1.65 * rate / edge).ceil().to_u64()
     let raw: Vec<f64> = []
     let sum: f64 = 0.0
@@ -54,7 +54,7 @@ priv fn Fir.lowpass(rate: f64, cutoff: f64, edge: f64, every: u64) -> Fir {
     Fir { taps, every, held }
 }
 
-priv fn Fir.push(mut f: Fir, input: [f32], mut out: Vec<f32>) {
+pub fn Fir.push(mut f: Fir, input: [f32], mut out: Vec<f32>) {
     for x in input { f.held.push(x) }
     let width = f.taps.len()
     let at: u64 = 0
@@ -71,7 +71,7 @@ priv fn Fir.push(mut f: Fir, input: [f32], mut out: Vec<f32>) {
 
 /// Plays a signal slightly faster or slower, by reading between its samples.
 @derive(Copy)
-priv struct Stretch {
+pub struct Stretch {
     a: f32 = 0.0
     b: f32 = 0.0
     c: f32 = 0.0
@@ -80,7 +80,7 @@ priv struct Stretch {
     at: f64 = 0.0
 }
 
-priv fn Stretch.push(mut s: Stretch, x: f32, speed: f64, mut out: Vec<f32>) {
+pub fn Stretch.push(mut s: Stretch, x: f32, speed: f64, mut out: Vec<f32>) {
     s.a = s.b
     s.b = s.c
     s.c = s.d
@@ -110,10 +110,10 @@ pub struct Receiver {
     priv dc: f32
 }
 
-/// The largest whole divisor of `rate` that keeps the channel rate high enough.
-priv fn decimation(rate: u32) -> u64 {
+/// The largest whole divisor of `rate` that leaves at least `least`.
+pub fn decimation(rate: u32, least: u64) -> u64 {
     let r = rate.to_u64()
-    let d = std.num.max(r / MIN_CHANNEL_RATE, 1)
+    let d = std.num.max(r / least, 1)
     while r % d != 0 { d -= 1 }
     d
 }
@@ -124,7 +124,7 @@ pub fn Receiver.new(rate: u32, offset_hz: f64, deemphasis_us: f64) -> Receiver f
     let r = rate.to_f64()
     if r < 2.2 * HALF_CHANNEL_HZ { fail .BadRate }
     if offset_hz.abs() + HALF_CHANNEL_HZ > r / 2.0 { fail .OutOfBand }
-    let every = decimation(rate)
+    let every = decimation(rate, MIN_CHANNEL_RATE)
     let channel_rate = (rate.to_u64() / every).to_u32()
     let cr = channel_rate.to_f64()
     Receiver {
@@ -173,19 +173,34 @@ priv const SETTLE: u64 = 32
 /// Live playback uses this to keep the dongle's clock and the sound card's in step.
 pub fn Receiver.set_speed(mut r: Receiver, speed: f64) { r.speed = std.f64.clamp(speed, 0.5, 2.0) }
 
-/// Brings the station to 0 Hz and removes everything else.
-priv fn Receiver.channel(mut r: Receiver, re: [f32], im: [f32], mut chan_re: Vec<f32>, mut chan_im: Vec<f32>) {
-    let n = std.num.min(re.len(), im.len())
-    let mixed_re: Vec<f32> = Vec.with_capacity(n)
-    let mixed_im: Vec<f32> = Vec.with_capacity(n)
-    for i in 0..n {
-        let (s, c) = (std.f64.TAU * r.turns).sin_cos()
+/// Moves every frequency by `step` turns per sample. `turns` is how far it has turned so far.
+pub fn shift(re: [f32], im: [f32], step: f64, mut turns: f64, mut out_re: Vec<f32>, mut out_im: Vec<f32>) {
+    for i in 0..std.num.min(re.len(), im.len()) {
+        let (s, c) = (std.f64.TAU * turns).sin_cos()
         let sin = s.to_f32()
         let cos = c.to_f32()
-        mixed_re.push(re[i] * cos - im[i] * sin)
-        mixed_im.push(re[i] * sin + im[i] * cos)
-        r.turns = (r.turns + r.step).fract()
+        out_re.push(re[i] * cos - im[i] * sin)
+        out_im.push(re[i] * sin + im[i] * cos)
+        turns = (turns + step).fract()
     }
+}
+
+pub fn resample(mut r: audio.MonoResampler, wide: [f32], mut narrow: Vec<f32>) {
+    let chunk: Vec<f32> = Vec.filled(1024, 0.0)
+    let at: u64 = 0
+    loop {
+        let did = r.process(wide[at..], mut chunk)
+        at += did.consumed
+        for i in 0..did.written { narrow.push(chunk[i]) }
+        if did.written < chunk.len() { break }
+    }
+}
+
+/// Brings the station to 0 Hz and removes everything else.
+priv fn Receiver.channel(mut r: Receiver, re: [f32], im: [f32], mut chan_re: Vec<f32>, mut chan_im: Vec<f32>) {
+    let mixed_re: Vec<f32> = []
+    let mixed_im: Vec<f32> = []
+    shift(re, im, r.step, mut r.turns, mut mixed_re, mut mixed_im)
     r.re.push(mixed_re, mut chan_re)
     r.im.push(mixed_im, mut chan_im)
 }
@@ -209,14 +224,7 @@ pub fn Receiver.push(mut r: Receiver, re: [f32], im: [f32], mut out: Vec<f32>) {
     }
 
     let narrow: Vec<f32> = []
-    let chunk: Vec<f32> = Vec.filled(1024, 0.0)
-    let at: u64 = 0
-    loop {
-        let did = r.resampler.process(wide.view_of()[at..], mut chunk)
-        at += did.consumed
-        for i in 0..did.written { narrow.push(chunk[i]) }
-        if did.written < chunk.len() { break }
-    }
+    resample(mut r.resampler, wide, mut narrow)
     let first = out.len()
     r.audio.push(narrow, mut out)
     // A dongle tuned slightly off adds a constant, removed here below about 8 Hz.

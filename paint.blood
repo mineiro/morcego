@@ -206,6 +206,7 @@ priv fn Fall.line(mut f: Fall, heard: morcego.band.Heard, v: morcego.band.View, 
     // Rows blend whole groups of lines, so what is drawn never changes as it falls.
     let youngest = heard.count % f.every + y * f.every
     let lines: Vec<morcego.band.Line> = []
+    let half = morcego.dial.band(v.lo).half_channel()
     for i in 0..f.every { if heard.line(youngest + i) is .Some(l) { lines.push(l) } }
     for x in 0..w {
         let hz = v.lo + step * x.to_f64()
@@ -215,7 +216,7 @@ priv fn Fall.line(mut f: Fall, heard: morcego.band.Heard, v: morcego.band.View, 
         // Coarse pixels show the brightest of many bins, which would all glow white.
         if f.every > 1 { shade = shade * 3 / 4 }
         // Only what was heard at that moment is in the accent.
-        if !lines.is_empty() && lines[0].station_hz != 0 && (hz - lines[0].station_hz.to_f64()).abs() < morcego.fm.HALF_CHANNEL_HZ { shade += 256 }
+        if !lines.is_empty() && lines[0].station_hz != 0 && (hz - lines[0].station_hz.to_f64()).abs() < half { shade += 256 }
         let at = (y * w + x) * 4
         for c in 0..4u64 { f.pix.px[at + c] = f.ramp[shade * 4 + c] }
     }
@@ -233,10 +234,10 @@ pub const TALLEST_DB: f32 = 50.0
 pub const MAP_H: u64 = 26
 priv const WIRE_Y: i64 = 40
 
-/// Where a frequency is on the band map, from 0 to 1.
-pub fn on_map(hz: f64) -> f64 {
-    let low = morcego.find.LOW_HZ.to_f64()
-    std.f64.clamp((hz - low) / (morcego.find.HIGH_HZ.to_f64() - low), 0.0, 1.0)
+/// Where a frequency is on the map of a band, from 0 to 1.
+pub fn on_map(hz: f64, band: morcego.dial.Band) -> f64 {
+    let (low, high) = band.span()
+    std.f64.clamp((hz - low.to_f64()) / (high - low).to_f64(), 0.0, 1.0)
 }
 
 /// The whole band as a wire: every station that answered stands on it as tall as it is strong, knots
@@ -246,25 +247,26 @@ pub fn map(mut p: Pix, book: morcego.book.Book, v: morcego.band.View, station_hz
     let mark = if playing { k.accent } else { k.ink }
     p.clear()
     let w = p.w.to_f64() - 6.0
-    let from = (on_map(v.goal) * w).to_i64()
-    let to = (on_map(v.goal + v.span) * w).to_i64()
-    let head = (on_map((reached_hz ?? morcego.find.HIGH_HZ).to_f64()) * w).to_i64()
+    let band = morcego.dial.of(station_hz)
+    let from = (on_map(v.goal, band) * w).to_i64()
+    let to = (on_map(v.goal + v.span, band) * w).to_i64()
+    let head = (on_map((reached_hz ?? band.span().1).to_f64(), band) * w).to_i64()
     let x: i64 = 0
     while x < p.w.to_i64() {
         let seen = x >= from && x <= to
         p.dot(x, WIRE_Y, if seen && reached_hz.is_none() { 4 } else { 3 }, k.ink, if reached_hz.is_some() { if x <= head { 0.8 } else { 0.15 } } else if seen { 0.9 } else { 0.3 })
         x += 8
     }
-    for f in book.found {
-        let at = (on_map(f.hz.to_f64()) * w).to_i64()
+    for f in book.heard(band) {
+        let at = (on_map(f.hz.to_f64(), band) * w).to_i64()
         for r in 0..std.f32.clamp(f.db / 8.0, 1.0, 5.0).to_i64() { p.dot(at - 1, WIRE_Y - 7 - r * 7, 6, if f.hz == station_hz { mark } else { k.ink }, 1.0) }
     }
-    for knot in book.knots {
-        let at = (on_map(knot.to_f64()) * w).to_i64()
+    for knot in book.knots_in(band) {
+        let at = (on_map(knot.to_f64(), band) * w).to_i64()
         for (dx, dy) in [(0i64, -4i64), (-4, 0), (4, 0), (0, 4), (0, 8)] { p.dot(at + dx - 1, WIRE_Y + dy, 4, if knot == station_hz { mark } else { k.ink }, 1.0) }
     }
     // Where you are, even if nothing answered there.
-    if reached_hz.is_none() { p.dot((on_map(station_hz.to_f64()) * w).to_i64() - 1, WIRE_Y - 1, 6, mark, 1.0) }
+    if reached_hz.is_none() { p.dot((on_map(station_hz.to_f64(), band) * w).to_i64() - 1, WIRE_Y - 1, 6, mark, 1.0) }
 }
 
 /// Rings of sound leaving the bat while it calls. `age` is seconds since the first call, and `x` is in
@@ -307,7 +309,7 @@ pub fn spectrum(mut p: Pix, heard: morcego.band.Heard, v: morcego.band.View, m: 
         let from = v.hz(cx.to_f64() / cols.to_f64())
         let to = v.hz((cx + 1).to_f64() / cols.to_f64())
         let lit = heard.level_between(from, to) / TALLEST_DB * rows.to_f32()
-        let mine = m.playing_hz is .Some(hz) && (from - hz.to_f64()).abs() < morcego.fm.HALF_CHANNEL_HZ
+        let mine = m.playing_hz is .Some(hz) && (from - hz.to_f64()).abs() < morcego.dial.of(hz).half_channel()
         for r in 0..rows {
             if r.to_f32() >= lit { break }
             let near = 1.0 - (lit - r.to_f32()) / (rows.to_f32() * 0.9)
@@ -315,8 +317,9 @@ pub fn spectrum(mut p: Pix, heard: morcego.band.Heard, v: morcego.band.View, m: 
         }
     }
     if m.playing_hz is .Some(hz) {
-        let left = (v.across(hz.to_f64() - morcego.fm.HALF_CHANNEL_HZ) * p.w.to_f64()).to_i64()
-        let right = (v.across(hz.to_f64() + morcego.fm.HALF_CHANNEL_HZ) * p.w.to_f64()).to_i64()
+        let half = morcego.dial.of(hz).half_channel()
+        let left = (v.across(hz.to_f64() - half) * p.w.to_f64()).to_i64()
+        let right = (v.across(hz.to_f64() + half) * p.w.to_f64()).to_i64()
         for x in left..right { p.dot(x, floor.to_i64() + 4, 3, k.accent, 1.0) }
         for x in [left, right - 3] { for y in 0..8i64 { p.dot(x, floor.to_i64() - 4 + y, 3, k.accent, 1.0) } }
     }

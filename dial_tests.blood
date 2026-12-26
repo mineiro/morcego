@@ -1,0 +1,12 @@
+namespace morcego.dial
+
+test "a frequency says how to listen to it, and lands on a channel" {
+    assert (of(88_900_000) is .Fm) && (of(118_000_000) is .Air)
+    assert covers(64_000_000) && covers(136_975_000) && !covers(110_000_000) && !covers(137_000_000)
+    assert Band.Air.snap(121_509_000.0) == 121_500_000 && Band.Air.snap(118_016_000.0) == 118_025_000
+    assert Band.Fm.snap(108_300_000.0) == 108_000_000 && Band.Air.snap(117_900_000.0) == 118_000_000
+}
+
+test "names are as short as they can be" {
+    for (hz, name) in [(88_900_000u32, "88.9"), (121_500_000, "121.5"), (118_350_000, "118.35"), (118_025_000, "118.025"), (100_000_000, "100.0")] { assert mhz(hz) == name }
+}

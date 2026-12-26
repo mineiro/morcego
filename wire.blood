@@ -4,7 +4,7 @@ namespace morcego.wire
 
 /// Raise this when a message changes meaning. `Hello`, `Quit` and `Welcome` must never change,
 /// because versions use them to replace each other.
-pub const PROTOCOL: u32 = 3
+pub const PROTOCOL: u32 = 4
 
 /// Longer lines are a mistake or an attack.
 pub const MAX_LINE: u64 = 65_536
@@ -16,6 +16,8 @@ pub enum Request {
     /// Listen to a station. The sound lasts while at least one listener stays connected. Settings
     /// left out keep their current value.
     Play { station_hz: u32, gain_tenths: Option<i32>, deemphasis_us: Option<u32>, device: Option<u32>, muted: Option<bool> }
+    /// Listen to whatever is playing. If nothing is, play this station.
+    Join { station_hz: u32, muted: bool }
     /// Change the station for everyone, without becoming a listener.
     Tune { station_hz: u32 }
     Status
@@ -31,6 +33,9 @@ pub enum Request {
     /// Look for stations across the whole band. The sound pauses for about 4 seconds, and `Finds`
     /// arrive as it goes. Choosing a station ends it early.
     Scan
+    /// Sweep the airband until someone speaks, listen until they are done, and go on. Choosing a
+    /// station ends it, and so does `on: false`.
+    Hunt { on: bool }
     /// Stop the sound for everyone.
     Stop
     /// Stop the sound and end the helper.
@@ -52,6 +57,10 @@ pub struct State {
     pub muted: bool = false
     /// Looking for stations, so nothing is heard for now.
     pub scanning: bool = false
+    /// Hunting for voices in the airband. While `scanning` too, there is none yet.
+    pub hunting: bool = false
+    /// There is nothing to hear on this aircraft channel. FM is never quiet.
+    pub quiet: bool = false
     /// The past is heard instead of the present.
     pub echo: Option<Echo> = .None
     pub listeners: u64 = 0

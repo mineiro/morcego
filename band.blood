@@ -190,5 +190,5 @@ pub fn View.ease(mut v: View, seconds: f64) -> bool {
 
 /// Distance between the marks on the ruler.
 pub fn ruler_step(span: f64) -> f64 {
-    if span > 1.2e6 { 200_000.0 } else if span > 5.0e5 { 100_000.0 } else { 50_000.0 }
+    if span > 1.2e6 { 200_000.0 } else if span > 5.0e5 { 100_000.0 } else if span > 2.5e5 { 50_000.0 } else { 25_000.0 }
 }

@@ -7,7 +7,7 @@ It is a calmer, more modern take on what
 [SDR++](https://github.com/AlexandreRouma/SDRPlusPlus) does: one large spectrum
 and waterfall, direct manipulation, and settings that stay hidden until needed.
 
-**Status:** plays FM stations live, in mono, with a spectrum and waterfall, in a
+**Status:** plays FM stations live, in mono, and listens for aircraft, with a spectrum and waterfall, in a
 window or a terminal. Works from the command line and for agents too. Also records from the dongle, finds signals
 in recordings and turns them into WAV files.
 
@@ -17,7 +17,8 @@ in recordings and turns them into WAV files.
 blood build
 ./morcego                                          # the window
 ./morcego tui                                      # the same, in this terminal
-./morcego scan                                     # find stations
+./morcego scan                                     # find FM stations
+./morcego hunt                                     # listen for aircraft
 ./morcego devices
 ./morcego play 88900000                            # Ctrl-C stops
 ./morcego tune 100800000                           # from another terminal
@@ -42,11 +43,12 @@ station you asked for until the radio confirms it.
 | Do | To |
 |---|---|
 | Click or drag, anywhere | Tune |
-| Left, right | Step 0.1 MHz |
+| Left, right | Step to the next channel: 0.1 MHz in FM, 25 kHz among aircraft |
 | Scroll, or up and down | Zoom |
 | Scroll sideways | Move the view |
 | Type `88.9` or `889`, then Return | Go there |
-| F | Find stations; Escape ends it early |
+| F | Find stations, or hunt for aircraft voices; Escape ends it early |
+| B | Go to the aircraft, and back to FM |
 | Click the band map | Go to the nearest station found there |
 | Shift with left or right | Go to the next station found or knotted |
 | K | Tie a knot at this station to keep it, or untie it |
@@ -68,6 +70,22 @@ station you were on. While you hold R, move the pointer to go to another moment
 or another station. Away from the waterfall, R repeats the last 4 seconds. The
 sound is shared, so everyone hears the replay.
 
+## Aircraft
+
+Pilots and control towers speak in AM between 118 and 137 MHz, and most of the
+time nobody does. So Morcego is silent there until a voice rises above the noise.
+B takes you there, and starts a hunt the first time: it sweeps the band every few
+seconds, stops where someone starts to speak, waits a moment for the answer, and
+goes on. Channels where someone spoke stay on the wire at the top.
+
+The hunt skips what was already there when it started, since that is usually
+interference. That includes the recorded weather some airports send all day; tune
+to it by hand. Channels are 25 kHz apart. In Europe, where some are 8.33 kHz
+apart, those in between can't be picked yet.
+
+Aircraft are far away and quiet. An antenna by a window, about 60 cm long and
+upright, hears much more than one indoors.
+
 ## The terminal
 
 `./morcego tui` has the same bat, waterfall, mouse and keys, and Q quits. It needs
@@ -87,7 +105,7 @@ Claude Code:
 
     claude mcp add morcego -- /path/to/morcego mcp
 
-It has six tools: `status`, `scan`, `play`, `replay`, `mute` and `stop`. An agent
+It has seven tools: `status`, `scan`, `hunt`, `play`, `replay`, `mute` and `stop`. An agent
 gives orders but never keeps the sound going. If the radio is off, `play` opens
 the window, so there is always something you can close. Everyone listening sees
 which agent chose the station.
@@ -98,7 +116,7 @@ Only one program can use the dongle, so a background process owns it, along with
 the signal processing and the sound. Everything else is a client on a local
 socket that only you can open. The first `play` starts the helper. The sound
 stops when the last listener leaves, and the helper ends 5 seconds after its
-last client. It keeps its socket and log in
+last client. A window or terminal opened later joins what is already playing. The helper keeps its socket and log in
 `~/Library/Application Support/Morcego`; `MORCEGO_DIR` moves them.
 
 `tune`, `status` and `stop` never keep the sound going. `record` still opens the
@@ -107,6 +125,9 @@ dongle itself, so it can't run while something is playing.
 ## Code
 
 - `iq.blood`, `spectrum.blood`, `fm.blood`: signal processing, with no device or file access.
+- `am.blood`: aircraft voices, with the squelch. `tuner.blood` picks between it and FM.
+- `dial.blood`: the bands, their limits and channels.
+- `hunt.blood`: sweeping the airband for voices.
 - `radio.blood`: the `Radio` service, and recording through it.
 - `rtlsdr.blood`, `native/stream.c`: `Radio` on librtlsdr.
 - `speaker.blood`, `native/speaker_macos.c`: the `Speaker` service, on Core Audio.
@@ -134,7 +155,8 @@ dongle itself, so it can't run while something is playing.
 4. The window: spectrum and waterfall, click to tune, scroll to zoom, type a
    frequency to jump. Finding stations, and playing back the waterfall.
 5. An MCP server for agents, and the terminal interface.
-6. Later: AM and airband, bookmarks, ADS-B.
+6. Aircraft voices.
+7. Later: 8.33 kHz channels, stereo and RDS, ADS-B.
 
 macOS comes first, then Linux.
 

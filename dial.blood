@@ -1,0 +1,50 @@
+/// The bands Morcego knows. A frequency alone says which one it is in, and so how to listen to it.
+namespace morcego.dial
+
+@derive(Copy, Eq, Show)
+pub enum Band {
+    /// Broadcast FM.
+    Fm
+    /// Aircraft and control towers, in AM.
+    Air
+}
+
+pub const FM_LOW_HZ: u32 = 64_000_000
+pub const FM_HIGH_HZ: u32 = 108_000_000
+pub const AIR_LOW_HZ: u32 = 118_000_000
+pub const AIR_HIGH_HZ: u32 = 136_975_000
+/// The emergency channel, the same everywhere.
+pub const EMERGENCY_HZ: u32 = 121_500_000
+
+/// The band `hz` is in, or the nearest one.
+pub fn band(hz: f64) -> Band { if hz < (FM_HIGH_HZ + AIR_LOW_HZ).to_f64() / 2.0 { .Fm } else { .Air } }
+
+pub fn of(hz: u32) -> Band { band(hz.to_f64()) }
+
+/// The lowest and the highest frequency to tune to.
+pub fn Band.reach(b: Band) -> (u32, u32) { match b { .Fm => (FM_LOW_HZ, FM_HIGH_HZ), .Air => (AIR_LOW_HZ, AIR_HIGH_HZ) } }
+
+/// What the band map shows.
+pub fn Band.span(b: Band) -> (u32, u32) { match b { .Fm => (morcego.find.LOW_HZ, morcego.find.HIGH_HZ), .Air => (AIR_LOW_HZ, 137_000_000) } }
+
+/// The distance between channels.
+pub fn Band.grid(b: Band) -> f64 { match b { .Fm => 100_000.0, .Air => 25_000.0 } }
+
+pub fn Band.half_channel(b: Band) -> f64 { match b { .Fm => morcego.fm.HALF_CHANNEL_HZ, .Air => 12_500.0 } }
+
+pub fn covers(hz: u32) -> bool {
+    let (low, high) = of(hz).reach()
+    hz >= low && hz <= high
+}
+
+/// The channel nearest to `hz` in this band.
+pub fn Band.snap(b: Band, hz: f64) -> u32 {
+    let (low, high) = b.reach()
+    std.f64.clamp((hz / b.grid()).round() * b.grid(), low.to_f64(), high.to_f64()).to_u32()
+}
+
+/// A frequency in MHz, as short as it can be: 88.9, 121.5, 118.025.
+pub fn mhz(hz: u32) -> str {
+    let digits: u64 = if hz % 100_000 == 0 { 1 } else if hz % 10_000 == 0 { 2 } else { 3 }
+    std.text.fmt_f64_fixed(hz.to_f64() / 1.0e6, digits)
+}

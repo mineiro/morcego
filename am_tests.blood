@@ -1,0 +1,80 @@
+namespace morcego.am
+
+priv const RATE: u32 = 2_048_000
+
+/// A made-up sky: noise, and one voice that speaks a 1 kHz tone.
+@derive(Copy)
+pub struct Sky { seed: u64 = 1, turns: f64 = 0.0, tone: f64 = 0.0 }
+
+/// Fills `re` and `im`. `level` is the strength of the voice's carrier, and the noise is always 0.02.
+pub fn Sky.fill(mut s: Sky, mut re: Vec<f32>, mut im: Vec<f32>, offset: f64, level: f64, depth: f64 = 0.7) {
+    for i in 0..re.len() {
+        s.seed = s.seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407)
+        let a = ((s.seed >> 40) & 0xFFFF).to_f64() / 32_768.0 - 1.0
+        let b = ((s.seed >> 20) & 0xFFFF).to_f64() / 32_768.0 - 1.0
+        s.turns = (s.turns + offset / RATE.to_f64()).fract()
+        s.tone = (s.tone + 1000.0 / RATE.to_f64()).fract()
+        let size = level * (1.0 + depth * (std.f64.TAU * s.tone).sin())
+        let (sin, cos) = (std.f64.TAU * s.turns).sin_cos()
+        re[i] = (0.02 * a + size * cos).to_f32()
+        im[i] = (0.02 * b + size * sin).to_f32()
+    }
+}
+
+/// How loud `hz` is in the last fifth of a second, and how loud everything is.
+priv fn loudness(xs: [f32], hz: f64) -> (f64, f64) {
+    let from = xs.len() - 9_600
+    let a: f64 = 0.0
+    let b: f64 = 0.0
+    let all: f64 = 0.0
+    for i in 0..9_600u64 {
+        let (s, c) = (std.f64.TAU * hz * i.to_f64() / 48_000.0).sin_cos()
+        let x = xs[from + i].to_f64()
+        a += x * c
+        b += x * s
+        all += x * x
+    }
+    (2.0 * a.hypot(b) / 9_600.0, (all / 9_600.0).sqrt())
+}
+
+test "a voice is clear and equally loud near and far, and even when the station sits off its channel" {
+    for (level, drift) in [(0.4f64, 0.0f64), (0.01, 0.0), (0.05, 5_000.0), (0.05, -5_000.0)] {
+        let rx = Receiver.new(RATE, 300_000.0)?
+        let out: Vec<f32> = []
+        let re: Vec<f32> = Vec.filled(1_024_000, 0.0)
+        let im: Vec<f32> = Vec.filled(1_024_000, 0.0)
+        let sky = Sky {}
+        sky.fill(mut re, mut im, 300_000.0 + drift, level)
+        rx.push(re, im, mut out)
+        let (tone, all) = loudness(out, 1000.0)
+        assert rx.open() && (tone - 0.56).abs() < 0.05
+        // The rest is noise.
+        assert (all * all - tone * tone / 2.0) < 0.1 * tone * tone
+    }
+}
+
+test "without a voice there is silence, as long as the voice was" {
+    let rx = Receiver.new(RATE, 300_000.0)?
+    let re: Vec<f32> = Vec.filled(1_024_000, 0.0)
+    let im: Vec<f32> = Vec.filled(1_024_000, 0.0)
+    let sky = Sky {}
+    let out: Vec<f32> = []
+    sky.fill(mut re, mut im, 0.0, 0.0)
+    rx.push(re, im, mut out)
+    assert !rx.open() && out.len() > 23_000 && out.len() <= 24_000
+    for x in out { assert x == 0.0 }
+    // A strong voice two channels away is somebody else's.
+    sky.fill(mut re, mut im, 350_000.0, 0.3)
+    rx.push(re, im, mut out)
+    assert !rx.open()
+    sky.fill(mut re, mut im, 300_000.0, 0.05)
+    rx.push(re, im, mut out)
+    assert rx.open()
+    // It ends: no burst of noise, and quiet within the second.
+    let before = out.len()
+    sky.fill(mut re, mut im, 0.0, 0.0)
+    rx.push(re, im, mut out)
+    rx.push(re, im, mut out)
+    assert !rx.open()
+    for x in out.view_of()[before + 6_000..] { assert x.abs() < 0.001 }
+}

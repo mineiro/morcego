@@ -6,6 +6,33 @@ namespace morcego.book
 pub struct Book {
     pub found: Vec<morcego.find.Found> = []
     pub knots: Vec<u32> = []
+    /// Aircraft channels where someone spoke, the latest last.
+    pub voices: Vec<morcego.find.Found> = []
+}
+
+/// Channels to keep in `voices`.
+priv const MOST_VOICES: u64 = 20
+
+/// Someone speaks on this channel, `db` above the noise. Returns whether that is new.
+pub fn Book.voice(mut b: Book, hz: u32, db: f32) -> bool {
+    for v in mut b.voices {
+        if v.hz == hz {
+            v.db = std.f32.max(v.db, db)
+            return false
+        }
+    }
+    if b.voices.len() == MOST_VOICES { b.voices = b.voices.view_of()[1..].to_vec() }
+    b.voices.push(morcego.find.Found { hz, db })
+    true
+}
+
+/// What was heard in a band, besides the knots.
+pub fn Book.heard(b: Book, band: morcego.dial.Band) -> Vec<morcego.find.Found> { match band { .Fm => b.found.clone(), .Air => b.voices.clone() } }
+
+pub fn Book.knots_in(b: Book, band: morcego.dial.Band) -> Vec<u32> {
+    let out = b.knots.clone()
+    out.retain { k => morcego.dial.of(k) == band }
+    out
 }
 
 pub fn Book.knotted(b: Book, hz: u32) -> bool { b.knots.any({ k => k == hz }) }
@@ -17,17 +44,17 @@ pub fn Book.knot(mut b: Book, hz: u32) -> bool {
     !had
 }
 
-/// Every station in the book, lowest first.
-pub fn Book.all(b: Book) -> Vec<u32> {
-    let out: Vec<u32> = b.knots.clone()
-    for f in b.found { if !b.knotted(f.hz) { out.push(f.hz) } }
+/// Every station of a band in the book, lowest first.
+pub fn Book.all(b: Book, band: morcego.dial.Band) -> Vec<u32> {
+    let out = b.knots_in(band)
+    for f in b.heard(band) { if !b.knotted(f.hz) { out.push(f.hz) } }
     out.sort()
     out
 }
 
-/// The next station above `hz`, or below it, going round at the ends.
+/// The next station of the same band above `hz`, or below it, going round at the ends.
 pub fn Book.next(b: Book, hz: u32, up: bool) -> Option<u32> {
-    let all = b.all()
+    let all = b.all(morcego.dial.of(hz))
     if all.is_empty() { return .None }
     let best = if up { all[0] } else { all[all.len() - 1] }
     for s in all {

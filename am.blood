@@ -1,0 +1,170 @@
+/// Aircraft voices: IQ samples in, 48 kHz audio out, silent while nobody speaks. Pure code.
+namespace morcego.am
+
+/// The channel comes out of the first filter at no less than this.
+priv const MIN_CHANNEL_RATE: u64 = 48_000
+priv const FIRST_CUTOFF_HZ: f64 = 26_000.0
+priv const FIRST_EDGE_HZ: f64 = 26_000.0
+/// Wide enough for ground stations that share a channel by sitting up to 7.5 kHz off it.
+priv const VOICE_CHANNEL_HZ: f64 = 8_000.0
+priv const VOICE_EDGE_HZ: f64 = 4_000.0
+/// Speech on the radio has nothing above this.
+priv const AUDIO_CUTOFF_HZ: f64 = 3_600.0
+priv const AUDIO_EDGE_HZ: f64 = 1_200.0
+priv const FULL_LEVEL: f32 = 0.8
+
+/// The squelch decides on 50 ms at a time, before any of it is heard.
+priv const FFT: u64 = 128
+priv const WINDOW_S: f64 = 0.05
+/// Someone speaks when the channel is this far above the noise around it, until it drops below the other.
+priv const OPEN_DB: f32 = 6.0
+priv const CLOSE_DB: f32 = 3.5
+/// How much of the channel to compare, and how much around it.
+priv const CORE_HZ: f64 = 6_000.0
+priv const AROUND_HZ: f64 = 16_000.0
+/// Windows without a voice before it counts as quiet: half a second.
+priv const PATIENCE: u64 = 10
+
+pub struct Receiver {
+    priv step: f64
+    priv turns: f64
+    priv first_re: morcego.fm.Fir
+    priv first_im: morcego.fm.Fir
+    priv channel_re: morcego.fm.Fir
+    priv channel_im: morcego.fm.Fir
+    priv rate: f64
+    priv window: u64
+    /// Samples of the channel that don't fill a window yet.
+    priv re: Vec<f32> = []
+    priv im: Vec<f32> = []
+    priv heard: bool = false
+    /// Windows since the last voice.
+    priv silence: u64 = PATIENCE
+    /// Strength of the carrier.
+    priv carrier: f32 = 0.0
+    /// Fades the sound in and out over 5 ms, so the squelch doesn't click.
+    priv gate: f32 = 0.0
+    priv speed: f64 = 1.0
+    priv stretch: morcego.fm.Stretch = morcego.fm.Stretch {}
+    priv resampler: audio.MonoResampler
+    priv audio: morcego.fm.Fir
+    priv dc: f32 = 0.0
+}
+
+/// Receives the channel `offset_hz` from the centre of samples taken at `rate`.
+pub fn Receiver.new(rate: u32, offset_hz: f64) -> Receiver fails { morcego.fm.Error } {
+    let r = rate.to_f64()
+    if rate.to_u64() < MIN_CHANNEL_RATE { fail .BadRate }
+    if offset_hz.abs() + 12_500.0 > r / 2.0 { fail .OutOfBand }
+    let every = morcego.fm.decimation(rate, MIN_CHANNEL_RATE)
+    let cr = (rate.to_u64() / every).to_f64()
+    Receiver {
+        step: -offset_hz / r
+        turns: 0.0
+        first_re: morcego.fm.Fir.lowpass(r, FIRST_CUTOFF_HZ, FIRST_EDGE_HZ, every)
+        first_im: morcego.fm.Fir.lowpass(r, FIRST_CUTOFF_HZ, FIRST_EDGE_HZ, every)
+        channel_re: morcego.fm.Fir.lowpass(cr, VOICE_CHANNEL_HZ, VOICE_EDGE_HZ, 1)
+        channel_im: morcego.fm.Fir.lowpass(cr, VOICE_CHANNEL_HZ, VOICE_EDGE_HZ, 1)
+        rate: cr
+        window: (cr * WINDOW_S).to_u64() / FFT * FFT
+        resampler: audio.MonoResampler.new(cr.to_u32(), morcego.fm.AUDIO_RATE)
+        audio: morcego.fm.Fir.lowpass(morcego.fm.AUDIO_RATE.to_f64(), AUDIO_CUTOFF_HZ, AUDIO_EDGE_HZ, 1)
+    }
+}
+
+pub fn Receiver.set_speed(mut r: Receiver, speed: f64) { r.speed = std.f64.clamp(speed, 0.5, 2.0) }
+
+/// Samples of the channel that haven't become sound yet.
+pub fn Receiver.pending(r: Receiver) -> u64 { r.re.len() }
+
+/// Starts with silence, so that at least `pending` samples are on their way.
+pub fn Receiver.owe(mut r: Receiver, pending: u64) {
+    if pending <= r.re.len() { return }
+    let zeros: Vec<f32> = Vec.filled(pending - r.re.len(), 0.0)
+    let re = zeros.clone()
+    let im = zeros
+    re.append_cloned(r.re)
+    im.append_cloned(r.im)
+    r.re = re
+    r.im = im
+}
+
+/// Whether someone is speaking, or was half a second ago.
+pub fn Receiver.open(r: Receiver) -> bool { r.silence < PATIENCE }
+
+/// How far the middle of the channel rises above the noise around it, in dB.
+priv fn Receiver.height(r: Receiver) -> f32 fails { morcego.spectrum.Error } {
+    let avg = morcego.spectrum.Averager.new(FFT)?
+    let at: u64 = 0
+    while at < r.window {
+        avg.add(r.re.view_of()[at..], r.im.view_of()[at..])?
+        at += FFT
+    }
+    let db = avg.to_db()
+    let bin = r.rate / FFT.to_f64()
+    let middle = FFT / 2
+    let around = (AROUND_HZ / bin).to_u64()
+    let core = (CORE_HZ / bin).to_u64()
+    let floor = morcego.spectrum.noise_floor(db.view_of()[middle - around..middle + around + 1])
+    let power: f64 = 0.0
+    for i in middle - core..middle + core + 1 { power += std.f64.pow(10.0, (db[i] - floor).to_f64() / 10.0) }
+    (10.0 * std.f64.log10(power / (2 * core + 1).to_f64())).to_f32()
+}
+
+/// Takes the next samples, in blocks of any size, and appends the audio they complete to `out`. It
+/// comes 50 ms at a time.
+pub fn Receiver.push(mut r: Receiver, re: [f32], im: [f32], mut out: Vec<f32>) {
+    let mixed_re: Vec<f32> = []
+    let mixed_im: Vec<f32> = []
+    morcego.fm.shift(re, im, r.step, mut r.turns, mut mixed_re, mut mixed_im)
+    r.first_re.push(mixed_re, mut r.re)
+    r.first_im.push(mixed_im, mut r.im)
+    let wide: Vec<f32> = []
+    while r.re.len() >= r.window {
+        let height: Option<f32> = try r.height()
+        r.heard = (height ?? 0.0) > (if r.heard { CLOSE_DB } else { OPEN_DB })
+        r.silence = if r.heard { 0 } else { std.num.min(r.silence + 1, PATIENCE) }
+        r.voice(mut wide)
+        let left = r.re.len() - r.window
+        for i in 0..left {
+            r.re[i] = r.re[r.window + i]
+            r.im[i] = r.im[r.window + i]
+        }
+        r.re.truncate(left)
+        r.im.truncate(left)
+    }
+    let narrow: Vec<f32> = []
+    morcego.fm.resample(mut r.resampler, wide, mut narrow)
+    let first = out.len()
+    r.audio.push(narrow, mut out)
+    // Nothing below about 200 Hz is speech.
+    for i in first..out.len() {
+        r.dc += 0.026 * (out[i] - r.dc)
+        out[i] = std.f32.clamp(out[i] - r.dc, -1.0, 1.0)
+    }
+}
+
+/// Turns one window of the channel into sound: the voice is how the carrier's strength wavers.
+priv fn Receiver.voice(mut r: Receiver, mut wide: Vec<f32>) {
+    let chan_re: Vec<f32> = []
+    let chan_im: Vec<f32> = []
+    r.channel_re.push(r.re.view_of()[..r.window], mut chan_re)
+    r.channel_im.push(r.im.view_of()[..r.window], mut chan_im)
+    let sizes: Vec<f32> = Vec.with_capacity(chan_re.len())
+    let sum: f64 = 0.0
+    for i in 0..chan_re.len() {
+        let size = (chan_re[i] * chan_re[i] + chan_im[i] * chan_im[i]).sqrt()
+        sum += size.to_f64()
+        sizes.push(size)
+    }
+    let mean = std.f32.max((sum / std.num.max(sizes.len(), 1).to_f64()).to_f32(), 1.0e-9)
+    // Aircraft are near and far, so every carrier is made equally loud.
+    let was = if r.gate == 0.0 { mean } else { r.carrier }
+    r.carrier = mean
+    let fade = (1.0 / (0.005 * r.rate)).to_f32()
+    for i in 0..sizes.len() {
+        let carrier = was + (mean - was) * i.to_f32() / sizes.len().to_f32()
+        r.gate = std.f32.clamp(r.gate + (if r.heard { fade } else { -fade }), 0.0, 1.0)
+        r.stretch.push((sizes[i] / carrier - 1.0) * FULL_LEVEL * r.gate, r.speed, mut wide)
+    }
+}

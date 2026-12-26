@@ -4,7 +4,7 @@ namespace morcego.agent
 
 bundle Local = { std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Unix }
 
-priv const GUIDE: str = "Morcego is an FM radio on the user's computer, with a real antenna. The user hears what it plays; you can't. Start with `status`. `scan` finds what is on the air. Changing the station or replaying is heard by everyone listening, and the window shows that it was you. Frequencies are in MHz, like 88.9."
+priv const GUIDE: str = "Morcego is a radio for FM stations and aircraft voices on the user's computer, with a real antenna. The user hears what it plays; you can't. Start with `status`. `scan` finds what is on the air. Changing the station or replaying is heard by everyone listening, and the window shows that it was you. Frequencies are in MHz, like 88.9."
 
 /// How long the window gets to start the radio.
 priv const START_NS: u64 = 12_000_000_000
@@ -29,6 +29,10 @@ pub struct Report {
     pub signal_db: Option<f64> = .None
     pub muted: bool = false
     pub scanning: bool = false
+    /// Hunting for voices among aircraft. While `scanning` too, there is none yet.
+    pub hunting: bool = false
+    /// There is nothing to hear on this aircraft channel now.
+    pub quiet: bool = false
     pub replaying: bool = false
     /// Who chose the station.
     @std.Json(omit_empty: true)
@@ -36,6 +40,8 @@ pub struct Report {
     pub listeners: u64 = 0
     /// What the last scan found.
     pub stations: Vec<Station> = []
+    /// Aircraft channels where someone was heard speaking.
+    pub voices: Vec<Station> = []
     /// Frequencies the user marked as favourites.
     pub favourites: Vec<f64> = []
 }
@@ -53,7 +59,7 @@ priv struct PlayArgs { mhz: f64 }
 
 @derive(Copy, std.Json)
 @std.Json(deny_unknown_fields)
-priv struct MuteArgs { on: bool }
+priv struct SwitchArgs { on: bool }
 
 @derive(Copy, std.Json)
 @std.Json(deny_unknown_fields)
@@ -69,7 +75,7 @@ priv fn tool(s: Sign) -> mcp.Tool fails { mcp.Error } {
         .with_annotations(mcp.Tool.Annotations { read_only_hint: .Some(s.reads), destructive_hint: .Some(false), idempotent_hint: .Some(true), open_world_hint: .Some(false) })
 }
 
-priv const MHZ: str = "{\"type\":\"number\",\"minimum\":64,\"maximum\":108,\"description\":\"Station frequency in MHz, like 88.9\"}"
+priv const MHZ: str = "{\"type\":\"number\",\"minimum\":64,\"maximum\":137,\"description\":\"Frequency in MHz: FM stations from 64 to 108, like 88.9, or aircraft from 118 to 136.975, like 121.5\"}"
 
 pub fn catalog() -> mcp.Catalog fails { mcp.Error } {
     mcp.Catalog.new(mcp.Catalog.Spec { tools: [
@@ -78,17 +84,20 @@ pub fn catalog() -> mcp.Catalog fails { mcp.Error } {
         tool(Sign { name: "play", title: "Play a station", about: "Tune to a station. If the radio is off, this opens Morcego's window, which plays it until the user closes it. The answer says how well the station comes in.", properties: "\"mhz\":$MHZ", required: "\"mhz\"" })?,
         tool(Sign { name: "replay", title: "Hear again", about: "Play again what was on the air up to 8 seconds ago, for the user to hear, then return to live. `mhz` can be another station within about 1 MHz of the one playing. Answers when the replay is over.", properties: "\"seconds_ago\":{\"type\":\"number\",\"exclusiveMinimum\":0,\"maximum\":8},\"seconds\":{\"type\":\"number\",\"exclusiveMinimum\":0,\"maximum\":30,\"description\":\"How long to replay; as long as seconds_ago if left out\"},\"mhz\":$MHZ", required: "\"seconds_ago\"" })?,
         tool(Sign { name: "mute", title: "Mute", about: "Silence the radio, or bring the sound back, without changing the station.", properties: "\"on\":{\"type\":\"boolean\",\"description\":\"true for silence\"}", required: "\"on\"" })?,
+        tool(Sign { name: "hunt", title: "Hunt for aircraft", about: "Sweep the aircraft band, 118 to 137 MHz, until someone speaks, stay until they are done, and go on. It starts in the background: ask `status` later what it found. Playing a station also ends it.", properties: "\"on\":{\"type\":\"boolean\",\"description\":\"false to stop hunting\"}", required: "\"on\"" })?,
         tool(Sign { name: "stop", title: "Stop the radio", about: "Turn the radio off for everyone listening. To be quiet for a while, mute instead." })?,
     ] })?
 }
 
-priv fn to_mhz(hz: u32) -> f64 { (hz.to_f64() / 1.0e4).round() / 100.0 }
+priv fn to_mhz(hz: u32) -> f64 { (hz.to_f64() / 1.0e3).round() / 1000.0 }
 priv fn tenth(x: f32) -> f64 { (x.to_f64() * 10.0).round() / 10.0 }
 
-/// The station's frequency in Hz, on the 0.01 MHz grid.
+/// The station's frequency in Hz, to the kHz.
 priv fn to_hz(mhz: f64) -> u32 fails { morcego.client.Error } {
-    if !(mhz >= 64.0 && mhz <= 108.0) { fail morcego.client.Error.Refused { why: "FM stations are from 64 to 108 MHz" } }
-    ((mhz * 100.0).round() * 1.0e4).to_u32()
+    let hz = if mhz > 0.0 && mhz < 1000.0 { (mhz * 1.0e3).round().to_u32() * 1000 } else { 0 }
+    if !morcego.dial.covers(hz) { fail morcego.client.Error.Refused { why: "FM stations are from 64 to 108 MHz, and aircraft from 118 to 136.975 MHz" } }
+    // Channels are 25 kHz apart, and callers may round them.
+    match morcego.dial.of(hz) { .Fm => hz, .Air => morcego.dial.Band.Air.snap(hz.to_f64()) }
 }
 
 priv fn list(found: Vec<morcego.find.Found>) -> Vec<Station> {
@@ -102,7 +111,7 @@ priv fn report(place: morcego.helper.Place, name: str) -> Report needs { Local }
     let book = morcego.book.load(place)
     let favourites: Vec<f64> = []
     for k in book.knots { favourites.push(to_mhz(k)) }
-    let out = Report { playing: false, stations: list(book.found), favourites }
+    let out = Report { playing: false, stations: list(book.found), voices: list(book.voices), favourites }
     let .Some(line) = morcego.client.connect(place, name, false)? else { return out }
     defer morcego.client.Line.close(move line)
     let s = line.ask(.Status)?
@@ -111,6 +120,8 @@ priv fn report(place: morcego.helper.Place, name: str) -> Report needs { Local }
     out.mhz = .Some(to_mhz(s.station_hz))
     out.muted = s.muted
     out.scanning = s.scanning
+    out.hunting = s.hunting
+    out.quiet = s.quiet
     out.replaying = s.echo.is_some()
     out.chosen_by = .Some(s.tuned_by.clone())
     out.listeners = s.listeners
@@ -205,11 +216,21 @@ pub fn answer(place: morcego.helper.Place, name: str, call: mcp.Tool.Call) -> mc
             },
             "replay" => mcp.Tool.Result.structured(replay(place, name, call.decode<ReplayArgs>()?)?)?,
             "mute" => {
-                let a = call.decode<MuteArgs>()?
+                let a = call.decode<SwitchArgs>()?
                 {
                     let line = reach(place, name)?
                     defer morcego.client.Line.close(move line)
                     let _ = line.ask(.Mute { on: a.on })?
+                }
+                mcp.Tool.Result.structured(report(place, name)?)?
+            },
+            "hunt" => {
+                let a = call.decode<SwitchArgs>()?
+                {
+                    let line = reach(place, name)?
+                    defer morcego.client.Line.close(move line)
+                    let s = line.ask(.Hunt { on: a.on })?
+                    if a.on && s.muted { let _ = line.ask(.Mute { on: false })? }
                 }
                 mcp.Tool.Result.structured(report(place, name)?)?
             },

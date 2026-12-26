@@ -57,7 +57,7 @@ test "a click tunes to the signal under it, and on the band map to the station n
     let _ = r.send(mouse(0, x, r.t.plan.stage_y + 12, true))
     assert r.asked() == [.Tune { station_hz: 97_500_000 }]
     r.t.app.book.found.push(morcego.find.Found { hz: 88_900_000, db: 40.0 })
-    let _ = r.send(mouse(0, (morcego.paint.on_map(88_900_000.0) * 119.0).to_u64() + 1, r.t.plan.map_y))
+    let _ = r.send(mouse(0, (morcego.paint.on_map(88_900_000.0, .Fm) * 119.0).to_u64() + 1, r.t.plan.map_y))
     assert r.asked() == [.Tune { station_hz: 88_900_000 }]
     // The number and the keys aren't for clicking.
     let _ = r.send(mouse(0, 4, 2))

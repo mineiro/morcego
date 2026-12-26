@@ -119,7 +119,7 @@ test "space mutes, and a muted radio looks it" {
 
 test "the first run is silent until a station is chosen" {
     let r = rig(.None)
-    assert r.pane.app.outbox[1] is .Play { muted: .Some(true), .. }
+    assert r.pane.app.outbox[1] is .Join { muted: true, .. }
     r.pane.app.outbox.clear()
     r.confirm(98_000_000, 97_700_000, true)
     // It looks for stations by itself, and waits by the strongest.
@@ -143,7 +143,7 @@ test "trouble is explained, and space tries again" {
     r.pane.app.hear(.Refused { why: "no dongle" })
     assert r.pane.app.caption() == "no dongle. space to try again."
     r.input(.Key { key: .Space })
-    assert (r.pane.app.radio is .Waking) && (r.pane.app.outbox[1] is .Play { station_hz: 98_300_000, muted: .Some(false), .. })
+    assert (r.pane.app.radio is .Waking) && (r.pane.app.outbox[1] is .Join { station_hz: 98_300_000, muted: false })
 }
 
 test "someone else's choice is shown and followed" {
@@ -179,7 +179,7 @@ test "a scan fills the map as it goes, and escape ends it" {
     assert r.pane.app.playing_hz().is_none() && r.pane.app.caption() == "calling across the band."
     r.pane.app.hear(.Finds { reached_hz: 90_000_000, stations: [spot(88_900_000, 40.0)], done: false })
     // 80.0 didn't answer this time; 101.3 hasn't been asked yet.
-    assert r.pane.app.book.all() == [88_900_000u32, 101_300_000] && r.pane.app.caption().contains("1 answered") && !r.pane.app.unsaved
+    assert r.pane.app.book.all(.Fm) == [88_900_000u32, 101_300_000] && r.pane.app.caption().contains("1 answered") && !r.pane.app.unsaved
     r.pane.app.outbox.clear()
     r.input(.Key { key: .Escape })
     assert r.pane.app.outbox == [morcego.wire.Request.Tune { station_hz: 98_300_000 }]
@@ -192,7 +192,7 @@ test "the band map catches clicks near a station, and shift with an arrow goes t
     r.pane.app.book.found = [spot(88_900_000, 40.0), spot(101_300_000, 9.0)]
     let y = HEAD_H + 10.0
     // 5 points to the right of 88.9.
-    let x = (morcego.paint.on_map(88_900_000.0) * W.to_f64()).to_f32() + 5.0
+    let x = (morcego.paint.on_map(88_900_000.0, .Fm) * W.to_f64()).to_f32() + 5.0
     r.input(.Move { x, y })
     assert r.pane.app.surveyed_hz == .Some(88_900_000) && r.pane.app.pointed_hz.is_none()
     r.input(.Down { x, y })
@@ -266,5 +266,37 @@ test "t goes through the themes, starting with the one that isn't on" {
         assert r.pane.app.theme is .System
         r.pane.app.dress(!day, .None)
         assert r.pane.app.look.day != day
+    }
+}
+
+test "b goes to the aircraft and back, hunting the first time" {
+    let r = playing()
+    r.type_in("b")
+    assert r.pane.app.outbox == [.Tune { station_hz: 121_500_000 }, .Hunt { on: true }]
+    r.pane.app.outbox.clear()
+    let s = morcego.wire.State { playing: true, station_hz: 121_500_000, centre_hz: 121_200_000, listeners: 1, tuned_by: NAME, scanning: true, hunting: true, quiet: true }
+    r.pane.app.hear(.State { state: s.clone() })
+    assert r.pane.app.caption().contains("hunting") && r.pane.app.playing_hz().is_none() && r.pane.app.reached_hz.is_none()
+    // It lands, and someone speaks.
+    s.scanning = false
+    s.quiet = false
+    s.station_hz = 118_025_000
+    s.centre_hz = 118_787_500
+    r.pane.app.hear(.State { state: s.clone() })
+    let db: Vec<f32> = Vec.filled(morcego.play.BINS, -90.0)
+    r.pane.app.hear(.Row { row: morcego.wire.Row.new(118_787_500, 118_025_000, false, 1, db) })
+    assert r.pane.app.number() == "118.025" && r.pane.app.playing_hz() == .Some(118_025_000)
+    assert r.pane.app.book.all(.Air) == [118_025_000u32] && r.pane.app.unsaved && r.pane.app.book.found.is_empty()
+    r.input(.Key { key: .Right })
+    r.type_in("fb")
+    assert r.pane.app.outbox == [.Tune { station_hz: 118_050_000 }, .Hunt { on: false }, .Tune { station_hz: 98_300_000 }]
+}
+
+test "typing finds the band by itself" {
+    for (typed, hz) in [("121.5", 121_500_000u32), ("1215", 121_500_000), ("118025", 118_025_000), ("118.36", 118_350_000), ("889", 88_900_000), ("1008", 100_800_000)] {
+        let r = playing()
+        r.type_in(typed)
+        r.input(.Key { key: .Enter })
+        assert r.pane.app.outbox == [.Tune { station_hz: hz }]
     }
 }

@@ -1,0 +1,86 @@
+/// Hunting for voices: sweep the airband over and over, and stop where someone starts to speak. Pure
+/// code: `play` moves the dongle to `Hunt.centre_hz` and hands over the samples.
+namespace morcego.hunt
+
+priv const GRID_HZ: u32 = 25_000
+priv const CHANNELS: u64 = 760
+priv const STOP_CHANNELS: u64 = 64
+/// FFTs averaged at each stop: 64 ms.
+priv const STOP_FFTS: u64 = 32
+
+/// How high above the noise a voice has to be, and what counts as something being there at all.
+priv const CATCH_DB: f32 = 8.0
+priv const TRACE_DB: f32 = 4.0
+/// A voice stays in its channel. Interference often doesn't.
+priv const APART_DB: f32 = 5.0
+/// A channel has to be silent for this many sweeps before it can be caught, about 5 seconds. What
+/// never stops is interference, or a recording of the weather.
+priv const SILENT_SWEEPS: u8 = 3
+/// More than this many starting at the same instant is one source of interference, not voices.
+priv const MOST_AT_ONCE: u64 = 3
+
+@derive(Copy, Eq, Show)
+pub enum Step {
+    /// Needs more samples from here.
+    Wait
+    /// The dongle should move on.
+    Next
+    Caught { hz: u32 }
+}
+
+pub struct Hunt {
+    priv flow: morcego.spectrum.Flow
+    priv stop: u64 = 0
+    /// Sweeps in a row that each channel has been silent.
+    priv silent: Vec<u8>
+    priv caught: u64 = 0
+}
+
+pub fn Hunt.new() -> Hunt fails { morcego.spectrum.Error } {
+    // One sweep short, so the first only finds out what is always there.
+    Hunt { flow: morcego.spectrum.Flow.new(morcego.play.BINS, STOP_FFTS)?, silent: Vec.filled(CHANNELS, SILENT_SWEEPS - 1) }
+}
+
+priv fn channel_hz(i: u64) -> u32 { morcego.dial.AIR_LOW_HZ + i.to_u32() * GRID_HZ }
+
+/// Where the dongle should be now: between two channels, because of its false signal.
+pub fn Hunt.centre_hz(h: Hunt) -> u32 { channel_hz(h.stop * STOP_CHANNELS + STOP_CHANNELS / 2) - GRID_HZ / 2 }
+
+/// Takes samples heard at `centre_hz`.
+pub fn Hunt.push(mut h: Hunt, re: [f32], im: [f32]) -> Step fails { morcego.spectrum.Error } {
+    let centre = h.centre_hz()
+    let first = h.stop * STOP_CHANNELS
+    // One more at each side, to compare.
+    let heights: Vec<f32> = []
+    h.flow.push(re, im) { db =>
+        if heights.is_empty() {
+            let floor = morcego.spectrum.noise_floor(db)
+            for i in 0..STOP_CHANNELS + 2 {
+                heights.push(morcego.find.height(db, floor, channel_hz(first + i).to_f64() - GRID_HZ.to_f64(), centre.to_f64(), morcego.play.RATE.to_f64()) ?? 0.0)
+            }
+        }
+    }?
+    if heights.is_empty() { return .Wait }
+    h.flow = morcego.spectrum.Flow.new(morcego.play.BINS, STOP_FFTS)?
+    h.stop = if first + STOP_CHANNELS >= CHANNELS { 0 } else { h.stop + 1 }
+    let best: Option<u64> = .None
+    let started: u64 = 0
+    let top: f32 = CATCH_DB
+    for i in 0..std.num.min(STOP_CHANNELS, CHANNELS - first) {
+        let c = first + i
+        let up = heights[i + 1]
+        if up >= CATCH_DB && h.silent[c] >= SILENT_SWEEPS { started += 1 }
+        if up >= top && h.silent[c] >= SILENT_SWEEPS && up > heights[i] + APART_DB && up > heights[i + 2] + APART_DB {
+            best = .Some(c)
+            top = up
+        }
+        h.silent[c] = if up >= TRACE_DB { 0 } else { std.num.min(h.silent[c] + 1, SILENT_SWEEPS) }
+    }
+    let .Some(c) = best else { return .Next }
+    if started > MOST_AT_ONCE { return .Next }
+    h.caught = c
+    .Caught { hz: channel_hz(c) }
+}
+
+/// The hunt goes on. After a voice that `ended`, an answer may come on the same channel at any moment.
+pub fn Hunt.resume(mut h: Hunt, ended: bool) { h.silent[h.caught] = if ended { SILENT_SWEEPS } else { 0 } }

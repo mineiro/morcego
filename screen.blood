@@ -4,9 +4,6 @@ namespace morcego.screen
 /// How this window signs its requests.
 pub const NAME: str = "morcego window"
 
-/// Broadcast stations sit on this grid.
-priv const GRID_HZ: f64 = 100_000.0
-
 /// How close to a station on the band map a click has to be, in points.
 priv const NEAR_PT: f32 = 12.0
 
@@ -67,7 +64,7 @@ pub fn draw(p: Pane, mut v: ui.View<morcego.app.Msg>) {
         }
         v.stack("band", ui.Box { h: .Fixed(BAND_H) }) { mut v =>
             v.image("map", ui.Size { w: vp.w, h: morcego.paint.MAP_H.to_f32() }, art.map)
-            v.describe(0, "the whole band, ${a.book.found.len()} stations found")
+            v.describe(0, "the whole band, ${a.book.heard(morcego.dial.of(a.station_hz)).len()} stations found")
             map_labels(a, mut v, quiet, plain)
         }
         v.on_input({ (move e: ui.InputEvent) -> ui.Reply<morcego.app.Msg> => match e.kind {
@@ -99,7 +96,7 @@ pub fn draw(p: Pane, mut v: ui.View<morcego.app.Msg>) {
             while mark < a.view.lo + a.view.span {
                 // The frequency under the pointer covers its neighbours.
                 if pointed == 0 || (a.view.across(mark) - a.view.across(pointed.to_f64())).abs() * vp.w.to_f64() > 44.0 {
-                    ruler_mark(mut v, i, a.view.across(mark), std.text.fmt_f64_fixed(mark / 1.0e6, if step < GRID_HZ { 2 } else { 1 }), quiet)
+                    ruler_mark(mut v, i, a.view.across(mark), morcego.dial.mhz(mark.round().to_u32()), quiet)
                 }
                 mark += step
                 i += 1
@@ -123,7 +120,9 @@ pub fn draw(p: Pane, mut v: ui.View<morcego.app.Msg>) {
         } })
         v.row("foot", ui.Box { h: .Fill, pad: ui.Insets.xy(28.0, 0.0), gap: 22.0, align: .Center }) { mut v =>
             let hush = if a.state.playing && !a.state.muted { "mute" } else { "listen" }
-            for (k, what) in [("← →", "step"), ("⇧← →", "next station"), ("0-9", "go to"), ("f", "find"), ("k", "knot"), ("hold r", "again"), ("space", hush), ("t", "theme")] {
+            for (k, what) in [("← →", "step"), ("⇧← →", "next station"), ("0-9", "go to"), ("f", a.find_word()), ("b", a.cross_word()), ("k", "knot"), ("hold r", "again"), ("space", hush), ("t", "theme")] {
+                // The smallest window has no room for the last one.
+                if k == "t" && vp.w < 880.0 { continue }
                 v.row(k, ui.Box { w: .Hug, gap: 8.0 }) { mut v =>
                     v.text("k", k, plain)
                     v.text("w", what, quiet)
@@ -141,6 +140,7 @@ pub fn draw(p: Pane, mut v: ui.View<morcego.app.Msg>) {
     v.key(.Left, ui.Mods { shift: true }, .Leap { up: false })
     v.key(.Right, ui.Mods { shift: true }, .Leap { up: true })
     v.key(.Char { ch: 'f' }, none, .Find)
+    v.key(.Char { ch: 'b' }, none, .Cross)
     v.key(.Char { ch: 'k' }, none, .Knot)
     v.key(.Char { ch: 'r' }, none, .Again)
     v.key(.Char { ch: 't' }, none, .Dress)
@@ -154,10 +154,13 @@ pub fn draw(p: Pane, mut v: ui.View<morcego.app.Msg>) {
 priv fn map_labels(a: morcego.app.App, mut v: ui.View<morcego.app.Msg>, quiet: ui.StyleId, plain: ui.StyleId) {
     let w = v.vp().w
     let taken: Vec<f32> = []
+    let band = morcego.dial.of(a.station_hz)
+    // Aircraft channels have longer names.
+    let (half, apart): (f32, f32) = if band is .Air { (24.0, 54.0) } else { (15.0, 34.0) }
     for hz in a.named() {
-        let x = std.f32.clamp((morcego.paint.on_map(hz.to_f64()) * w.to_f64()).to_f32(), 22.0, w - 26.0)
-        if taken.any({ t => (t - x).abs() < 34.0 }) { continue }
-        v.col_ix(taken.len(), ui.Box { pad: ui.Insets { left: x - 15.0, top: morcego.paint.MAP_H.to_f32() + 2.0, right: 0.0, bottom: 0.0 } }) { mut v =>
+        let x = std.f32.clamp((morcego.paint.on_map(hz.to_f64(), band) * w.to_f64()).to_f32(), half + 7.0, w - half - 11.0)
+        if taken.any({ t => (t - x).abs() < apart }) { continue }
+        v.col_ix(taken.len(), ui.Box { pad: ui.Insets { left: x - half, top: morcego.paint.MAP_H.to_f32() + 2.0, right: 0.0, bottom: 0.0 } }) { mut v =>
             v.text("at", morcego.app.mhz(hz), if hz == a.station_hz || a.surveyed_hz == .Some(hz) { plain } else { quiet })
         }
         taken.push(x)
@@ -169,8 +172,9 @@ priv fn playhead(a: morcego.app.App, mut v: ui.View<morcego.app.Msg>, e: morcego
     let vp = v.vp()
     let at = a.view.across(e.station_hz.to_f64())
     if at < 0.0 || at > 1.0 { return }
-    let left = std.f32.max(0.0, (a.view.across(e.station_hz.to_f64() - morcego.fm.HALF_CHANNEL_HZ) * vp.w.to_f64()).to_f32())
-    let right = (a.view.across(e.station_hz.to_f64() + morcego.fm.HALF_CHANNEL_HZ) * vp.w.to_f64()).to_f32()
+    let half = morcego.dial.of(e.station_hz).half_channel()
+    let left = std.f32.max(0.0, (a.view.across(e.station_hz.to_f64() - half) * vp.w.to_f64()).to_f32())
+    let right = (a.view.across(e.station_hz.to_f64() + half) * vp.w.to_f64()).to_f32()
     let ink = v.style(ui.Style { overlay: true, blocks_input: false, bg: .Some(ui.Color.from_rgb(a.look.accent, 1.0)) })
     let word = v.style(ui.Style { color: .Some(ui.Color.from_rgb(a.look.accent, 1.0)), font: mono() })
     let i: u64 = 0
@@ -187,7 +191,7 @@ priv fn ruler_mark(mut v: ui.View<morcego.app.Msg>, i: u64, across: f64, text: s
     let w = v.vp().w
     let x = (across * w.to_f64()).to_f32()
     if x < 24.0 || x > w - 24.0 { return }
-    v.col_ix(i, ui.Box { pad: ui.Insets { left: x - 15.0, top: morcego.paint.SPECTRUM_H.to_f32() + 2.0, right: 0.0, bottom: 0.0 } }) { mut v =>
+    v.col_ix(i, ui.Box { pad: ui.Insets { left: x - text.len().to_f32() * 3.7, top: morcego.paint.SPECTRUM_H.to_f32() + 2.0, right: 0.0, bottom: 0.0 } }) { mut v =>
         v.text("at", text, style)
     }
 }

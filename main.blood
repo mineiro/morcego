@@ -52,7 +52,7 @@ pub enum Command {
         @cli.Command(positional: true, help: "File to read")
         file: str
     }
-    /// Turn an FM station in a .cu8 file into a WAV file.
+    /// Turn a station in a .cu8 file into a WAV file.
     Demod {
         @cli.Command(short: "f", help: "Centre frequency of the capture in Hz")
         freq: u32
@@ -67,11 +67,11 @@ pub enum Command {
         @cli.Command(positional: true, help: "WAV file to write")
         wav: str
     }
-    /// Play an FM station until Ctrl-C. If Morcego is already playing, join in and change the station.
+    /// Play a station until Ctrl-C. If Morcego is already playing, join in and change the station.
     Play {
         @cli.Command(positional: true, help: "Station frequency in Hz")
         station: u32
-        @cli.Command(short: "g", help: "Tuner gain in dB; 30 unless already playing")
+        @cli.Command(short: "g", help: "Tuner gain in dB; 30 for FM and 40 for aircraft unless you pick one")
         gain: Option<f64>
         @cli.Command(short: "s", help: "Stop after this many seconds")
         seconds: Option<u32>
@@ -85,7 +85,12 @@ pub enum Command {
         @cli.Command(positional: true, help: "Station frequency in Hz")
         station: u32
     }
-    /// Find stations across the whole band. If something is playing, it pauses for about 4 seconds.
+    /// Hunt for aircraft voices until Ctrl-C: sweep the airband, stop where someone speaks, and go on.
+    Hunt {
+        @cli.Command(short: "s", help: "Stop after this many seconds")
+        seconds: Option<u32>
+    }
+    /// Find FM stations. If something is playing, it pauses for about 4 seconds.
     Scan {
         @cli.Command(help: "Print them as JSON")
         json: bool
@@ -177,8 +182,8 @@ priv const DEMOD_BLOCK: u64 = 65_536
 
 pub fn demod(file: str, wav: str, s: Station) needs { std.sys.Fs, std.sys.Stdio } fails { Invalid, std.sys.IoError } {
     if s.deemphasis == 0 { fail Invalid { why: "de-emphasis must be above 0" } }
-    let rx = try { morcego.fm.Receiver.new(s.rate, s.tune.to_f64() - s.freq.to_f64(), s.deemphasis.to_f64())? } catch {
-        morcego.fm.Error.BadRate => fail Invalid { why: "${s.rate} S/s is too slow for an FM station" },
+    let rx = try { morcego.tuner.Receiver.new(s.rate, s.freq, s.tune, s.deemphasis.to_f64())? } catch {
+        morcego.fm.Error.BadRate => fail Invalid { why: "${s.rate} S/s is too slow for this station" },
         morcego.fm.Error.OutOfBand => fail Invalid { why: "${mhz(s.tune.to_f64())} MHz is outside this capture" },
     }
     let bytes = std.sys.Fs.read(file)?
@@ -252,6 +257,40 @@ pub fn play(o: Listen) needs { Local } fails { Invalid, morcego.client.Error, st
     warn_if_clipped(last.clipped)
 }
 
+/// Prints a line for every voice.
+pub fn hunt(seconds: Option<u32>) needs { Local } fails { Invalid, morcego.client.Error, std.sys.IoError } {
+    let interrupt = std.sys.Signals.open([.Int, .Term])?
+    defer std.sys.Signals.close(move interrupt)?
+    let .Some(line) = morcego.client.connect(place()?, "morcego hunt", true)? else { return }
+    defer morcego.client.Line.close(move line)
+    let _ = if line.ask(.Status)?.playing {
+        line.ask(.Mute { on: false })?
+    } else {
+        line.ask(.Play { station_hz: morcego.dial.EMERGENCY_HZ, gain_tenths: .None, deemphasis_us: .None, device: .None, muted: .Some(false) })?
+    }
+    let _ = line.ask(.Hunt { on: true })?
+    std.sys.Stdio.eprintln("Hunting from 118 to 137 MHz. Press Ctrl-C to stop.")
+
+    let now = std.sys.Clock.now()
+    let until = match seconds { .Some(n) => now + n.to_u64() * 1_000_000_000, .None => std.u64.MAX }
+    let speaking = false
+    while now < until {
+        if std.sys.Signals.try_recv(interrupt)? is .Some(_) { return }
+        let wait = std.num.min(until - now, 60_000_000_000)
+        if line.next(wait, std.sys.Signals.poll_fd(interrupt))? is .Some(.State { state }) {
+            if state.trouble is .Some(why) && !state.playing { fail morcego.client.Error.Refused { why } }
+            if !state.hunting {
+                std.sys.Stdio.eprintln(if state.playing { "${state.tuned_by} ended the hunt." } else { "Stopped." })
+                return
+            }
+            let voice = !state.scanning && !state.quiet
+            if voice && !speaking { std.sys.Stdio.write_out("${morcego.dial.mhz(state.station_hz)} MHz\n")? }
+            speaking = voice
+        }
+        now = std.sys.Clock.now()
+    }
+}
+
 pub fn tune(station: u32) needs { Local } fails { Invalid, morcego.client.Error, std.sys.IoError } {
     let .Some(line) = morcego.client.connect(place()?, "morcego tune", false)? else {
         fail Invalid { why: "nothing is playing; start with `morcego play`" }
@@ -282,7 +321,8 @@ pub fn status(json: bool) needs { Local } fails { Invalid, morcego.client.Error,
     if json {
         std.sys.Stdio.write_out(morcego.wire.encode(s))?
     } else if s.playing {
-        std.sys.Stdio.write_out("Playing ${describe(s)}, chosen by ${s.tuned_by}. ${s.listeners} listening.\n")?
+        let what = if s.hunting && s.scanning { "Hunting for voices" } else { "Playing ${describe(s)}" }
+        std.sys.Stdio.write_out("$what, chosen by ${s.tuned_by}. ${s.listeners} listening.\n")?
     } else {
         std.sys.Stdio.write_out("Nothing is playing.\n")?
     }
@@ -332,6 +372,7 @@ priv fn run(c: Command) needs { morcego.radio.Radio, morcego.speaker.Speaker, mo
         .Demod { freq, tune, rate, deemphasis, file, wav } => demod(file, wav, Station { freq, tune, rate, deemphasis })?,
         .Play { station, gain, seconds, deemphasis, device } => play(Listen { station, gain, seconds, deemphasis, device })?,
         .Tune { station } => tune(station)?,
+        .Hunt { seconds } => hunt(seconds)?,
         .Scan { json } => scan(json)?,
         .Status { json } => status(json)?,
         .Stop => stop()?,

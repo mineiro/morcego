@@ -163,13 +163,13 @@ priv layer morcego.radio.Radio.Whistles(sent: view std.cell.Cell<u64>): morcego.
     fn close(move dev: morcego.radio.Device) { let morcego.radio.Device { .. } = dev }
 }
 
-/// Speakers that notice the pitch of each write, in Hz.
+/// Speakers that notice the pitch of the last sound written, in Hz.
 priv layer morcego.speaker.Speaker.Ear(pitch: view std.cell.Cell<u64>, least: view std.cell.Cell<u64>): morcego.speaker.Speaker {
     fn open(_rate: u32, _cushion: u64) -> morcego.speaker.Output { morcego.speaker.Output { handle: 1 } }
     fn write(_out: morcego.speaker.Output, frames: [f32]) -> u64 {
         let rises: u64 = 0
         for i in 1..std.num.max(frames.len(), 1) { if frames[i - 1] < 0.0 && frames[i] >= 0.0 { rises += 1 } }
-        pitch.set(rises * 48_000 / std.num.max(frames.len(), 1))
+        if !frames.is_empty() { pitch.set(rises * 48_000 / frames.len()) }
         least.set(std.num.min(least.get(), frames.len()))
         frames.len()
     }
@@ -234,4 +234,116 @@ test "a replay is the right moment of the right station, and the present comes b
     assert good.get() == 11
     // The speakers got their share all along.
     assert least.get() > 700
+}
+
+/// An airband with noise, a hum at 127.5 MHz that never stops, and a voice at 127.85 MHz that whistles
+/// 1 kHz from the 7th second to the 9th, and answers itself from the 10th to the 11th.
+priv layer morcego.radio.Radio.Sky(sent: view std.cell.Cell<u64>, at: view std.cell.Cell<u32>): morcego.radio.Radio {
+    fn list() -> Vec<morcego.radio.Info> { [] }
+    fn open(_index: u32) -> morcego.radio.Device { morcego.radio.Device { handle: 1 } }
+    fn configure(_dev: morcego.radio.Device, want: morcego.radio.Settings) -> morcego.radio.Tuned {
+        at.set(want.freq_hz)
+        morcego.radio.Tuned { freq_hz: want.freq_hz, rate_hz: want.rate_hz, gain: want.gain }
+    }
+    fn tune(_dev: morcego.radio.Device, freq_hz: u32) -> u32 {
+        at.set(freq_hz)
+        freq_hz
+    }
+    fn set_gain(_dev: morcego.radio.Device, want: morcego.radio.Gain) -> morcego.radio.Gain { want }
+    fn start(_dev: morcego.radio.Device) -> morcego.radio.Stream { morcego.radio.Stream { handle: 1 } }
+    fn take(_stream: morcego.radio.Stream, mut into: [u8]) -> u64 {
+        let first = sent.get()
+        let seed = first.wrapping_mul(6364136223846793005).wrapping_add(1)
+        for i in 0..into.len() / 2 {
+            let t = (first + i).to_f64() / RATE.to_f64()
+            seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407)
+            let re = 127.5 + ((seed >> 40) & 0xFF).to_f64() / 16.0 - 8.0
+            let im = 127.5 + ((seed >> 50) & 0xFF).to_f64() / 16.0 - 8.0
+            let speaks = (t >= 7.0 && t < 9.0) || (t >= 10.0 && t < 11.0)
+            for (hz, level) in [(127_500_000.0f64, 4.0f64), (127_850_000.0, if speaks { 4.0 + 3.0 * (std.f64.TAU * (1_000.0 * t).fract()).sin() } else { 0.0 })] {
+                let off = hz - at.get().to_f64()
+                if level == 0.0 || off.abs() > 1_000_000.0 { continue }
+                let (s, c) = (std.f64.TAU * (off * t).fract()).sin_cos()
+                re += level * c
+                im += level * s
+            }
+            into[2 * i] = re.to_u8()
+            into[2 * i + 1] = im.to_u8()
+        }
+        sent.set(first + into.len() / 2)
+        into.len()
+    }
+    fn dropped(_stream: morcego.radio.Stream) -> u64 { 0 }
+    fn stop(move stream: morcego.radio.Stream) { let morcego.radio.Stream { .. } = stream }
+    fn close(move dev: morcego.radio.Device) { let morcego.radio.Device { .. } = dev }
+}
+
+test "a hunt lands on a voice, is heard, waits for the answer and goes on" {
+    let desk = morcego.desk.Desk.new()
+    let sent = std.cell.Cell.new<u64>(0)
+    let at = std.cell.Cell.new<u32>(0)
+    let pitch = std.cell.Cell.new<u64>(0)
+    let least = std.cell.Cell.new<u64>(100_000)
+    let turn = std.cell.Cell.new<u64>(0)
+    // Turns that went as they should, in each part of the story.
+    let swept = std.cell.Cell.new<u64>(0)
+    let spoke = std.cell.Cell.new<u64>(0)
+    let waited = std.cell.Cell.new<u64>(0)
+    let wrong = std.cell.Cell.new<u64>(0)
+    let first = morcego.desk.Want { device: 0, station_hz: 121_500_000, gain: .Auto, deemphasis_us: 75, muted: false }
+    desk.want = .Some(first)
+    provide { morcego.radio.Radio.Sky(sent, at), morcego.speaker.Speaker.Ear(pitch, least) } {
+        play(mut desk, first) { mut d =>
+            turn.set(turn.get() + 1)
+            let t = sent.get().to_f64() / RATE.to_f64()
+            let p = pitch.get()
+            let s = d.now.clone()
+            if turn.get() == 3 {
+                assert s.quiet
+                d.hunt = true
+                d.prowling = true
+                d.changed = true
+            }
+            let there = s.station_hz == 127_850_000 && s.hunting && !s.scanning
+            // The hum was there from the start, and is never caught.
+            if s.station_hz == 127_500_000 || (t < 7.0 && p != 0) { wrong.set(wrong.get() + 1) }
+            if t > 1.0 && t < 7.0 && s.scanning && p == 0 { swept.set(swept.get() + 1) }
+            if there && !s.quiet && about(p, 1_000) { spoke.set(spoke.get() + 1) }
+            if there && s.quiet && p == 0 { waited.set(waited.get() + 1) }
+            if t > 14.5 {
+                assert s.scanning && s.hunting && p == 0
+                d.want = .None
+            }
+        }?
+    }
+    assert wrong.get() == 0 && swept.get() > 350
+    // A sweep takes under 2 seconds, so at least 1.2 of these 3 seconds are heard. One of them is the answer.
+    assert spoke.get() > 75 && waited.get() > 60
+    // The speakers got their share all along.
+    assert (desk.now.frames.to_f64() - 14.5 * 48_000.0).abs() < 6_000.0
+}
+
+test "running across aircraft channels never starves the speakers" {
+    let desk = morcego.desk.Desk.new()
+    let sent = std.cell.Cell.new<u64>(0)
+    let at = std.cell.Cell.new<u32>(0)
+    let pitch = std.cell.Cell.new<u64>(0)
+    let least = std.cell.Cell.new<u64>(100_000)
+    let turn = std.cell.Cell.new<u64>(0)
+    let first = morcego.desk.Want { device: 0, station_hz: 121_500_000, gain: .Auto, deemphasis_us: 75, muted: false }
+    desk.want = .Some(first)
+    provide { morcego.radio.Radio.Sky(sent, at), morcego.speaker.Speaker.Ear(pitch, least) } {
+        play(mut desk, first) { mut d =>
+            turn.set(turn.get() + 1)
+            // A new channel every 32 ms.
+            if turn.get() % 2 == 0 && d.want is .Some(w) {
+                d.want = .Some(morcego.desk.Want { station_hz: 121_500_000 + (turn.get() % 20).to_u32() * 25_000, ..w })
+                d.changed = true
+            }
+            if turn.get() == 200 { d.want = .None }
+        }?
+    }
+    let due = sent.get().to_f64() / RATE.to_f64() * 48_000.0
+    // New filters take about 1 ms each time. The speakers have 200 ms in hand.
+    assert (desk.now.frames.to_f64() - due).abs() < 6_000.0
 }

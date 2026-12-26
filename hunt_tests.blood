@@ -1,0 +1,57 @@
+namespace morcego.hunt
+
+/// One sweep of a sky with these voices, as frequency and strength. Returns what was caught.
+priv fn sweep(mut h: Hunt, mut seed: u64, voices: [(u32, f64)], burst: bool = false) -> Vec<u32> fails { morcego.spectrum.Error } {
+    let out: Vec<u32> = []
+    let n: u64 = 4096 * 32
+    loop {
+        let centre = h.centre_hz()
+        let re: Vec<f32> = Vec.with_capacity(n)
+        let im: Vec<f32> = Vec.with_capacity(n)
+        for i in 0..n {
+            seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407)
+            let x = 0.02 * (((seed >> 40) & 0xFFFF).to_f64() / 32_768.0 - 1.0)
+            let y = 0.02 * (((seed >> 20) & 0xFFFF).to_f64() / 32_768.0 - 1.0)
+            for (hz, level) in voices {
+                let off = hz.to_f64() - centre.to_f64()
+                if off.abs() > 1_000_000.0 { continue }
+                let (s, c) = (std.f64.TAU * (off / 2_048_000.0 * i.to_f64()).fract()).sin_cos()
+                // A click is as wide as the band.
+                x += level * c
+                y += level * s
+            }
+            if burst && i % 40 == 0 { x += 0.5 }
+            re.push(x.to_f32())
+            im.push(y.to_f32())
+        }
+        if h.push(re, im)? is .Caught { hz } { out.push(hz) }
+        if h.stop == 0 { return out }
+    }
+}
+
+test "the hunt catches who starts to speak, not what is always there" {
+    let h = Hunt.new()?
+    let seed: u64 = 1
+    let hum = (119_300_000u32, 0.05f64)
+    let none: Vec<u32> = []
+    assert sweep(mut h, mut seed, [hum])? == none
+    assert sweep(mut h, mut seed, [hum])? == none
+    assert sweep(mut h, mut seed, [hum, (121_500_000, 0.01)])? == [121_500_000u32]
+    // Done, and an answer comes at once.
+    h.resume(true)
+    assert sweep(mut h, mut seed, [hum, (121_500_000, 0.01)])? == [121_500_000u32]
+    // It turned out to be nothing, so leave it alone while it lasts.
+    h.resume(false)
+    assert sweep(mut h, mut seed, [hum, (121_500_000, 0.01)])? == none
+}
+
+test "the first and the last channel count, and noise across many channels doesn't" {
+    let h = Hunt.new()?
+    let seed: u64 = 1
+    let quiet: [(u32, f64); 0] = []
+    let none: Vec<u32> = []
+    assert sweep(mut h, mut seed, quiet)? == none
+    assert sweep(mut h, mut seed, quiet, true)? == none
+    for _ in 0..3u64 { assert sweep(mut h, mut seed, quiet)? == none }
+    assert sweep(mut h, mut seed, [(118_000_000, 0.01), (136_975_000, 0.01)])? == [118_000_000u32, 136_975_000]
+}

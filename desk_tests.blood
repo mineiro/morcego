@@ -228,3 +228,48 @@ test "a name can't smuggle in terminal codes" {
     let who = d.state().tuned_by
     assert who.starts_with("]0;gotchaZoé xxx") && who.len() == 41
 }
+
+test "a hunt goes on until someone chooses a station, and picks its own gain" {
+    let d = Desk.new()
+    let a = visitor(mut d, "a")
+    tell(mut d, a, .Hunt { on: true })
+    assert heard(mut d, a).contains("nothing is playing")
+    tell(mut d, a, listen(98_000_000))
+    obey(mut d)
+    tell(mut d, a, .Hunt { on: true })
+    obey(mut d)
+    assert d.hunt && d.prowling && d.now.scanning && d.now.hunting && (d.want is .Some(w) && w.gain == .Tenths(400))
+    d.caught(121_500_000)
+    obey(mut d)
+    assert d.now.hunting && !d.now.scanning && d.now.station_hz == 121_500_000 && d.now.quiet
+    let _ = heard(mut d, a)
+    d.hush(false)
+    assert heard(mut d, a).contains(r#""quiet":false"#)
+    d.hush(false)
+    assert heard(mut d, a).is_empty()
+    tell(mut d, a, .Tune { station_hz: 88_900_000 })
+    obey(mut d)
+    assert !d.now.hunting && !d.now.quiet && (d.want is .Some(w) && w.gain == .Tenths(300))
+    // A picked gain stays.
+    tell(mut d, a, .Play { station_hz: 88_900_000, gain_tenths: .Some(200), deemphasis_us: .None, device: .None, muted: .None })
+    tell(mut d, a, .Tune { station_hz: 121_500_000 })
+    assert d.want is .Some(w) && w.gain == .Tenths(200)
+    let _ = heard(mut d, a)
+    tell(mut d, a, .Tune { station_hz: 112_000_000 })
+    assert heard(mut d, a).contains("aircraft from 118")
+}
+
+test "joining changes nothing for the others" {
+    let d = Desk.new()
+    let a = visitor(mut d, "a")
+    tell(mut d, a, .Join { station_hz: 121_500_000, muted: false })
+    obey(mut d)
+    assert d.now.station_hz == 121_500_000 && (d.want is .Some(w) && w.gain == .Tenths(400))
+    tell(mut d, a, .Hunt { on: true })
+    obey(mut d)
+    let b = visitor(mut d, "b")
+    tell(mut d, b, .Join { station_hz: 88_900_000, muted: true })
+    obey(mut d)
+    assert heard(mut d, b).contains("121500000")
+    assert d.now.hunting && !d.now.muted && d.now.station_hz == 121_500_000 && d.now.tuned_by == "a" && d.state().listeners == 2
+}

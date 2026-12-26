@@ -90,10 +90,10 @@ test "stations outside the band and rates too low are refused" {
 }
 
 test "the channel rate is a whole fraction of the sample rate" {
-    assert decimation(2_048_000) == 8
-    assert decimation(2_400_000) == 10
-    assert decimation(1_800_000) == 6
-    assert decimation(250_000) == 1
+    assert decimation(2_048_000, MIN_CHANNEL_RATE) == 8
+    assert decimation(2_400_000, MIN_CHANNEL_RATE) == 10
+    assert decimation(1_800_000, MIN_CHANNEL_RATE) == 6
+    assert decimation(250_000, MIN_CHANNEL_RATE) == 1
 }
 
 test "speed changes how much audio comes out, not how it sounds" {

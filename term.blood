@@ -171,31 +171,32 @@ priv fn Term.head(t: Term, mut g: terminal.Grid) {
 }
 
 /// The column of a frequency on the band map.
-priv fn Plan.on_map(p: Plan, hz: f64) -> u64 { (morcego.paint.on_map(hz) * (p.w - 1).to_f64()).round().to_u64() }
+priv fn Plan.on_map(p: Plan, hz: f64, band: morcego.dial.Band) -> u64 { (morcego.paint.on_map(hz, band) * (p.w - 1).to_f64()).round().to_u64() }
 
 /// The whole band as a wire, with the stations standing on it.
 priv fn Term.map(t: Term, mut g: terminal.Grid) {
     let k = t.app.look
     let a = t.app
     let p = t.plan
+    let band = morcego.dial.of(a.station_hz)
     let mark = if a.playing_hz().is_some() { k.accent } else { k.ink }
-    let from = p.on_map(a.view.goal)
-    let to = p.on_map(a.view.goal + a.view.span)
-    let head = p.on_map((a.reached_hz ?? morcego.find.HIGH_HZ).to_f64())
+    let from = p.on_map(a.view.goal, band)
+    let to = p.on_map(a.view.goal + a.view.span, band)
+    let head = p.on_map((a.reached_hz ?? band.span().1).to_f64(), band)
     for x in 0..p.w {
         let light: f32 = if a.reached_hz.is_some() { if x <= head { 0.8 } else { 0.2 } } else if x >= from && x <= to { 0.9 } else { 0.35 }
         terminal.put_braille(mut g, x, p.map_y + 1, 0x03, grounded(k, shade(k, k.ink, light)))
     }
-    for f in a.book.found {
+    for f in a.book.heard(band) {
         let ink = if f.hz == a.station_hz { mark } else { k.ink }
-        terminal.put_eighth_v(mut g, p.on_map(f.hz.to_f64()), p.map_y, std.f32.clamp(f.db / 5.0, 1.0, 8.0).to_u8(), grounded(k, ink))
+        terminal.put_eighth_v(mut g, p.on_map(f.hz.to_f64(), band), p.map_y, std.f32.clamp(f.db / 5.0, 1.0, 8.0).to_u8(), grounded(k, ink))
     }
-    if a.reached_hz.is_none() { terminal.put_braille(mut g, p.on_map(a.station_hz.to_f64()), p.map_y + 1, 0x0F, grounded(k, mark)) }
-    for knot in a.book.knots { terminal.put_braille(mut g, p.on_map(knot.to_f64()), p.map_y + 1, 0xFF, grounded(k, if knot == a.station_hz { mark } else { k.ink })) }
+    if a.reached_hz.is_none() { terminal.put_braille(mut g, p.on_map(a.station_hz.to_f64(), band), p.map_y + 1, 0x0F, grounded(k, mark)) }
+    for knot in a.book.knots_in(band) { terminal.put_braille(mut g, p.on_map(knot.to_f64(), band), p.map_y + 1, 0xFF, grounded(k, if knot == a.station_hz { mark } else { k.ink })) }
     let taken: Vec<u64> = []
     for hz in a.named() {
-        let x = std.num.clamp(p.on_map(hz.to_f64()), 3, p.w - 4)
-        if taken.any({ o => std.num.max(o, x) - std.num.min(o, x) < 7 }) { continue }
+        let x = std.num.clamp(p.on_map(hz.to_f64(), band), 3, p.w - 4)
+        if taken.any({ o => std.num.max(o, x) - std.num.min(o, x) < (if band is .Air { 9 } else { 7 }) }) { continue }
         let name = morcego.app.mhz(hz)
         let ink = if hz == a.station_hz || a.surveyed_hz == .Some(hz) { k.ink } else { k.dim }
         let _ = terminal.put_str(mut g, x - name.len() / 2, p.map_y + 2, name, grounded(k, ink))
@@ -216,7 +217,7 @@ priv fn Term.stage(t: Term, mut g: terminal.Grid) {
         d.dot(x, 0, shade(k, k.ink, 0.35))
         let hz = a.view.hz(x.to_f64() / wide)
         let lit = a.heard.level_between(hz, hz + a.view.span / wide) / morcego.paint.TALLEST_DB * tall
-        let mine = a.playing_hz() is .Some(s) && (hz - s.to_f64()).abs() < morcego.fm.HALF_CHANNEL_HZ
+        let mine = a.playing_hz() is .Some(s) && (hz - s.to_f64()).abs() < morcego.dial.of(s).half_channel()
         for r in 0..std.f32.clamp(lit, 0.0, tall).to_i64() {
             let near = 1.0 - (lit - r.to_f32()) / (tall * 0.9)
             d.dot(x, floor - 1 - r, shade(k, if mine { k.accent } else { k.ink }, 0.25 + 0.75 * near * near))
@@ -291,7 +292,7 @@ priv fn Term.ruler(t: Term, mut g: terminal.Grid) {
     let mark = (v.lo / step).ceil() * step
     let next: u64 = 1
     while mark < v.lo + v.span {
-        let name = std.text.fmt_f64_fixed(mark / 1.0e6, if step < 100_000.0 { 2 } else { 1 })
+        let name = morcego.dial.mhz(mark.round().to_u32())
         let x = (v.across(mark) * p.w.to_f64()).to_u64()
         let clear = pointed == 0 || (v.across(mark) - v.across(pointed.to_f64())).abs() * p.w.to_f64() > 7.0
         if clear && x >= next + name.len() / 2 && x + 4 < p.w {
@@ -332,8 +333,9 @@ priv fn Term.waterfall(mut t: Term, mut g: terminal.Grid) {
     let at = a.view.across(e.station_hz.to_f64())
     if row >= p.fall_h || at < 0.0 || at > 1.0 { return }
     let wide = p.w.to_f64()
-    let left = std.f64.clamp(a.view.across(e.station_hz.to_f64() - morcego.fm.HALF_CHANNEL_HZ) * wide, 0.0, wide - 1.0).to_u64()
-    let right = std.f64.clamp(a.view.across(e.station_hz.to_f64() + morcego.fm.HALF_CHANNEL_HZ) * wide, 0.0, wide - 1.0).to_u64()
+    let half = morcego.dial.of(e.station_hz).half_channel()
+    let left = std.f64.clamp(a.view.across(e.station_hz.to_f64() - half) * wide, 0.0, wide - 1.0).to_u64()
+    let right = std.f64.clamp(a.view.across(e.station_hz.to_f64() + half) * wide, 0.0, wide - 1.0).to_u64()
     for x in left..right + 1 { terminal.put_char(mut g, x, p.fall_y + row, std.text.Char(0x2501), grounded(k, k.accent)) }
     let when = morcego.app.ago(e)
     let x = if right + when.len() + 3 < p.w { right + 2 } else { left - std.num.min(when.len() + 1, left) }
@@ -345,7 +347,7 @@ priv fn Term.foot(t: Term, mut g: terminal.Grid) {
     let hush = if t.app.state.playing && !t.app.state.muted { "mute" } else { "listen" }
     let x: u64 = 2
     // The most useful first, for as long as there is room.
-    for (key, what, wide) in [("←→", "step", 2u64), ("⇧←→", "station", 3), ("0-9", "go to", 3), ("f", "find", 1), ("space", hush, 5), ("hold r", "again", 6), ("k", "knot", 1), ("t", "theme", 1), ("q", "quit", 1), ("↑↓", "zoom", 2)] {
+    for (key, what, wide) in [("←→", "step", 2u64), ("⇧←→", "station", 3), ("0-9", "go to", 3), ("f", t.app.find_word(), 1), ("b", t.app.cross_word(), 1), ("space", hush, 5), ("hold r", "again", 6), ("k", "knot", 1), ("t", "theme", 1), ("q", "quit", 1), ("↑↓", "zoom", 2)] {
         if x + wide + 1 + what.len() > t.plan.w - 1 { break }
         let _ = terminal.put_str(mut g, x, t.plan.h - 1, key, grounded(k, k.ink))
         let _ = terminal.put_str(mut g, x + wide + 1, t.plan.h - 1, what, grounded(k, k.dim))
@@ -381,6 +383,7 @@ pub fn Term.hear(mut t: Term, ev: terminal.Event, now: u64, releases: bool) -> b
             else if (code >= '0' && code <= '9') || code == '.' { .Type { c: code.to_u8() } }
             else if code == ' ' { .Mute }
             else if code == 'f' || code == 'F' { .Find }
+            else if code == 'b' || code == 'B' { .Cross }
             else if code == 'k' || code == 'K' { .Knot }
             else if code == 't' || code == 'T' { .Dress }
             else if code == 'q' || code == 'Q' { .Quit }
