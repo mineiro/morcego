@@ -74,10 +74,23 @@ pub fn Fir.lowpass(rate: f64, cutoff: f64, edge: f64, every: u64) -> Fir {
 pub fn Fir.push(mut f: Fir, input: [f32], mut out: Vec<f32>) {
     for x in input { f.held.push(x) }
     let width = f.taps.len()
+    let taps = f.taps.view_of()
+    let held = f.held.view_of()
     let at: u64 = 0
-    while at + width <= f.held.len() {
-        let sum: f32 = 0.0
-        for k in 0..width { sum += f.taps[k] * f.held[at + k] }
+    while at + width <= held.len() {
+        // Most of a receiver's work, so 16 at a time.
+        let (a, b) = (std.simd.f32x8.splat(0.0), std.simd.f32x8.splat(0.0))
+        let k: u64 = 0
+        while k + 16 <= width {
+            a = std.simd.f32x8.fma(std.simd.f32x8.load_slice(taps, k), std.simd.f32x8.load_slice(held, at + k), a)
+            b = std.simd.f32x8.fma(std.simd.f32x8.load_slice(taps, k + 8), std.simd.f32x8.load_slice(held, at + k + 8), b)
+            k += 16
+        }
+        let sum = std.simd.f32x8.reduce_add(a + b)
+        while k < width {
+            sum += taps[k] * held[at + k]
+            k += 1
+        }
         out.push(sum)
         at += f.every
     }
@@ -240,15 +253,27 @@ priv const SETTLE: u64 = 32
 /// Live playback uses this to keep the dongle's clock and the sound card's in step.
 pub fn Receiver.set_speed(mut r: Receiver, speed: f64) { r.speed = std.f64.clamp(speed, 0.5, 2.0) }
 
+priv const STRIDE: u64 = 64
+
 /// Moves every frequency by `step` turns per sample. `turns` is how far it has turned so far.
 pub fn shift(re: [f32], im: [f32], step: f64, mut turns: f64, mut out_re: Vec<f32>, mut out_im: Vec<f32>) {
-    for i in 0..std.num.min(re.len(), im.len()) {
+    // The angles of a stride, so that only its first sample needs a sine.
+    let ahead: Vec<(f64, f64)> = []
+    for i in 0..STRIDE { ahead.push((std.f64.TAU * (step * i.to_f64()).fract()).sin_cos()) }
+    let n = std.num.min(re.len(), im.len())
+    let at: u64 = 0
+    while at < n {
         let (s, c) = (std.f64.TAU * turns).sin_cos()
-        let sin = s.to_f32()
-        let cos = c.to_f32()
-        out_re.push(re[i] * cos - im[i] * sin)
-        out_im.push(re[i] * sin + im[i] * cos)
-        turns = (turns + step).fract()
+        let size = std.num.min(STRIDE, n - at)
+        for i in 0..size {
+            let (s2, c2) = ahead[i]
+            let sin = (s * c2 + c * s2).to_f32()
+            let cos = (c * c2 - s * s2).to_f32()
+            out_re.push(re[at + i] * cos - im[at + i] * sin)
+            out_im.push(re[at + i] * sin + im[at + i] * cos)
+        }
+        turns = (turns + step * size.to_f64()).fract()
+        at += size
     }
 }
 
