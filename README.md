@@ -8,7 +8,7 @@ It is a calmer, more modern take on what
 and waterfall, direct manipulation, and settings that stay hidden until needed.
 
 **Status:** plays FM stations live, in stereo and with their names, and listens for aircraft, with a spectrum and waterfall, in a
-window or a terminal. Works from the command line and for agents too. Also records from the dongle, finds signals
+window, the Mac's menu bar or a terminal. Works from the command line and for agents too. Also records from the dongle, finds signals
 in recordings and turns them into WAV files.
 
 ## Try it
@@ -16,6 +16,7 @@ in recordings and turns them into WAV files.
 ```sh
 blood build
 ./morcego                                          # the window
+./morcego bar                                      # in the menu bar
 ./morcego tui                                      # the same, in this terminal
 ./morcego scan                                     # find FM stations
 ./morcego hunt                                     # listen for aircraft
@@ -76,6 +77,25 @@ Morcego keeps everything the dongle heard in the last 8 seconds, not just the
 station you were on. While you hold R, move the pointer to go to another moment
 or another station. Away from the waterfall, R repeats the last 4 seconds. The
 sound is shared, so everyone hears the replay.
+
+## The menu bar
+
+`./morcego bar` puts the bat's head in the menu bar: ears up while it plays, asleep
+otherwise. Click it for a small panel with the air around the station, its last 8
+seconds and the whole band. Closing the panel keeps the sound going. Right-click the
+bat for the window, or to quit. If the menu bar is full, macOS hides the bat behind
+its arrows; hold Command and drag it to a better place.
+
+| Do | To |
+|---|---|
+| Drag the air sideways | Tune; let go while moving to throw it |
+| Click a signal, or the band map | Go there |
+| Click the waterfall, or drag down it | Hear that moment again, until you press *now* |
+| The round button, or Space | Sleep, which stops the sound everywhere and frees the dongle; or wake |
+| *FM* or *Aircraft* | Go to the other band |
+| Escape, or click elsewhere | Close the panel |
+
+The window's other keys work too, except zooming and R.
 
 ## Aircraft
 
@@ -150,6 +170,8 @@ dongle itself, so it can't run while something is playing.
 - `app.blood`: what a front end shows and what each action does, for the window and the terminal.
 - `seat.blood`: a front end's connection to the helper, and what it remembers.
 - `paint.blood`, `screen.blood`: the window's pictures, contents and input, testable without a window.
+- `panel.blood`: the menu bar panel's contents and input, testable without a menu bar.
+- `bar.blood`, `native/bar_macos.m`: the bat in the menu bar, and its panel.
 - `term.blood`: the terminal interface.
 - `window.blood`: the window itself.
 - `comfort.blood`, `native/comfort_macos.c`: light or dark, the accent colour and Reduce Motion.
@@ -165,7 +187,8 @@ dongle itself, so it can't run while something is playing.
 5. An MCP server for agents, and the terminal interface.
 6. Aircraft voices.
 7. Stereo, station names and messages.
-8. Later: a Mac app, recording, 8.33 kHz channels, ADS-B.
+8. The menu bar.
+9. Later: a proper Mac app, recording, 8.33 kHz channels, ADS-B.
 
 macOS comes first, then Linux.
 

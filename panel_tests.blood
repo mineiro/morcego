@@ -1,0 +1,178 @@
+/// Drives the real panel with clicks and drags, with no window, helper or dongle.
+namespace morcego.panel
+
+priv struct Rig { panel: Panel, scene: ui.Scene<Msg>, shell: ui.FakeShell }
+
+/// Inside the spectrum, and inside the waterfall.
+priv const AIR: f32 = 100.0
+priv const FALL: f32 = AIR_Y + FALL_Y
+
+priv fn rig() -> Rig {
+    let r = Rig { panel: Panel.new(morcego.app.App.new(NAME, .Some(98_300_000))), scene: ui.Scene.open<Msg>(256, W, H), shell: ui.FakeShell {} }
+    r.settle()
+    r.confirm(98_300_000, 98_000_000)
+    r.panel.app.outbox.clear()
+    r
+}
+
+priv fn Rig.settle(mut r: Rig) {
+    r.scene.invalidate()
+    let _ = r.scene.step_with(r.panel, mut r.shell, ui.OutlineText {}, draw)
+}
+
+priv fn Rig.input(mut r: Rig, i: ui.Input) {
+    r.scene.input_with(mut r.panel, i, draw, on)
+    r.settle()
+}
+
+priv fn Rig.confirm(mut r: Rig, station_hz: u32, centre_hz: u32, tuned_by: str = NAME) {
+    r.panel.app.hear(.State { state: morcego.wire.State { playing: true, station_hz, centre_hz, listeners: 1, tuned_by: tuned_by.clone() } })
+    r.settle()
+}
+
+priv fn Rig.wait(mut r: Rig, seconds: f64) {
+    for _ in 0..(seconds / 0.016).to_u64() { r.panel.advance(0.016) }
+    r.settle()
+}
+
+priv fn Rig.click(mut r: Rig, x: f32, y: f32) {
+    r.input(.Move { x, y })
+    r.input(.Down { x, y })
+    r.input(.Up { x, y })
+}
+
+/// 300 lines of waterfall, 16 ms apart.
+priv fn Rig.listen_a_while(mut r: Rig) {
+    let db = morcego.band.scenery(98_000_000, 98_300_000, 30.0)
+    for i in 1..301u64 { r.panel.app.heard.push(98_000_000, 98_300_000, false, db, i * 32_768) }
+}
+
+test "the station you hear is in the middle, unless the dongle can't hear that far" {
+    let r = rig()
+    assert r.panel.middle() == 98_300_000.0
+    r.confirm(98_800_000, 98_000_000)
+    r.wait(2.0)
+    // The dongle hears up to 99.024.
+    assert r.panel.view.lo + SPAN == 99_024_000.0
+}
+
+test "a click goes to a station nearby, or else to that channel" {
+    let r = rig()
+    r.panel.app.book.found = [morcego.find.Found { hz: 98_700_000, db: 20.0 }]
+    // 98.55.
+    r.click(172.0 + 61.0, AIR)
+    assert r.panel.app.outbox == [morcego.wire.Request.Tune { station_hz: 98_700_000 }]
+    let r = rig()
+    r.click(172.0 - 98.3, AIR)
+    assert r.panel.app.outbox == [morcego.wire.Request.Tune { station_hz: 97_900_000 }]
+}
+
+test "dragging the air tunes, one station at a time, and what passes the middle is the number" {
+    let r = rig()
+    r.input(.Down { x: 172.0, y: AIR })
+    r.input(.Move { x: 172.0 - 24.6, y: AIR })
+    assert r.panel.number() == "98.4" && r.panel.app.outbox == [morcego.wire.Request.Tune { station_hz: 98_400_000 }]
+    // Not confirmed yet, so it doesn't ask again.
+    r.input(.Move { x: 172.0 - 73.7, y: AIR })
+    assert r.panel.number() == "98.6" && r.panel.app.outbox.len() == 1
+    r.input(.Up { x: 172.0 - 73.7, y: AIR })
+    assert r.panel.app.wanted_hz == .Some(98_600_000)
+}
+
+test "dragging starts from the middle of a station, not where it was grabbed, and stops at the band's end" {
+    let r = rig()
+    r.input(.Down { x: 10.0, y: AIR })
+    r.input(.Move { x: 10.0 + 12.0, y: AIR })
+    assert r.panel.number() == "98.3"
+    for _ in 0..200u64 { r.input(.Move { x: 40_000.0, y: AIR }) }
+    assert r.panel.number() == "64.0"
+}
+
+test "the waterfall replays the moment clicked, and now comes back" {
+    let r = rig()
+    r.listen_a_while()
+    r.click(60.0, FALL + 20.5)
+    // Five lines a point.
+    let e = morcego.wire.Echo { station_hz: 98_300_000, behind: 102 * 32_768 }
+    assert r.panel.app.outbox == [morcego.wire.Request.Replay { station_hz: e.station_hz, behind: e.behind }]
+    let s = r.panel.app.state.clone()
+    s.echo = .Some(e)
+    r.panel.app.hear(.State { state: s })
+    r.settle()
+    assert r.panel.caption().0 == "1.6 s ago"
+    r.panel.app.outbox.clear()
+    r.click(W - 30.0, 28.0)
+    assert r.panel.app.outbox == [morcego.wire.Request.Live]
+}
+
+test "dragging down the waterfall goes through the past, and across it tunes" {
+    let r = rig()
+    r.listen_a_while()
+    r.input(.Down { x: 172.0, y: FALL + 5.0 })
+    r.input(.Move { x: 172.0, y: FALL + 15.5 })
+    r.input(.Move { x: 172.0, y: FALL + 30.5 })
+    r.input(.Up { x: 172.0, y: FALL + 30.5 })
+    assert r.panel.app.outbox.len() == 2 && (r.panel.app.outbox[1] is .Replay { station_hz: 98_300_000, .. })
+    let r = rig()
+    r.input(.Down { x: 172.0, y: FALL + 5.0 })
+    r.input(.Move { x: 172.0 - 24.6, y: FALL + 6.0 })
+    assert r.panel.app.outbox == [morcego.wire.Request.Tune { station_hz: 98_400_000 }]
+}
+
+test "the button sleeps, and wakes" {
+    let r = rig()
+    r.click(W - 26.0, 28.0)
+    assert r.panel.app.outbox == [morcego.wire.Request.Stop]
+    r.panel.app.outbox.clear()
+    r.panel.app.hear(.State { state: morcego.wire.State {} })
+    r.settle()
+    assert r.panel.caption().0 == "asleep"
+    r.click(W - 26.0, 28.0)
+    assert (r.panel.app.radio is .Waking) && (r.panel.app.outbox[1] is .Join { station_hz: 98_300_000, muted: false })
+}
+
+test "when someone else muted it, the button only unmutes" {
+    let r = rig()
+    let s = r.panel.app.state.clone()
+    s.muted = true
+    r.panel.app.hear(.State { state: s })
+    r.input(.Key { key: .Space })
+    assert r.panel.app.outbox == [morcego.wire.Request.Mute { on: false }]
+}
+
+test "it says who else changed the station, for a while" {
+    let r = rig()
+    r.confirm(104_000_000, 103_700_000, "Claude")
+    r.wait(0.1)
+    assert r.panel.caption().1 == "tuned by Claude"
+    r.wait(7.0)
+    assert !r.panel.caption().1.contains("Claude")
+}
+
+test "the band map and the other band are a click away" {
+    let r = rig()
+    r.panel.app.book.found = [morcego.find.Found { hz: 88_900_000, db: 40.0 }]
+    let x = 14.0 + (morcego.paint.on_map(88_900_000.0, .Fm) * MAP_W.to_f64()).to_f32() + 3.0
+    r.click(x, H - 25.0)
+    assert r.panel.app.outbox == [morcego.wire.Request.Tune { station_hz: 88_900_000 }]
+    r.panel.app.outbox.clear()
+    r.click(W - 25.0, H - 24.0)
+    assert morcego.wire.Request.Tune { station_hz: morcego.dial.EMERGENCY_HZ } == r.panel.app.outbox[0]
+}
+
+test "escape closes the panel, but first forgets what was typed" {
+    let r = rig()
+    r.input(.Key { key: .Char { ch: '9' } })
+    r.input(.Key { key: .Escape })
+    assert !r.panel.hide && r.panel.app.typed.is_empty()
+    r.input(.Key { key: .Escape })
+    assert r.panel.hide
+}
+
+test "nothing redraws once everything is still" {
+    let r = rig()
+    r.wait(3.0)
+    r.panel.app.dirty = false
+    r.panel.advance(0.016)
+    assert !r.panel.app.dirty
+}

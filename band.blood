@@ -168,7 +168,7 @@ pub fn View.slide(mut v: View, across: f64, centre_hz: u32) {
 }
 
 /// The nearest place to `lo` that shows only what the radio hears.
-priv fn View.within(v: View, lo: f64, centre_hz: u32) -> f64 {
+pub fn View.within(v: View, lo: f64, centre_hz: u32) -> f64 {
     let least = centre_hz.to_f64() - HALF_BAND_HZ
     std.f64.clamp(lo, least, least + WIDEST_HZ - v.span)
 }

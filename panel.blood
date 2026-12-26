@@ -1,0 +1,340 @@
+/// The menu bar panel's contents: the air around the station, its last 8 seconds, and the whole band.
+/// Drag the air to tune, or go down into the waterfall to hear the past.
+namespace morcego.panel
+
+/// How this panel signs its requests.
+pub const NAME: str = "morcego menu bar"
+
+pub const W: f32 = 344.0
+pub const H: f32 = 316.0
+pub const DIGITS_H: f32 = 31.5
+/// Where the air begins, and how tall its spectrum is.
+pub const AIR_Y: f32 = 58.0
+pub const AIR_H: f32 = 114.0
+priv const GAP: f32 = 4.0
+/// Where the waterfall begins, below the top of the air.
+priv const FALL_Y: f32 = AIR_H + GAP
+pub const FALL_H: f32 = 100.0
+/// Lines of the waterfall in each of its points: 8 seconds in all.
+pub const LINES_EACH: u64 = 5
+pub const MAP_W: f32 = 244.0
+/// How much of the air is in view. The dongle hears more, so the station can be in the middle.
+priv const SPAN: f64 = 1_400_000.0
+
+/// How far the pointer moves before it is a drag, in points.
+priv const SLOP: f32 = 5.0
+/// A station this close to where you let go or click catches you.
+priv const CATCH_HZ: f64 = 250_000.0
+/// How long to say who changed the station, in seconds.
+priv const GUEST_S: f64 = 6.0
+
+@derive(Copy, Eq, Show)
+priv enum Grip { Pressed, Air, Past, Map }
+
+/// What the pointer holds: where it went down, and what was on the left then.
+@derive(Copy)
+priv struct Hold { grip: Grip, x: f32, y: f32, lo: f64 }
+
+@derive(Copy)
+pub enum Msg {
+    /// What every front end can do.
+    Do(morcego.app.Msg)
+    Down { x: f32, y: f32 }
+    Move { x: f32, y: f32 }
+    Up { x: f32, y: f32 }
+    Cancel
+    MapDown { x: f32 }
+    MapMove { x: f32 }
+    Hide
+}
+
+/// Pictures the panel has uploaded.
+@derive(Copy)
+pub struct Art {
+    pub air: ui.ImageId = ui.ImageId.none()
+    pub fall: ui.ImageId = ui.ImageId.none()
+    pub map: ui.ImageId = ui.ImageId.none()
+    pub digits: ui.ImageId = ui.ImageId.none()
+    pub digits_w: f32 = 0.0
+}
+
+pub struct Panel {
+    pub app: morcego.app.App
+    pub art: Art = Art {}
+    pub view: morcego.band.View
+    priv hold: Option<Hold> = .None
+    /// How fast the air moves under the pointer, in Hz a second.
+    priv speed: f64 = 0.0
+    priv was_lo: f64
+    /// Asked to close.
+    pub hide: bool = false
+    priv known_hz: u32
+    priv guest_left: f64 = 0.0
+}
+
+pub fn Panel.new(move app: morcego.app.App) -> Panel {
+    let hz = app.station_hz
+    let lo = hz.to_f64() - SPAN / 2.0
+    Panel { app: move app, view: morcego.band.View { lo, span: SPAN, goal: lo }, was_lo: lo, known_hz: hz }
+}
+
+priv fn Panel.held(p: Panel, grip: Grip) -> bool { p.hold is .Some(h) && h.grip == grip }
+
+/// The frequency in the middle.
+pub fn Panel.middle(p: Panel) -> f64 { p.view.lo + SPAN / 2.0 }
+
+/// Moves what is moving.
+pub fn Panel.advance(mut p: Panel, seconds: f64) {
+    p.app.advance(seconds)
+    if p.held(.Air) {
+        if seconds > 0.0 { p.speed += ((p.view.lo - p.was_lo) / seconds - p.speed) * std.f64.min(seconds * 20.0, 1.0) }
+    } else {
+        let s = p.app.state
+        let lo = (p.app.wanted_hz ?? (if s.scanning && s.hunting { s.centre_hz } else { p.app.here_hz() })).to_f64() - SPAN / 2.0
+        // The dongle may stay put when a station is near the edge of what it hears. Show no more than that.
+        p.view.goal = if s.playing && p.app.wanted_hz.is_none() { p.view.within(lo, s.centre_hz) } else { lo }
+        if p.app.calm { p.view.lo = p.view.goal }
+        if p.view.ease(seconds) { p.app.dirty = true }
+    }
+    p.was_lo = p.view.lo
+
+    if p.guest_left > 0.0 {
+        p.guest_left -= seconds
+        if p.guest_left <= 0.0 { p.app.dirty = true }
+    }
+    if p.app.station_hz != p.known_hz {
+        p.known_hz = p.app.station_hz
+        p.guest_left = if p.guest() { GUEST_S } else { 0.0 }
+        p.app.dirty = true
+    }
+}
+
+/// Whether someone else chose the station.
+priv fn Panel.guest(p: Panel) -> bool { p.app.state.playing && !p.app.state.tuned_by.is_empty() && p.app.state.tuned_by != NAME }
+
+/// The nearest station known around `hz`, or `hz` itself.
+priv fn Panel.catch_near(p: Panel, hz: f64) -> f64 {
+    let best = hz
+    let gap = CATCH_HZ
+    for s in p.app.book.all(morcego.dial.band(hz)) {
+        let off = (s.to_f64() - hz).abs()
+        if off < gap {
+            gap = off
+            best = s.to_f64()
+        }
+    }
+    best
+}
+
+/// Keeps a frequency in the band you are in.
+priv fn Panel.reachable(p: Panel, hz: f64) -> f64 {
+    let (low, high) = morcego.dial.of(p.app.station_hz).reach()
+    std.f64.clamp(hz, low.to_f64(), high.to_f64())
+}
+
+priv fn Panel.recall(mut p: Panel, y: f32) {
+    let line = (std.f32.clamp(y - FALL_Y, 0.0, FALL_H - 1.0) * LINES_EACH.to_f32()).to_u64()
+    let _ = p.app.act(.Recall { line })
+}
+
+priv fn Panel.pick(mut p: Panel, x: f32) { let _ = p.app.act(.Pick { x, w: MAP_W, near: 6.0 }) }
+
+pub fn on(mut p: Panel, move m: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
+    p.app.dirty = true
+    match m {
+        .Do(what) => {
+            if what is .Forget && p.app.typed.is_empty() && !p.app.state.scanning && !p.app.state.hunting { p.hide = true }
+            else if !p.app.act(what) { cmds.quit() }
+        },
+        .Down { x, y } => p.hold = .Some(Hold { grip: .Pressed, x, y, lo: p.view.lo }),
+        .Move { x, y } => if p.hold is .Some(h) {
+            let (dx, dy) = (x - h.x, y - h.y)
+            let grip = h.grip
+            if grip is .Pressed && dx * dx + dy * dy > SLOP * SLOP {
+                grip = if h.y >= FALL_Y && dy.abs() > dx.abs() { .Past } else { .Air }
+                p.speed = 0.0
+                p.hold = .Some(Hold { grip, ..h })
+            }
+            if grip is .Past { p.recall(y) }
+            if grip is .Air {
+                p.view.lo = p.reachable(h.lo - (dx / W).to_f64() * SPAN + SPAN / 2.0) - SPAN / 2.0
+                p.view.goal = p.view.lo
+                // Hear the stations go by, one at a time.
+                if p.app.wanted_hz.is_none() && p.app.state.playing { let _ = p.app.act(.Tune { hz: p.middle() }) }
+            }
+        },
+        .Up { x, y } => if p.hold is .Some(h) {
+            p.hold = .None
+            if h.grip is .Air {
+                // A throw goes farther.
+                let hz = p.reachable(p.middle() + std.f64.clamp(p.speed * 0.18, -3.0e6, 3.0e6))
+                let _ = p.app.act(.Tune { hz: p.catch_near(hz) })
+            }
+            if h.grip is .Pressed {
+                if y >= FALL_Y { p.recall(y) } else { let _ = p.app.act(.Tune { hz: p.catch_near(p.reachable(p.view.hz((x / W).to_f64()))) }) }
+            }
+        },
+        .Cancel => p.hold = .None,
+        .MapDown { x } => {
+            p.hold = .Some(Hold { grip: .Map, x, y: 0.0, lo: 0.0 })
+            p.pick(x)
+        },
+        .MapMove { x } => if p.held(.Map) { p.pick(x) },
+        .Hide => p.hide = true,
+    }
+    cmds
+}
+
+/// The big number. While the air moves under the pointer, it is what passes the middle.
+pub fn Panel.number(p: Panel) -> str {
+    if p.held(.Air) { return morcego.app.mhz(morcego.dial.band(p.middle()).snap(p.middle())) }
+    if p.app.typed.is_empty() && p.app.state.scanning && p.app.state.hunting { return "---.-" }
+    p.app.number()
+}
+
+/// What is on, and a line about it.
+pub fn Panel.caption(p: Panel) -> (str, str) {
+    let a = p.app
+    let s = a.state
+    let name = a.book.name(a.station_hz)
+    let air = morcego.dial.of(a.station_hz) is .Air
+    if !a.typed.is_empty() { return ("go to", "return to fly there") }
+    if a.radio is .Waking { return ("waking up", "") }
+    if a.radio is .Off { return if a.trouble.is_empty() { ("asleep", "not listening") } else { ("no radio", a.trouble.clone()) } }
+    if !a.trouble.is_empty() { return ("hm", a.trouble.clone()) }
+    if s.scanning && s.hunting { return ("aircraft", "listening, nobody yet") }
+    if s.scanning {
+        let n: u64 = 0
+        for f in a.book.found { if f.hz < (a.reached_hz ?? 0) { n += 1 } }
+        return ("finding stations", "$n so far")
+    }
+    if s.echo is .Some(e) { return (morcego.app.ago(e), if name.is_empty() { "from the waterfall" } else { move name }) }
+    if a.shy { return ("silent", "click a station to listen") }
+    if !a.notice.is_empty() { return (if name.is_empty() { "morcego" } else { move name }, a.notice.clone()) }
+    if s.muted { return (if name.is_empty() { "muted" } else { move name }, "muted for everyone") }
+    if p.guest_left > 0.0 { return (if air { "aircraft" } else if a.strength < morcego.find.FAINT_DB { "static" } else if name.is_empty() { "somebody" } else { move name }, "tuned by ${s.tuned_by}") }
+    if air { return ("aircraft", if s.quiet { "nobody is speaking" } else { "someone is speaking" }) }
+    if a.strength < morcego.find.FAINT_DB { return ("static", "nothing here but the dark") }
+    (if name.is_empty() { "somebody" } else { move name }, if s.card.message.is_empty() { morcego.find.word(a.strength) } else { s.card.message.clone() })
+}
+
+priv fn font(size_pt: f32, face: u8 = ui.FACE_REGULAR) -> ui.Font { ui.Font { face, size_pt, explicit_face: true } }
+
+priv fn at(left: f32, top: f32) -> ui.Box { ui.Box { pad: ui.Insets { left, top, right: 0.0, bottom: 0.0 } } }
+
+pub fn draw(p: Panel, mut v: ui.View<Msg>) {
+    let a = p.app
+    let ink = ui.Color.from_rgb(a.look.ink, 1.0)
+    let faint = ui.Color.from_rgb(a.look.dim, 1.0)
+    let title = v.style(ui.Style { color: .Some(ink), font: font(15.0, ui.FACE_SEMIBOLD) })
+    let small = v.style(ui.Style { color: .Some(faint), font: font(12.0) })
+    let tiny = v.style(ui.Style { color: .Some(faint), font: font(10.0) })
+    let named = v.style(ui.Style { color: .Some(faint), font: ui.Font { align: .Center, ..font(10.5, ui.FACE_MEDIUM) } })
+    let root = v.style(ui.Style { bg: .Some(ui.Color.from_rgb(a.look.ground, 1.0)) })
+    let clip = v.style(ui.Style { clip_children: true })
+    let pill = ui.Style { bg: .Some(raised(a.look, 0.09)), hover_bg: .Some(raised(a.look, 0.16)), color: .Some(ink), radius: 14.0, font: ui.Font { align: .Center, ..font(11.0, ui.FACE_SEMIBOLD) } }
+    let hot = v.style(ui.Style { bg: .Some(ui.Color.from_rgb(a.look.accent, 1.0)), hover_bg: .Some(ui.Color.from_rgb(a.look.accent, 0.85)), color: .Some(ui.Color.from_rgb(if a.look.day { 0xFFFFFF } else { 0x1E1C19 }, 1.0)), ..pill })
+    let round = v.style(pill)
+    let live = a.state.playing
+    v.stack("root", ui.Box { h: .Fill, style: root }) { mut v =>
+        v.row("head", ui.Box { h: .Fixed(AIR_Y), pad: ui.Insets { left: 18.0, top: 14.0, right: 12.0, bottom: 0.0 }, gap: 10.0 }) { mut v =>
+            v.col("number", ui.Box { w: .Hug, pad: ui.Insets { left: 0.0, top: 3.0, right: 0.0, bottom: 0.0 } }) { mut v =>
+                v.image("station", ui.Size { w: p.art.digits_w, h: DIGITS_H }, p.art.digits)
+                v.describe(0, "${p.number()} megahertz")
+            }
+            let (what, more) = p.caption()
+            v.col("say", ui.Box { gap: 1.0, style: clip }) { mut v =>
+                v.text_box("what", what, .Fill, .Fixed(19.0), title)
+                v.text_box("more", more, .Fill, .Fixed(16.0), small)
+            }
+            if a.state.echo.is_some() { v.button_box("now", "now", .Fixed(42.0), .Fixed(28.0), hot, .Do(.Live)) } else {
+                let asleep = a.radio is .Off
+                v.button_box("doze", "", .Fixed(28.0), .Fixed(28.0), round, .Do(.Doze))
+                v.describe(0, if asleep { "wake" } else if a.state.muted { "listen" } else { "sleep" })
+            }
+        }
+        if a.state.echo.is_none() {
+            v.col("power", at(W - 12.0 - 21.0, 21.0)) { mut v =>
+                v.icon_styled("mark", "power", ui.Size { w: 14.0, h: 14.0 }, ui.IconSpec { weight: 6, pt_size: 12.0 }, title)
+                v.decorative()
+            }
+        }
+        v.col("below", at(0.0, AIR_Y)) { mut v =>
+            v.stack("air", ui.Box { h: .Fixed(FALL_Y + FALL_H), style: clip }) { mut v =>
+                v.image("signals", ui.Size { w: W, h: AIR_H }, p.art.air)
+                v.describe(0, "the air around ${p.number()} megahertz. drag sideways to tune")
+                v.col("falls", at(0.0, FALL_Y)) { mut v => v.image("fall", ui.Size { w: W, h: FALL_H }, p.art.fall) }
+                if live {
+                    names(p, mut v, named)
+                    v.col("new", at(10.0, FALL_Y + 1.0)) { mut v => v.text("now", "now", tiny) }
+                    v.col("old", at(10.0, FALL_Y + FALL_H - 15.0)) { mut v => v.text("then", "8 s ago", tiny) }
+                }
+                if a.state.echo is .Some(e) && a.heard.age(e.behind) is .Some(age) { playhead(a, mut v, FALL_Y + age.to_f32() / LINES_EACH.to_f32()) }
+            }
+            v.on_input({ (move e: ui.InputEvent) -> ui.Reply<Msg> => match e.kind {
+                .Down { button: .Left, .. } => .Send(.Down { x: e.x, y: e.y }),
+                .Move => .Send(.Move { x: e.x, y: e.y }),
+                .Up { .. } => .Send(.Up { x: e.x, y: e.y }),
+                .Cancel => .Send(.Cancel),
+                _ => .Pass,
+            } })
+            v.row("foot", ui.Box { h: .Fixed(40.0), pad: ui.Insets { left: 14.0, top: 4.0, right: 12.0, bottom: 0.0 }, justify: .SpaceBetween }) { mut v =>
+                v.stack("band", ui.Box { w: .Fixed(MAP_W), h: .Fixed(26.0) }) { mut v =>
+                    v.image("map", ui.Size { w: MAP_W, h: 26.0 }, p.art.map)
+                    v.describe(0, "the whole band, ${a.book.heard(morcego.dial.of(a.station_hz)).len()} stations found")
+                }
+                v.on_input({ (move e: ui.InputEvent) -> ui.Reply<Msg> => match e.kind {
+                    .Down { button: .Left, .. } => .Send(.MapDown { x: e.x }),
+                    .Move => .Send(.MapMove { x: e.x }),
+                    .Up { .. } | .Cancel => .Send(.Cancel),
+                    _ => .Pass,
+                } })
+                let fm = morcego.dial.of(a.station_hz) is .Fm
+                v.button_box("cross", if fm { "FM" } else { "Aircraft" }, .Fixed(if fm { 36.0 } else { 62.0 }), .Fixed(24.0), round, .Do(.Cross))
+            }
+        }
+    }
+    let none = ui.Mods {}
+    for c in "0123456789.".chars() { v.key(.Char { ch: c }, none, .Do(.Type { c: c.to_u8() })) }
+    v.key(.Backspace, none, .Do(.Rub))
+    v.key(.Enter, none, .Do(.Go))
+    v.key(.Escape, none, .Do(.Forget))
+    v.key(.Left, none, .Do(.Step { by: -1 }))
+    v.key(.Right, none, .Do(.Step { by: 1 }))
+    v.key(.Left, ui.Mods { shift: true }, .Do(.Leap { up: false }))
+    v.key(.Right, ui.Mods { shift: true }, .Do(.Leap { up: true }))
+    v.key(.Char { ch: 'f' }, none, .Do(.Find))
+    v.key(.Char { ch: 'b' }, none, .Do(.Cross))
+    v.key(.Char { ch: 'k' }, none, .Do(.Knot))
+    v.key(.Char { ch: 't' }, none, .Do(.Dress))
+    v.key(.Space, none, .Do(.Doze))
+    v.key(.Char { ch: 'w' }, ui.Mods { cmd: true }, .Hide)
+}
+
+/// The ground, `by` of the way to the ink.
+priv fn raised(k: morcego.paint.Look, by: f32) -> ui.Color { ui.Color.from_rgb(morcego.paint.mix(k.ground, k.ink, by), 1.0) }
+
+/// Names the stations around, each above its signal. The one you are on has its name at the top.
+priv fn names(p: Panel, mut v: ui.View<Msg>, style: ui.StyleId) {
+    let i: u64 = 0
+    let last: f32 = -100.0
+    for hz in p.app.book.all(morcego.dial.of(p.app.station_hz)) {
+        let x = (p.view.across(hz.to_f64()) * W.to_f64()).to_f32()
+        if x < 0.0 || x > W || hz == p.app.station_hz || x - last < 64.0 { continue }
+        last = x
+        let half = morcego.dial.of(hz).half_channel()
+        let tall = std.f32.min(p.app.heard.level_between(hz.to_f64() - half, hz.to_f64() + half) / morcego.paint.TALLEST_DB, 1.0) * (AIR_H - 8.0)
+        let name = p.app.book.name(hz)
+        v.col_ix(i, at(std.f32.clamp(x - 40.0, 4.0, W - 84.0), std.f32.max(AIR_H - 24.0 - tall, 0.0))) { mut v =>
+            v.text_box("name", if name.is_empty() { morcego.app.mhz(hz) } else { move name }, .Fixed(80.0), .Fixed(14.0), style)
+        }
+        i += 1
+    }
+}
+
+/// Marks the moment you are hearing, when it isn't now.
+priv fn playhead(a: morcego.app.App, mut v: ui.View<Msg>, y: f32) {
+    if y > FALL_Y + FALL_H { return }
+    let ink = v.style(ui.Style { bg: .Some(ui.Color.from_rgb(a.look.accent, 1.0)) })
+    v.col("playhead", at(0.0, y - 1.0)) { mut v => v.rect("line", ui.Box { h: .Fixed(2.0), style: ink }) }
+}

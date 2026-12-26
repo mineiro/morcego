@@ -1,0 +1,194 @@
+/// The bat in the menu bar and the panel under it: moves news from the helper to `panel`, and pictures
+/// to the display.
+namespace morcego.bar
+
+pub extern service BarSys {
+    priv fn open() -> i32 = "morcego_bar_open";
+    priv fn close() = "morcego_bar_close";
+    priv fn show(awake: i32, open: i32) = "morcego_bar_show";
+    priv fn asked() -> i32 = "morcego_bar_asked";
+    priv fn ready() -> i32 = "morcego_bar_ready";
+    priv fn corner(w: f64, h: f64, up: i32) -> f64 = "morcego_bar_corner";
+}
+
+@derive(Copy, Eq, Show)
+pub enum Error { NoBar }
+
+/// What `BarSys.asked` answers. The same numbers as in bar_macos.m.
+priv const TOGGLE: i32 = 1
+priv const WINDOW: i32 = 2
+priv const QUIT: i32 = 3
+
+/// A click on the bat takes the keyboard from an open panel, which closes it. That click is not also
+/// one to open it again.
+priv const SAME_CLICK_NS: u64 = 300_000_000
+
+bundle Local = { std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Unix }
+
+/// The pictures on display, uploaded when they change.
+priv struct Easel {
+    fall: morcego.paint.Fall
+    air: morcego.paint.Pix
+    map: morcego.paint.Pix
+    number: str = ""
+    typed: bool = false
+    look: morcego.paint.Look
+}
+
+priv fn Easel.new(look: morcego.paint.Look) -> Easel {
+    let w = morcego.panel.W.to_u64() * 2
+    Easel { fall: morcego.paint.Fall.new(look), air: morcego.paint.Pix.new(w, morcego.panel.AIR_H.to_u64() * 2), map: morcego.paint.Pix.new(morcego.panel.MAP_W.to_u64() * 2, morcego.paint.MAP_H * 2), look }
+}
+
+priv fn theme(k: morcego.paint.Look) -> ui.tokens.Theme { if k.day { .Light } else { .Dark } }
+
+/// Only for its round corners: the panel's own ground covers the glass.
+priv fn glass(k: morcego.paint.Look) -> ui.GlassKnobs {
+    ui.GlassKnobs { glass_opacity: 1.0, frost_opacity: 0.0, tint_alpha: 0.0, corner_radius: 24.0, tint_rgb: k.ground, style: .Regular, appearance: if k.day { .Light } else { .Dark } }
+}
+
+priv fn Easel.paint(mut e: Easel, mut p: morcego.panel.Panel, mut sh: ui.Window) needs { ui.WindowHost } {
+    let look = p.app.look
+    if look != e.look {
+        let _ = sh.set_theme(theme(look))
+        let _ = sh.set_glass(glass(look))
+        e = Easel.new(look)
+    }
+    e.fall.draw(p.app.heard, p.view, e.air.w, morcego.panel.FALL_H.to_u64(), morcego.panel.LINES_EACH)
+    p.art.fall = sh.replace_image(p.art.fall, e.fall.pix.px, e.fall.pix.w, e.fall.pix.h)
+
+    let playing = p.app.playing_hz()
+    morcego.paint.signals(mut e.air, p.app.heard, p.view, morcego.paint.Marks { playing_hz: playing, wanted_hz: .None, pointed_hz: .None }, look, 0)
+    p.art.air = sh.replace_image(p.art.air, e.air.px, e.air.w, e.air.h)
+
+    morcego.paint.map(mut e.map, p.app.book, p.view, p.app.station_hz, p.app.bat_hz, p.app.reached_hz, playing.is_some(), look)
+    p.art.map = sh.replace_image(p.art.map, e.map.px, e.map.w, e.map.h)
+
+    let number = p.number()
+    let typed = !p.app.typed.is_empty()
+    if number != e.number || typed != e.typed {
+        let drawn = morcego.paint.digits(number, if typed { look.accent } else { look.ink }, 9)
+        sh.release_image(p.art.digits)
+        p.art.digits = sh.upload_image(drawn.px, drawn.w, drawn.h)
+        p.art.digits_w = drawn.w.to_f32() / 2.0
+        e.number = move number
+        e.typed = typed
+    }
+}
+
+pub struct Options {
+    /// Save a picture of the panel here after `after_s` seconds, then quit.
+    pub screenshot: Option<str>
+    pub after_s: u32
+}
+
+pub fn run(place: morcego.helper.Place, o: Options) needs { Local, BarSys, morcego.comfort.ComfortSys, ui.WindowHost } fails { Error, std.sys.IoError } {
+    let p = morcego.panel.Panel.new(morcego.seat.open(place, morcego.panel.NAME, .None))
+    p.app.dress(morcego.comfort.day(), morcego.comfort.accent())
+    let (wide, tall) = (morcego.panel.W, morcego.panel.H)
+    let sh = ui.Window.open(wide, tall, "Morcego", theme(p.app.look), ui.SurfaceMode.FloatingPanel { start_hidden: true })
+    if !sh.is_open() { fail .NoBar }
+    defer sh.close()
+    let _ = sh.set_dock_icon_visible(false)
+    let _ = sh.set_window_level(.PopUp)
+    let _ = sh.set_glass(glass(p.app.look))
+    if BarSys.open() == 0 { fail .NoBar }
+    defer BarSys.close()
+    let w = ui.Scene.open<morcego.panel.Msg>(256, wide, tall)
+    let easel = Easel.new(p.app.look)
+    let events: buf<ui.engine.HostEvent> = std.buf.filled<ui.engine.HostEvent>(16, ui.engine.HostEvent { kind: 0u32, mods: 0u32, a: 0, b: 0, t_ns: 0u64 })
+    let line: Option<morcego.client.Line> = .None
+    defer { if move line is .Some(l) { morcego.client.Line.close(move l) } }
+
+    let start = std.sys.Clock.now()
+    let before = start
+    let said: u32 = 0
+    let comfort_at: u64 = 0
+    // The first time, show where it lives.
+    let shown = false
+    let show = true
+    let corner: (f64, f64) = (0.0, 0.0)
+    let hidden_at: u64 = 0
+    let face: Option<(bool, bool)> = .None
+    let running = true
+    while running {
+        let now = std.sys.Clock.now()
+        let seconds = std.f64.min((now - before).to_f64() / 1.0e9, 0.05)
+        before = now
+        if now >= comfort_at {
+            p.app.calm = morcego.comfort.calm()
+            p.app.dress(morcego.comfort.day(), morcego.comfort.accent())
+            comfort_at = now + 1_000_000_000
+        }
+        line = morcego.seat.keep_in_touch(move line, place, mut p.app)
+        p.advance(seconds)
+
+        match BarSys.asked() {
+            TOGGLE => show = !shown && now - hidden_at > SAME_CLICK_NS,
+            WINDOW => {
+                show = false
+                try { morcego.agent.open_window(p.app.station_hz)? } catch { std.sys.IoError { kind, .. } => p.app.trouble = "could not open the window: ${kind.message()}" }
+            },
+            QUIT => break,
+            _ => {},
+        }
+        if p.hide {
+            p.hide = false
+            show = false
+        }
+        // The bat takes a moment to land in the menu bar, and moves when its neighbours do.
+        let landed = BarSys.ready() != 0
+        if show && landed {
+            let to = (BarSys.corner(wide.to_f64(), tall.to_f64(), 0), BarSys.corner(wide.to_f64(), tall.to_f64(), 1))
+            if to != corner { let _ = sh.set_panel_origin(to.0.to_f32(), to.1.to_f32()) }
+            corner = to
+        }
+        if show && landed && !shown {
+            sh.set_visible(true)
+            shown = true
+            p.app.dirty = true
+        }
+        if !show && shown {
+            sh.set_visible(false)
+            shown = false
+            hidden_at = now
+            // Nobody can see how far back this is any more.
+            p.app.let_go()
+        }
+        let mood = (p.app.state.playing && !p.app.state.muted, shown)
+        if face != .Some(mood) {
+            BarSys.show(if mood.0 { 1 } else { 0 }, if mood.1 { 1 } else { 0 })
+            face = .Some(mood)
+        }
+
+        if shown && p.app.dirty {
+            p.app.dirty = false
+            easel.paint(mut p, mut sh)
+            w.invalidate()
+            let kind = w.step_host_with(p, mut sh, morcego.panel.draw)
+            let _ = sh.present(mut w, kind, true)
+        }
+        if shown && p.app.playing_hz() is .Some(hz) && hz != said {
+            let _ = sh.a11y_announce("${morcego.app.mhz(hz)} megahertz", true)
+            said = hz
+        }
+        if !p.app.speak.is_empty() { let _ = sh.a11y_announce(std.mem.take(mut p.app.speak), true) }
+        morcego.seat.save(place, mut p.app)
+        if o.screenshot is .Some(path) && (now - start).to_f64() / 1.0e9 > o.after_s.to_f64() {
+            let _ = sh.screenshot(path)
+            break
+        }
+        // Hidden, it only gathers news, so that the last 8 seconds are there when it opens.
+        let wait: u64 = if !shown { if show { 10 } else { 50 } } else if p.app.radio is .Off { 100 } else { 6 }
+        let into: [ui.engine.HostEvent] = std.buf.slice_mut<ui.engine.HostEvent>(mut events, 0u64, 16u64)
+        let n = sh.poll_window(wait, mut into, mut w, ui.OutlineText { advance: 8.0 })
+        for i in 0..n {
+            let e = into[i]
+            // The person clicked somewhere else.
+            if e.kind == ui.engine.EV_BLUR && shown && o.screenshot.is_none() { p.hide = true }
+            if running { running = sh.route_event_with(e, mut w, mut p, morcego.panel.draw, morcego.panel.on) }
+        }
+        if w.quit { running = false }
+    }
+    morcego.seat.leave(place, p.app)?
+}

@@ -104,15 +104,15 @@ pub fn glyph(c: u8) -> [u8; 7] {
 priv const DIGIT_CELL: u64 = 14
 pub const DIGITS_H: f32 = 49.0
 
-/// Big digits made of dots.
-pub fn digits(text: str, rgb: u32) -> Pix {
-    let p = Pix.new(std.num.max(text.len(), 1) * 6 * DIGIT_CELL, 7 * DIGIT_CELL)
+/// Big digits made of dots, each `cell` pixels apart.
+pub fn digits(text: str, rgb: u32, cell: u64 = DIGIT_CELL) -> Pix {
+    let p = Pix.new(std.num.max(text.len(), 1) * 6 * cell, 7 * cell)
     for i in 0..text.len() {
         let g = glyph(text.byte(i))
         for y in 0..7u64 {
             for x in 0..5u64 {
                 if (g[y] >> (4 - x).to_u8()) & 1 == 0 { continue }
-                p.dot(((i * 6 + x) * DIGIT_CELL).to_i64(), (y * DIGIT_CELL).to_i64(), DIGIT_CELL.to_i64() - 2, rgb, 1.0)
+                p.dot(((i * 6 + x) * cell).to_i64(), (y * cell).to_i64(), cell.to_i64() - (if cell > 10 { 2 } else { 1 }), rgb, 1.0)
             }
         }
     }
@@ -301,13 +301,18 @@ pub struct Marks {
 /// The wire the bat hangs from, the signals as columns of dots, and the marks. `p` is twice as fine
 /// as points.
 pub fn spectrum(mut p: Pix, heard: morcego.band.Heard, v: morcego.band.View, m: Marks, k: Look) {
+    signals(mut p, heard, v, m, k, PERCH_H * 2)
+    for cx in 0..p.w / PITCH { p.dot((cx * PITCH).to_i64(), 0, 3, k.ink, 0.35) }
+}
+
+/// The spectrum below `top`, without the wire.
+pub fn signals(mut p: Pix, heard: morcego.band.Heard, v: morcego.band.View, m: Marks, k: Look, top: u64) {
     p.clear()
     let cols = p.w / PITCH
     let floor = p.h - PITCH * 2
-    let rows = (floor - PERCH_H * 2) / PITCH
+    let rows = (floor - top) / PITCH
     for cx in 0..cols {
         let x = (cx * PITCH).to_i64()
-        p.dot(x, 0, 3, k.ink, 0.35)
         let from = v.hz(cx.to_f64() / cols.to_f64())
         let to = v.hz((cx + 1).to_f64() / cols.to_f64())
         let lit = heard.level_between(from, to) / TALLEST_DB * rows.to_f32()
@@ -328,7 +333,7 @@ pub fn spectrum(mut p: Pix, heard: morcego.band.Heard, v: morcego.band.View, m: 
     for (hz, rgb, light) in [(m.pointed_hz, k.ink, 0.35f32), (m.wanted_hz, k.accent, 0.9)] {
         let .Some(at) = hz else { continue }
         let x = (v.across(at.to_f64()) * p.w.to_f64()).to_i64()
-        let y = (PERCH_H * 2).to_i64()
+        let y = top.to_i64()
         while y < p.h.to_i64() {
             p.dot(x - 1, y, 3, rgb, light)
             y += PITCH.to_i64()

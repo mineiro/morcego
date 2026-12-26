@@ -44,6 +44,13 @@ pub enum Msg {
     Zoom { x: f32, w: f32, by: f32 }
     Slide { by: f32 }
     Step { by: i64 }
+    /// Go to the channel nearest to `hz`.
+    Tune { hz: f64 }
+    /// Hear this station again as it was `line` lines of the waterfall ago, until `Live`.
+    Recall { line: u64 }
+    Live
+    /// Stop the sound for everyone and let go of the dongle, or start again. If muted, only unmute.
+    Doze
     Type { c: u8 }
     Rub
     Go
@@ -247,6 +254,10 @@ priv fn App.again(mut a: App) {
         let .Some(behind) = a.heard.behind((y * a.fall_lines.to_f32()).to_u64()) else { return }
         e = morcego.wire.Echo { station_hz: near_channel(a.view.hz(across)), behind }
     }
+    a.recall(e)
+}
+
+priv fn App.recall(mut a: App, e: morcego.wire.Echo) {
     if e.behind > morcego.past.LONGEST {
         a.notice = "only the last 8 seconds can be heard again."
         a.notice_left = NOTICE_S
@@ -412,6 +423,15 @@ pub fn App.act(mut a: App, m: Msg) -> bool {
         .Zoom { x, w, by } => if a.state.playing { a.view.zoom((x / w).to_f64(), (by.to_f64() * 0.004).exp(), centre) },
         .Slide { by } => if a.state.playing { a.view.slide(by.to_f64(), centre) },
         .Step { by } => a.ask((a.wanted_hz ?? a.station_hz).to_f64() + by.to_f64() * morcego.dial.of(a.station_hz).grid()),
+        .Tune { hz } => a.ask(hz),
+        .Recall { line } => if a.state.playing && !a.state.scanning && a.heard.behind(line) is .Some(behind) {
+            a.recall(morcego.wire.Echo { station_hz: a.station_hz, behind })
+        },
+        .Live => a.let_go(),
+        .Doze => if a.state.playing && !a.state.muted {
+            a.echo = .None
+            a.outbox.push(.Stop)
+        } else { return a.act(.Mute) },
         .Type { c } => if a.typed.len() < 7 {
             a.trouble = ""
             let one: [u8; 1] = [c]

@@ -154,7 +154,8 @@ priv fn reach(place: morcego.helper.Place, name: str) -> morcego.client.Line nee
     }
 }
 
-priv fn open_window(station_hz: u32) needs { std.sys.Process } fails { std.sys.IoError } {
+/// Opens the window in a process of its own.
+pub fn open_window(station_hz: u32) needs { std.sys.Process } fails { std.sys.IoError } {
     let cmd = std.sys.command(std.sys.Process.self_path()?)
     std.sys.arg(mut cmd, "window")
     std.sys.arg(mut cmd, "--tune")

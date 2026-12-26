@@ -13,6 +13,13 @@ pub enum Command {
         @cli.Command(help: "Seconds to wait before the picture", default: "5")
         after: u32
     }
+    /// Live in the menu bar: click the bat for the radio.
+    Bar {
+        @cli.Command(help: "Save a picture of the panel to this PNG file, then quit")
+        screenshot: Option<str>
+        @cli.Command(help: "Seconds to wait before the picture", default: "5")
+        after: u32
+    }
     /// Open the radio in this terminal.
     Tui {
         @cli.Command(short: "t", help: "Station frequency in Hz; the last one heard if left out")
@@ -347,11 +354,17 @@ pub fn stop() needs { Local } fails { Invalid, morcego.client.Error, std.sys.IoE
     let _ = line.ask(.Stop)?
 }
 
-priv fn run(c: Command) needs { morcego.radio.Radio, morcego.speaker.Speaker, morcego.comfort.ComfortSys, ui.WindowHost, terminal.HostSys, std.os.Libc, std.os.ExitCleanup, std.sys.Env, Local } fails { Invalid, morcego.client.Error, morcego.radio.Error, std.sys.IoError } {
+priv fn run(c: Command) needs { morcego.radio.Radio, morcego.speaker.Speaker, morcego.bar.BarSys, morcego.comfort.ComfortSys, ui.WindowHost, terminal.HostSys, std.os.Libc, std.os.ExitCleanup, std.sys.Env, Local } fails { Invalid, morcego.client.Error, morcego.radio.Error, std.sys.IoError } {
     match c {
         .Window { tune: station, screenshot, after } => {
             try { morcego.window.run(place()?, morcego.window.Options { station_hz: station, screenshot: screenshot.clone(), after_s: after })? } catch {
                 morcego.window.Error.NoWindow => fail Invalid { why: "could not open a window" },
+                _ => ?,
+            }
+        },
+        .Bar { screenshot, after } => {
+            try { morcego.bar.run(place()?, morcego.bar.Options { screenshot: screenshot.clone(), after_s: after })? } catch {
+                morcego.bar.Error.NoBar => fail Invalid { why: "could not reach the menu bar" },
                 _ => ?,
             }
         },
@@ -400,7 +413,7 @@ pub fn main() -> u8 needs { Local, std.os.Libc, std.os.ExitCleanup, std.sys.Env 
     if args.is_empty() { args.push("window") }
     let c = try { cli.parse<Command>(args)? } catch { u => return cli.report(u) }
     try {
-        provide { morcego.radio.RtlSys, morcego.radio.Radio.RtlSdr, morcego.speaker.SpeakerSys, morcego.speaker.Speaker.Native, morcego.comfort.ComfortSys, ui.WindowHost, terminal.HostSys } { run(c)? }
+        provide { morcego.radio.RtlSys, morcego.radio.Radio.RtlSdr, morcego.speaker.SpeakerSys, morcego.speaker.Speaker.Native, morcego.bar.BarSys, morcego.comfort.ComfortSys, ui.WindowHost, terminal.HostSys } { run(c)? }
         0
     } catch {
         Invalid { why } => complain(why),
