@@ -110,6 +110,8 @@ pub struct App {
     pub radio: Radio = .Waking
     /// What the radio last said it is doing.
     pub state: morcego.wire.State = morcego.wire.State {}
+    /// The user wants to hear something, so a dongle that comes back should play.
+    pub eager: bool = true
     /// Why the radio is off, or why it refused something.
     pub trouble: str = ""
     /// The station to ask for when the radio is off.
@@ -214,6 +216,7 @@ pub fn App.dress(mut a: App, day: bool, picked: Option<u32>) {
 /// Asks for the sound, joining in if the radio is already playing.
 pub fn App.wake(mut a: App) {
     a.radio = .Waking
+    a.eager = true
     a.trouble = ""
     a.outbox.push(.Watch { on: true })
     a.outbox.push(if a.insist {
@@ -225,10 +228,22 @@ pub fn App.wake(mut a: App) {
     a.dirty = true
 }
 
+/// Waits to be woken, but joins in if there is something to hear.
+pub fn App.rest(mut a: App) {
+    a.outbox = [.Watch { on: true }]
+    a.radio = .Off
+    a.eager = false
+    a.dirty = true
+}
+
+/// Whether only a dongle is missing. Morcego wakes up once there is one.
+pub fn App.deaf(a: App) -> bool { (a.radio is .Off) && a.eager && a.state.missing }
+
 /// Nothing more will come until `wake`.
 pub fn App.lose(mut a: App, why: str) {
     a.radio = .Off
     a.state.playing = false
+    a.state.missing = false
     a.trouble = why.clone()
     a.wanted_hz = .None
     a.echo = .None
@@ -265,6 +280,10 @@ pub fn App.hear(mut a: App, r: morcego.wire.Reply) {
         .State { state } => {
             let moved = state.station_hz != a.state.station_hz || state.centre_hz != a.state.centre_hz
             let was = a.state.playing
+            let deaf = a.deaf()
+            let resting = (a.radio is .Off) && !a.eager
+            // Silence that someone chose stays.
+            if was && !state.playing && (state.trouble.is_none() || (a.state.muted && !a.shy)) { a.eager = false }
             let called = a.state.scanning
             let taping = a.state.taping.is_some()
             let keeping = a.state.keeping.is_some()
@@ -302,10 +321,17 @@ pub fn App.hear(mut a: App, r: morcego.wire.Reply) {
             if taping && state.taping.is_none() && state.saved is .Some(s) { a.tell(if s.trouble.is_empty() { "saved ${morcego.tape.clock(s.seconds)} in ${folder(s.path)}." } else { "the recording failed. ${s.trouble}." }) }
             if !state.playing {
                 // The answer to `Watch` comes before the radio has started.
-                if was { a.lose(state.trouble ?? "") }
+                if was {
+                    a.lose(state.trouble ?? "")
+                    a.state.missing = state.missing
+                }
+                if deaf && !state.missing { a.wake() }
                 return
             }
             a.radio = .On
+            a.eager = true
+            // Once the window closes, the bat in the menu bar plays on. A command plays only as long as it runs.
+            if resting && state.tuned_by == morcego.screen.NAME { a.outbox.push(.Join { station_hz: a.station_hz, muted: false }) }
             if state.scanning != called { a.calling = 0.0 }
             let sweeping = state.scanning && !state.hunting
             if sweeping != a.reached_hz.is_some() { a.reached_hz = if sweeping { .Some(morcego.find.LOW_HZ) } else { .None } }
@@ -358,7 +384,7 @@ priv fn App.ear(mut a: App, hz: u32) {
 }
 
 /// Shows good news for a while, and says it aloud.
-priv fn App.tell(mut a: App, news: str) {
+pub fn App.tell(mut a: App, news: str) {
     a.notice = news.clone()
     a.notice_left = NOTICE_S
     a.speak = news.clone()
@@ -922,6 +948,29 @@ pub fn App.remember(mut a: App, station_hz: u32) {
     a.away.push(station_hz)
 }
 
+/// Does what a media key asks.
+pub fn App.press(mut a: App, k: morcego.keys.Key) {
+    let heard = a.state.playing && !a.state.muted && !a.state.sky
+    let _ = match k {
+        .Play => heard || a.act(.Mute),
+        .Pause => !heard || a.act(.Mute),
+        .Toggle => a.act(.Mute),
+        .Next => a.state.sky || a.act(.Leap { up: true }),
+        .Previous => a.state.sky || a.act(.Leap { up: false }),
+    }
+}
+
+/// What the Mac should say is playing, if anything is.
+pub fn App.card(a: App) -> Option<morcego.keys.Card> {
+    if !a.state.playing || a.state.sky || a.shy { return .None }
+    let name = a.book.name(a.station_hz)
+    let spot = "${mhz(a.station_hz)} MHz"
+    let playing = !a.state.muted
+    if a.state.scanning { return .Some(morcego.keys.Card { title: if a.state.hunting { "Hunting for voices" } else { "Finding stations" }, by: "Morcego", playing }) }
+    let message = a.state.card.message
+    .Some(morcego.keys.Card { title: if name.is_empty() { spot.clone() } else { "$name, $spot" }, by: if message.is_empty() { "Morcego" } else { message.clone() }, playing })
+}
+
 /// Hunts for voices, out loud.
 priv fn App.hunt(mut a: App) {
     if a.state.muted { a.outbox.push(.Mute { on: false }) }
@@ -948,6 +997,7 @@ pub fn App.caption(a: App) -> str {
     if !a.typed.is_empty() { return "return to fly there. esc to stay." }
     if a.naming is .Some(n) { return a.question(n) }
     if a.radio is .Waking { return "waking up." }
+    if a.deaf() { return "no dongle. plug one in, and the bat wakes up." }
     if a.radio is .Off { return if a.trouble.is_empty() { "asleep. space to wake." } else { "${a.trouble}. space to try again." } }
     if !a.trouble.is_empty() { return a.trouble.clone() }
     if a.state.sky { return if a.notice.is_empty() { a.sky_caption() } else { a.notice.clone() } }

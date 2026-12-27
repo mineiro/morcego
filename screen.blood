@@ -105,6 +105,7 @@ pub fn draw(p: Pane, mut v: ui.View<morcego.app.Msg>) {
                 i += 1
             }
             if pointed != 0 { ruler_mark(mut v, 1000, a.view.across(pointed.to_f64()), morcego.app.mhz(pointed), plain) }
+            if a.deaf() { welcome(mut v, vp.w, fall_y, quiet, plain) }
             pups(a, mut v, quiet, plain)
             let half = morcego.paint.BAT_W.to_f32() / 2.0
             let x = (a.view.across(a.bat_hz) * vp.w.to_f64()).to_f32() - half
@@ -205,6 +206,14 @@ pub fn draw(p: Pane, mut v: ui.View<morcego.app.Msg>) {
     v.key(.Down, none, if out { .Reach { down: true } } else { .Zoom { x: 0.5, w: 1.0, by: 60.0 } })
     v.key(.Space, none, .Mute)
     v.key(.Char { ch: 'w' }, ui.Mods { cmd: true }, .Quit)
+}
+
+/// For someone without a dongle, who may not know what one is.
+priv fn welcome(mut v: ui.View<morcego.app.Msg>, w: f32, y: f32, quiet: ui.StyleId, plain: ui.StyleId) {
+    let lines = ["a bat is nothing without his ears.", "", "his are an RTL-SDR dongle, a small USB radio with an antenna.", "plug one in, and he starts looking for stations."]
+    v.col("welcome", ui.Box { w: .Fixed(w), pad: ui.Insets { left: 0.0, top: y + 48.0, right: 0.0, bottom: 0.0 }, gap: 6.0, align: .Center }) { mut v =>
+        for i in 0..lines.len() { v.col_ix(i, ui.Box { w: .Hug }) { mut v => v.text("line", lines[i], if i == 0 { plain } else { quiet }) } }
+    }
 }
 
 /// The map of the sky, what is written on it, and its keys.

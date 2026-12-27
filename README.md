@@ -58,6 +58,15 @@ Reduce Motion or Low Power Mode.
 him back whenever the app opens. Closing the window then leaves him there, still
 playing. Quitting ends both.
 
+*Open at Login*, in the same menu and in the bat's own, brings the bat to the menu bar when
+you log in. He comes up asleep, so the Mac never starts with a station blaring. Taking him
+out of the menu bar turns this off too. In the command line, it is
+`Morcego.app/Contents/MacOS/morcego login on`, or `off`.
+
+The media keys work, also on headphones: play and pause mute, for everyone listening, and next and
+previous go to the stations you found or knotted. Control Centre shows the station, and
+what it says about itself. This needs the window or the menu bar, not just the terminal.
+
 ## The window
 
 The bat hangs above the station you hear, and orange always means what you are
@@ -92,6 +101,8 @@ station you asked for until the radio confirms it.
 It is light or dark as the system is, until you pick a theme with T, which the
 window and the terminal remember. It follows macOS's Reduce Motion setting. It starts on the last station you
 heard. The first time, it stays silent, finds stations and waits by the strongest.
+Without a dongle it says so, and wakes up once you plug one in. If you unplug it while
+listening, it goes on when the dongle is back.
 
 The wire at the bottom is the whole band, 76 to 108 MHz, with the part in view
 brighter. Each station that answered
@@ -343,6 +354,8 @@ dongle itself, so it can't run while something is playing.
 - `dock.blood`, `native/dock_macos.m`, `app.sh`: the Mac app, its Dock icon and the menu bar switch.
 - `term.blood`: the terminal interface.
 - `window.blood`: the window itself.
+- `keys.blood`, `native/keys_macos.m`: the media keys, and what the Mac says is playing.
+- `login.blood`, `native/login_macos.m`: opening at login.
 - `comfort.blood`, `native/comfort_macos.c`: light or dark, the accent colour and Reduce Motion.
 - `main.blood`: the command line.
 
@@ -364,7 +377,8 @@ dongle itself, so it can't run while something is playing.
 13. Raw recordings.
 14. Several signals at once.
 15. The sky: aircraft on a map.
-16. Later: media keys, opening at login, 8.33 kHz channels.
+16. Media keys, opening at login, and a first launch without a dongle.
+17. Later: 8.33 kHz channels.
 
 macOS comes first, then Linux.
 

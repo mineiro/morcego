@@ -19,10 +19,17 @@ pub enum Command {
     Bar {
         @cli.Command(help: "Start with the panel closed")
         quiet: bool
+        @cli.Command(help: "Start asleep, unless something is playing")
+        resting: bool
         @cli.Command(help: "Save a picture of the panel to this PNG file, then quit")
         screenshot: Option<str>
         @cli.Command(help: "Seconds to wait before the picture", default: "5")
         after: u32
+    }
+    /// Say whether the bat comes up in the menu bar at login, asleep. Only from inside Morcego.app.
+    Login {
+        @cli.Command(positional: true, help: "on or off; `now` is what the Mac runs at login", default: "")
+        to: str
     }
     /// Open the radio in this terminal.
     Tui {
@@ -271,6 +278,18 @@ pub fn demod(file: str, wav: str, s: Station) needs { std.sys.Fs, std.sys.Stdio 
     std.sys.Stdio.write_out("$wav: ${std.text.fmt_f64_fixed(seconds, 2)} s of ${mhz(s.tune.to_f64())} MHz${introduce(rx.card())}\n")?
 }
 
+priv fn login(to: str) needs { morcego.login.LoginSys, std.sys.Process, std.sys.Stdio } fails { Invalid, std.sys.IoError } {
+    // The Mac ends what it opened itself when the user turns this off, so the bat is on his own.
+    if to == "now" {
+        morcego.dock.launch(["bar", "--quiet", "--resting"])?
+        return
+    }
+    if to != "" && to != "on" && to != "off" { fail Invalid { why: "say `morcego login on` or `morcego login off`" } }
+    let s = if to.is_empty() { morcego.login.state() } else { morcego.login.set(to == "on") }
+    if s is .NoApp | .Failed { fail Invalid { why: s.message() } }
+    std.sys.Stdio.write_out("${s.message()}\n")?
+}
+
 bundle Local = { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Signals, std.sys.Stdio, std.sys.Unix }
 
 priv fn place() -> morcego.helper.Place needs { std.sys.Env } fails { Invalid } {
@@ -286,7 +305,7 @@ priv fn introduce(c: morcego.wire.Card) -> str {
 
 priv fn describe(s: morcego.wire.State) -> str {
     let gain = match s.gain_tenths { .Some(t) => morcego.radio.Gain.Tenths(t), .None => morcego.radio.Gain.Auto }
-    "${mhz(s.station_hz.to_f64())} MHz${introduce(s.card)} at ${gain_text(gain)}"
+    "${mhz(s.station_hz.to_f64())} MHz${introduce(s.card)} at ${gain_text(gain)}${if s.muted { ", muted" } else { "" }}"
 }
 
 @derive(Copy)
@@ -597,7 +616,7 @@ pub fn stop() needs { Local } fails { Invalid, morcego.client.Error, std.sys.IoE
     let _ = line.ask(.Stop)?
 }
 
-priv fn run(c: Command) needs { morcego.radio.Radio, morcego.raw.DiskSys, morcego.speaker.Speaker, morcego.bar.BarSys, morcego.dock.DockSys, morcego.earth.EarthSys, morcego.comfort.ComfortSys, ui.WindowHost, terminal.HostSys, std.os.Libc, std.os.ExitCleanup, std.sys.Env, Local } fails { Invalid, morcego.client.Error, morcego.radio.Error, std.sys.IoError } {
+priv fn run(c: Command) needs { morcego.radio.Radio, morcego.raw.DiskSys, morcego.speaker.Speaker, morcego.bar.BarSys, morcego.dock.DockSys, morcego.keys.KeysSys, morcego.login.LoginSys, morcego.earth.EarthSys, morcego.comfort.ComfortSys, ui.WindowHost, terminal.HostSys, std.os.Libc, std.os.ExitCleanup, std.sys.Env, Local } fails { Invalid, morcego.client.Error, morcego.radio.Error, std.sys.IoError } {
     match c {
         .Window { tune: station, sky, screenshot, after } => {
             try { morcego.window.run(place()?, morcego.window.Options { station_hz: if station is .Some(t) { .Some(find(t)?) } else { .None }, sky, screenshot: screenshot.clone(), after_s: after })? } catch {
@@ -605,8 +624,9 @@ priv fn run(c: Command) needs { morcego.radio.Radio, morcego.raw.DiskSys, morceg
                 _ => ?,
             }
         },
-        .Bar { quiet, screenshot, after } => {
-            try { morcego.bar.run(place()?, morcego.bar.Options { quiet, screenshot: screenshot.clone(), after_s: after })? } catch {
+        .Login { to } => login(to)?,
+        .Bar { quiet, resting, screenshot, after } => {
+            try { morcego.bar.run(place()?, morcego.bar.Options { quiet, resting, screenshot: screenshot.clone(), after_s: after })? } catch {
                 morcego.bar.Error.NoBar => fail Invalid { why: "could not reach the menu bar" },
                 morcego.bar.Error.AlreadyThere => fail Invalid { why: "Morcego is already in the menu bar" },
                 _ => ?,
@@ -670,7 +690,7 @@ pub fn main() -> u8 needs { Local, std.os.Libc, std.os.ExitCleanup, std.sys.Env 
     }
     let c = try { cli.parse<Command>(args)? } catch { u => return cli.report(u) }
     try {
-        provide { morcego.raw.DiskSys, morcego.radio.RtlSys, morcego.radio.Radio.RtlSdr, morcego.speaker.SpeakerSys, morcego.speaker.Speaker.Native, morcego.bar.BarSys, morcego.dock.DockSys, morcego.earth.EarthSys, morcego.comfort.ComfortSys, ui.WindowHost, terminal.HostSys } { run(c)? }
+        provide { morcego.raw.DiskSys, morcego.radio.RtlSys, morcego.radio.Radio.RtlSdr, morcego.speaker.SpeakerSys, morcego.speaker.Speaker.Native, morcego.bar.BarSys, morcego.dock.DockSys, morcego.keys.KeysSys, morcego.login.LoginSys, morcego.earth.EarthSys, morcego.comfort.ComfortSys, ui.WindowHost, terminal.HostSys } { run(c)? }
         0
     } catch {
         Invalid { why } => complain(why),

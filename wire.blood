@@ -4,7 +4,7 @@ namespace morcego.wire
 
 /// Raise this when a message changes meaning. `Hello`, `Quit` and `Welcome` must never change,
 /// because versions use them to replace each other.
-pub const PROTOCOL: u32 = 11
+pub const PROTOCOL: u32 = 12
 
 /// Longer lines are a mistake or an attack.
 pub const MAX_LINE: u64 = 65_536
@@ -154,6 +154,8 @@ pub struct State {
     pub clipped: f64 = 0.0
     /// Why the sound stopped, if something went wrong.
     pub trouble: Option<str> = .None
+    /// There is no dongle. Those who watch hear when there is one.
+    pub missing: bool = false
 }
 
 @derive(Eq, Show, std.Json)

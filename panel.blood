@@ -208,6 +208,7 @@ pub fn Panel.caption(p: Panel) -> (str, str) {
     if !a.typed.is_empty() { return ("go to", "return to fly there") }
     if a.naming.is_some() { return ("", "return to keep it") }
     if a.radio is .Waking { return ("waking up", "") }
+    if a.deaf() { return ("no dongle", "plug one in to wake the bat") }
     if a.radio is .Off { return if a.trouble.is_empty() { ("asleep", "not listening") } else { ("no radio", a.trouble.clone()) } }
     if !a.trouble.is_empty() { return ("hm", a.trouble.clone()) }
     if s.sky { return ("aircraft around", a.caption()) }

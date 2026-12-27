@@ -6,7 +6,7 @@ blood build --release
 
 app=Morcego.app
 rm -rf "$app"
-mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
+mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources" "$app/Contents/Library/LaunchAgents"
 cp morcego "$app/Contents/MacOS/morcego"
 xcrun actool assets/Morcego.icon --compile "$app/Contents/Resources" --app-icon Morcego --platform macosx \
     --minimum-deployment-target 15.0 --output-partial-info-plist /dev/null > /dev/null
@@ -30,6 +30,22 @@ cat > "$app/Contents/Info.plist" <<PLIST
     <key>LSApplicationCategoryType</key><string>public.app-category.music</string>
     <key>LSMinimumSystemVersion</key><string>15.0</string>
     <key>NSHighResolutionCapable</key><true/>
+</dict>
+</plist>
+PLIST
+# What the Mac runs at login, if the user wants it to.
+cat > "$app/Contents/Library/LaunchAgents/app.morcego.login.plist" <<PLIST
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>Label</key><string>app.morcego.login</string>
+    <key>BundleProgram</key><string>Contents/MacOS/morcego</string>
+    <key>ProgramArguments</key><array><string>morcego</string><string>login</string><string>now</string></array>
+    <key>AssociatedBundleIdentifiers</key><array><string>app.morcego</string></array>
+    <key>LimitLoadToSessionType</key><string>Aqua</string>
+    <key>RunAtLoad</key><true/>
+    <key>AbandonProcessGroup</key><true/>
 </dict>
 </plist>
 PLIST

@@ -587,3 +587,48 @@ test "in the sky a click follows an aircraft, and typing a station still goes th
     r.input(.Key { key: .Enter })
     assert r.pane.app.outbox == [morcego.wire.Request.Tune { station_hz: 98_300_000 }]
 }
+
+test "without a dongle it says what it needs, and wakes up once there is one" {
+    let r = rig(.None)
+    let _ = std.mem.take(mut r.pane.app.outbox)
+    r.pane.app.hear(.Refused { why: "no RTL-SDR dongle found" })
+    r.pane.app.hear(.State { state: morcego.wire.State { trouble: .Some("no RTL-SDR dongle found"), missing: true } })
+    r.settle()
+    assert r.pane.app.deaf() && r.pane.app.caption().contains("plug one in") && r.pane.app.outbox.is_empty()
+    r.pane.app.hear(.State { state: morcego.wire.State {} })
+    assert !r.pane.app.deaf() && r.pane.app.outbox.any({ q => q is .Join { muted: true, .. } })
+}
+
+test "a dongle that comes back plays again, unless someone wanted silence" {
+    for hush in [false, true] {
+        let r = playing()
+        r.pane.app.hear(.State { state: morcego.wire.State { playing: true, station_hz: 98_300_000, centre_hz: 98_000_000, muted: hush } })
+        let _ = std.mem.take(mut r.pane.app.outbox)
+        r.pane.app.hear(.State { state: morcego.wire.State { trouble: .Some("unplugged"), missing: true } })
+        assert r.pane.app.deaf() == !hush
+        r.pane.app.hear(.State { state: morcego.wire.State {} })
+        assert r.pane.app.outbox.any({ q => q is .Join { station_hz: 98_300_000, muted: false } }) == !hush
+    }
+}
+
+test "the media keys mute, wake and change stations, and the Mac shows what is on" {
+    let r = playing()
+    r.pane.app.book.found = [morcego.find.Found { hz: 98_300_000, db: 20.0 }, morcego.find.Found { hz: 101_100_000, db: 20.0 }]
+    let _ = std.mem.take(mut r.pane.app.outbox)
+    assert r.pane.app.card() is .Some(c) && c.playing && c.title.contains("98.3 MHz")
+    r.pane.app.press(.Play)
+    assert r.pane.app.outbox.is_empty()
+    r.pane.app.press(.Pause)
+    assert std.mem.take(mut r.pane.app.outbox) == [morcego.wire.Request.Mute { on: true }]
+    r.pane.app.press(.Next)
+    assert std.mem.take(mut r.pane.app.outbox) == [morcego.wire.Request.Tune { station_hz: 101_100_000 }]
+    r.pane.app.hear(.State { state: morcego.wire.State { playing: true, station_hz: 98_300_000, centre_hz: 98_000_000, muted: true, card: morcego.wire.Card { name: "MANIA FM", message: "a song" } } })
+    assert r.pane.app.card() == .Some(morcego.keys.Card { title: "MANIA FM, 98.3 MHz", by: "a song", playing: false })
+    let _ = std.mem.take(mut r.pane.app.outbox)
+    r.pane.app.press(.Pause)
+    assert r.pane.app.outbox.is_empty()
+    r.pane.app.press(.Toggle)
+    assert r.pane.app.outbox == [morcego.wire.Request.Mute { on: false }]
+    // There is no sound in the sky, so there is nothing to show.
+    assert watching().pane.app.card().is_none()
+}

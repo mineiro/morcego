@@ -1,0 +1,40 @@
+/// The Mac's media keys, and what it says is playing. Only one front end has them at a time, or the Mac
+/// would show the radio twice.
+namespace morcego.keys
+
+pub extern service KeysSys {
+    priv fn open() = "morcego_keys_open";
+    priv fn show(title: [u8], by: [u8], playing: i32) = "morcego_keys_show";
+    priv fn clear() = "morcego_keys_clear";
+    priv fn asked() -> i32 = "morcego_keys_asked";
+}
+
+@derive(Copy, Eq, Show)
+pub enum Key { Play, Pause, Toggle, Next, Previous }
+
+/// What the Mac shows.
+@derive(Eq, Show)
+pub struct Card { pub title: str, pub by: str, pub playing: bool }
+
+/// The same numbers as in keys_macos.m.
+priv fn named(code: i32) -> Option<Key> {
+    match code { 1 => .Some(.Play), 2 => .Some(.Pause), 3 => .Some(.Toggle), 4 => .Some(.Next), 5 => .Some(.Previous), _ => .None }
+}
+
+/// Takes the keys, unless another front end has them. The system lets go of them if this one crashes.
+pub fn grab(move had: Option<std.sys.Fs.Lock>, place: morcego.helper.Place) -> Option<std.sys.Fs.Lock> needs { KeysSys, std.sys.Fs } {
+    if had.is_some() { return move had }
+    if move had is .Some(l) { std.sys.Fs.Lock.release(move l) }
+    let got = try { std.sys.Fs.try_lock_path(std.path.join(place.dir, "media-keys.lock"))? } catch { std.sys.IoError { .. } => .None }
+    if got.is_some() { KeysSys.open() }
+    move got
+}
+
+/// Does what the keys ask, and shows what is on. `shown` is what the Mac shows already.
+pub fn tend(mut shown: Option<Card>, mut app: morcego.app.App) needs { KeysSys } {
+    if named(KeysSys.asked()) is .Some(k) { app.press(k) }
+    let now = app.card()
+    if now == shown { return }
+    if now is .Some(c) { KeysSys.show(std.bytes.of_str(c.title), std.bytes.of_str(c.by), if c.playing { 1 } else { 0 }) } else { KeysSys.clear() }
+    shown = move now
+}

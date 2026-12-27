@@ -111,7 +111,7 @@ priv fn to_bar(mut app: morcego.app.App) needs { std.sys.Process } {
     }
 }
 
-pub fn run(place: morcego.helper.Place, o: Options) needs { Local, morcego.earth.EarthSys, morcego.dock.DockSys, morcego.comfort.ComfortSys, ui.WindowHost } fails { Error, std.sys.IoError } {
+pub fn run(place: morcego.helper.Place, o: Options) needs { Local, morcego.earth.EarthSys, morcego.dock.DockSys, morcego.keys.KeysSys, morcego.login.LoginSys, morcego.comfort.ComfortSys, ui.WindowHost } fails { Error, std.sys.IoError } {
     let p = morcego.screen.Pane { app: morcego.seat.open(place, morcego.screen.NAME, o.station_hz) }
     if o.sky {
         p.app.outbox.clear()
@@ -130,6 +130,10 @@ pub fn run(place: morcego.helper.Place, o: Options) needs { Local, morcego.earth
     let line: Option<morcego.client.Line> = .None
     defer { if move line is .Some(l) { morcego.client.Line.close(move l) } }
 
+    let keys: Option<std.sys.Fs.Lock> = .None
+    defer { if move keys is .Some(l) { std.sys.Fs.Lock.release(move l) } }
+    let shown_card: Option<morcego.keys.Card> = .None
+
     let start = std.sys.Clock.now()
     let before = start
     let size = ui.Size { w: 0.0, h: 0.0 }
@@ -144,12 +148,19 @@ pub fn run(place: morcego.helper.Place, o: Options) needs { Local, morcego.earth
             p.app.calm = morcego.comfort.calm()
             p.app.dress(morcego.comfort.day(), morcego.comfort.accent())
             comfort_at = now + 1_000_000_000
+            if o.screenshot.is_none() { keys = morcego.keys.grab(move keys, place) }
             morcego.dock.tick(morcego.dock.in_bar(place))
         }
         if morcego.dock.switched() {
             let on = !morcego.dock.in_bar(place)
             morcego.dock.set_in_bar(place, on)?
-            if on { to_bar(mut p.app) }
+            if on { to_bar(mut p.app) } else { morcego.login.forget() }
+            comfort_at = now
+        }
+        // What opens at login is the bat in the menu bar.
+        if morcego.login.heed(mut p.app) && !morcego.dock.in_bar(place) {
+            morcego.dock.set_in_bar(place, true)?
+            to_bar(mut p.app)
             comfort_at = now
         }
         morcego.dock.show(if p.app.state.sky { .Steady } else if p.app.playing_hz().is_none() { .Out } else if p.app.calm { .Steady } else { .Pulsing })
@@ -175,6 +186,7 @@ pub fn run(place: morcego.helper.Place, o: Options) needs { Local, morcego.earth
             said = hz
         }
         if !p.app.speak.is_empty() { let _ = sh.a11y_announce(std.mem.take(mut p.app.speak), true) }
+        if keys.is_some() { morcego.keys.tend(mut shown_card, mut p.app) }
         morcego.seat.save(place, mut p.app)
         morcego.seat.chart(place, mut p.app)
         if o.screenshot is .Some(path) && (now - start).to_f64() / 1.0e9 > o.after_s.to_f64() {

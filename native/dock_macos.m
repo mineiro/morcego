@@ -3,6 +3,8 @@
 #include <math.h>
 #include <stdint.h>
 
+#include "login_macos.h"
+
 // The bat with his light down, and over it the bat with his light up, more or less of it.
 @interface MorcegoTile : NSView
 @property(strong) NSImage *dim;
@@ -21,11 +23,17 @@
 @property(strong) MorcegoTile *tile;
 @property(strong) NSTimer *beat;
 @property(strong) NSMenuItem *item;
+@property(strong) NSMenuItem *login;
 @property int32_t switched;
 @end
 
 @implementation MorcegoDock
 - (void)flip:(id)sender { self.switched = 1; }
+- (void)login:(id)sender { morcego_login_flip(); }
+- (BOOL)validateMenuItem:(NSMenuItem *)item {
+    if (item == self.login) morcego_login_mark(item);
+    return YES;
+}
 - (void)beat:(NSTimer *)timer {
     double turn = NSProcessInfo.processInfo.systemUptime / 2.6 * 2 * M_PI;
     self.tile.light = 0.675 + 0.325 * sin(turn);
@@ -50,7 +58,9 @@ void morcego_dock_open(void) {
             dock.item = [[NSMenuItem alloc] initWithTitle:@"Show in Menu Bar" action:@selector(flip:) keyEquivalent:@""];
             dock.item.target = dock;
             [menu insertItem:dock.item atIndex:0];
-            [menu insertItem:NSMenuItem.separatorItem atIndex:1];
+            dock.login = morcego_login_item(dock, @selector(login:));
+            if (dock.login) [menu insertItem:dock.login atIndex:1];
+            [menu insertItem:NSMenuItem.separatorItem atIndex:dock.login ? 2 : 1];
         }
         // Only the app has these. The bare command line tool keeps the system's icon.
         MorcegoTile *tile = [[MorcegoTile alloc] initWithFrame:NSMakeRect(0, 0, NSApp.dockTile.size.width, NSApp.dockTile.size.height)];

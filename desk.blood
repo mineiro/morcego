@@ -612,6 +612,7 @@ pub fn Desk.applied(mut d: Desk, station_hz: u32, centre_hz: u32, gain: morcego.
     for hz in d.ears { d.now.ears.push(recall(known, hz)) }
     d.now.playing = true
     d.now.trouble = .None
+    d.now.missing = false
     d.now.station_hz = station_hz
     d.now.centre_hz = centre_hz
     d.now.muted = muted
@@ -620,6 +621,13 @@ pub fn Desk.applied(mut d: Desk, station_hz: u32, centre_hz: u32, gain: morcego.
     d.now.echo = d.echo
     d.now.gain_tenths = match gain { .Tenths(t) => .Some(t), .Auto => .None }
     d.now.tuned_by = d.tuned_by.clone()
+    d.announce()
+}
+
+/// A dongle has been plugged in.
+pub fn Desk.found(mut d: Desk) {
+    d.now.missing = false
+    d.now.trouble = .None
     d.announce()
 }
 
@@ -638,7 +646,8 @@ priv fn Desk.announce(mut d: Desk) {
 }
 
 /// The radio is off, because nobody wants it or because of `trouble`.
-pub fn Desk.stopped(mut d: Desk, trouble: Option<str>) {
+pub fn Desk.stopped(mut d: Desk, trouble: Option<str>, missing: bool = false) {
+    d.now.missing = missing
     d.tape.cut()
     d.can.cut()
     d.keep = .None

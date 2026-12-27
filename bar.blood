@@ -104,12 +104,14 @@ priv fn Easel.digits(mut e: Easel, mut p: morcego.panel.Panel, mut sh: ui.Window
 pub struct Options {
     /// Start with the panel closed.
     pub quiet: bool
+    /// Start asleep too, unless something is playing.
+    pub resting: bool = false
     /// Save a picture of the panel here after `after_s` seconds, then quit.
     pub screenshot: Option<str>
     pub after_s: u32
 }
 
-pub fn run(place: morcego.helper.Place, o: Options) needs { Local, morcego.earth.EarthSys, BarSys, morcego.dock.DockSys, morcego.comfort.ComfortSys, ui.WindowHost } fails { Error, std.sys.IoError } {
+pub fn run(place: morcego.helper.Place, o: Options) needs { Local, morcego.earth.EarthSys, BarSys, morcego.dock.DockSys, morcego.keys.KeysSys, morcego.login.LoginSys, morcego.comfort.ComfortSys, ui.WindowHost } fails { Error, std.sys.IoError } {
     // One bat is enough. One just switched off may take a second to go.
     std.sys.Fs.make_dir_all(place.dir)?
     let lock = std.sys.Fs.lock_path_within(std.path.join(place.dir, "menu-bar.lock"), std.time.seconds(2)) catch {
@@ -120,6 +122,7 @@ pub fn run(place: morcego.helper.Place, o: Options) needs { Local, morcego.earth
     if o.screenshot.is_none() { morcego.dock.set_in_bar(place, true)? }
     let p = morcego.panel.Panel.new(morcego.seat.open(place, morcego.panel.NAME, .None))
     p.app.dress(morcego.comfort.day(), morcego.comfort.accent())
+    if o.resting { p.app.rest() }
     let (wide, tall) = (morcego.panel.W, morcego.panel.H)
     let sh = ui.Window.open(wide, tall, "Morcego", theme(p.app.look), ui.SurfaceMode.FloatingPanel { start_hidden: true })
     if !sh.is_open() { fail .NoBar }
@@ -134,6 +137,10 @@ pub fn run(place: morcego.helper.Place, o: Options) needs { Local, morcego.earth
     let events: buf<ui.engine.HostEvent> = std.buf.filled<ui.engine.HostEvent>(16, ui.engine.HostEvent { kind: 0u32, mods: 0u32, a: 0, b: 0, t_ns: 0u64 })
     let line: Option<morcego.client.Line> = .None
     defer { if move line is .Some(l) { morcego.client.Line.close(move l) } }
+
+    let keys: Option<std.sys.Fs.Lock> = .None
+    defer { if move keys is .Some(l) { std.sys.Fs.Lock.release(move l) } }
+    let shown_card: Option<morcego.keys.Card> = .None
 
     let start = std.sys.Clock.now()
     let before = start
@@ -154,6 +161,7 @@ pub fn run(place: morcego.helper.Place, o: Options) needs { Local, morcego.earth
             p.app.calm = morcego.comfort.calm()
             p.app.dress(morcego.comfort.day(), morcego.comfort.accent())
             comfort_at = now + 1_000_000_000
+            if o.screenshot.is_none() { keys = morcego.keys.grab(move keys, place) }
             // Switched off, here or in the window.
             if o.screenshot.is_none() && !morcego.dock.in_bar(place) { break }
         }
@@ -172,10 +180,12 @@ pub fn run(place: morcego.helper.Place, o: Options) needs { Local, morcego.earth
             },
             REMOVE => {
                 morcego.dock.set_in_bar(place, false)?
+                morcego.login.forget()
                 break
             },
             _ => {},
         }
+        let _ = morcego.login.heed(mut p.app)
         if p.hide {
             p.hide = false
             show = false
@@ -217,6 +227,7 @@ pub fn run(place: morcego.helper.Place, o: Options) needs { Local, morcego.earth
             said = hz
         }
         if !p.app.speak.is_empty() { let _ = sh.a11y_announce(std.mem.take(mut p.app.speak), true) }
+        if keys.is_some() { morcego.keys.tend(mut shown_card, mut p.app) }
         morcego.seat.save(place, mut p.app)
         morcego.seat.chart(place, mut p.app)
         if o.screenshot is .Some(path) && (now - start).to_f64() / 1.0e9 > o.after_s.to_f64() {
@@ -224,7 +235,7 @@ pub fn run(place: morcego.helper.Place, o: Options) needs { Local, morcego.earth
             break
         }
         // Hidden, it only gathers news, so that the last 8 seconds are there when it opens.
-        let wait: u64 = if !shown { if show { 10 } else { 50 } } else if p.app.radio is .Off { 100 } else { 6 }
+        let wait: u64 = if !shown { if show { 10 } else if p.app.radio is .Off { 100 } else { 50 } } else if p.app.radio is .Off { 100 } else { 6 }
         let into: [ui.engine.HostEvent] = std.buf.slice_mut<ui.engine.HostEvent>(mut events, 0u64, 16u64)
         let n = sh.poll_window(wait, mut into, mut w, ui.OutlineText { advance: 8.0 })
         for i in 0..n {

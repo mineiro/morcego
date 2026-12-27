@@ -9,6 +9,8 @@ pub const DIR_VAR: str = "MORCEGO_DIR"
 priv const LINGER_NS: u64 = 5_000_000_000
 /// How long to wait for a previous helper to finish ending.
 priv const TAKEOVER: std.time.Duration = std.time.seconds(2)
+/// How often to look for a dongle while someone waits for one.
+priv const SEEK_NS: u64 = 1_000_000_000
 priv const RETRY_NS: u64 = 20_000_000
 
 @derive(Copy, Eq, Show)
@@ -238,13 +240,15 @@ needs { morcego.radio.Radio, morcego.raw.DiskSys, morcego.speaker.Speaker, std.s
     defer Hub.close(move hub)?
 
     let alone_since = std.sys.Clock.now()
+    let sought_at: u64 = 0
+    let seen = false
     while !desk.quit {
         if desk.want is .Some(want) {
             let trouble = session(mut hub, mut desk, want)?
             // Before the next radio starts telling its own story.
             if desk.swap { hub.wind(mut desk) }
             // It may have been asked for again while stopping.
-            if trouble.is_some() || desk.want.is_none() { desk.stopped(trouble) }
+            if trouble.is_some() || desk.want.is_none() { desk.stopped(trouble, trouble.is_some() && morcego.radio.Radio.list().is_empty()) }
             alone_since = std.sys.Clock.now()
             continue
         }
@@ -252,7 +256,15 @@ needs { morcego.radio.Radio, morcego.raw.DiskSys, morcego.speaker.Speaker, std.s
         if !desk.clients.is_empty() { alone_since = now }
         let alone = now - alone_since
         if alone >= linger_ns { break }
-        hub.pump(mut desk, if desk.clients.is_empty() { linger_ns - alone } else { linger_ns })?
+        let waited = desk.now.missing && desk.watched()
+        if waited && now - sought_at >= SEEK_NS {
+            sought_at = now
+            // One just plugged in needs a moment before it can be used.
+            let there = !morcego.radio.Radio.list().is_empty()
+            if there && seen { desk.found() }
+            seen = there
+        }
+        hub.pump(mut desk, if waited { SEEK_NS } else if desk.clients.is_empty() { linger_ns - alone } else { linger_ns })?
     }
     hub.wind(mut desk)
     hub.flush(mut desk)?

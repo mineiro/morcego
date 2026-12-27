@@ -206,3 +206,18 @@ test "the panel shows the sky too, and its button goes back" {
     r.click(W - 40.0, AIR_Y + SKY_H + 16.0)
     assert r.panel.app.outbox == [morcego.wire.Request.Sky { on: false, station_hz: 98_300_000 }]
 }
+
+test "the bat that comes up at login sleeps, and takes over only from the window" {
+    for (who, joins) in [(morcego.screen.NAME, true), ("morcego play", false)] {
+        let r = rig()
+        r.panel.app.rest()
+        assert r.panel.app.outbox == [morcego.wire.Request.Watch { on: true }] && r.panel.app.radio is .Off
+        let _ = std.mem.take(mut r.panel.app.outbox)
+        // A dongle comes, but nobody wanted to hear anything.
+        r.panel.app.hear(.State { state: morcego.wire.State { missing: true } })
+        r.panel.app.hear(.State { state: morcego.wire.State {} })
+        assert r.panel.app.outbox.is_empty() && !r.panel.app.deaf()
+        r.panel.app.hear(.State { state: morcego.wire.State { playing: true, station_hz: 98_300_000, tuned_by: who.clone() } })
+        assert r.panel.app.radio is .On && r.panel.app.outbox.any({ q => q is .Join { .. } }) == joins
+    }
+}

@@ -1,0 +1,48 @@
+/// Opening at login: the bat comes up in the menu bar, asleep, so the Mac never starts by blasting a station.
+namespace morcego.login
+
+pub extern service LoginSys {
+    priv fn state() -> i32 = "morcego_login_state";
+    priv fn set(on: i32) -> i32 = "morcego_login_set";
+    priv fn news() -> i32 = "morcego_login_news";
+}
+
+@derive(Copy, Eq, Show)
+pub enum State {
+    Off
+    On
+    /// Turned off in System Settings, and only the user can turn it on again there.
+    Waiting
+    /// Not running from Morcego.app, so there is nothing for the Mac to open.
+    NoApp
+    Failed
+}
+
+/// The same numbers as in login_macos.m.
+priv fn named(code: i32) -> Option<State> {
+    match code { 1 => .Some(.Off), 2 => .Some(.On), 3 => .Some(.Waiting), 4 => .Some(.NoApp), 5 => .Some(.Failed), _ => .None }
+}
+
+pub fn State.message(s: State) -> str {
+    match s {
+        .Off => "Morcego doesn't open at login",
+        .On => "at login, the bat sleeps in the menu bar",
+        .Waiting => "allow Morcego in System Settings, under Login Items",
+        .NoApp => "only Morcego.app can open at login",
+        .Failed => "the Mac refused to change this; it may help to move Morcego to Applications",
+    }
+}
+
+pub fn state() -> State needs { LoginSys } { named(LoginSys.state()) ?? .Failed }
+pub fn set(on: bool) -> State needs { LoginSys } { named(LoginSys.set(if on { 1 } else { 0 })) ?? .Failed }
+
+/// Someone who wants no bat in the menu bar doesn't want one at the next login either.
+pub fn forget() needs { LoginSys } { if state() is .On | .Waiting { let _ = set(false) } }
+
+/// Says what came of the menu item. Returns whether it was just turned on.
+pub fn heed(mut app: morcego.app.App) -> bool needs { LoginSys } {
+    let .Some(s) = named(LoginSys.news()) else { return false }
+    app.tell("${s.message()}.")
+    app.dirty = true
+    s is .On
+}
