@@ -1,3 +1,5 @@
+<img src="docs/logo.png" width="160" alt="Morcego's icon: a USB dongle that is also a bat, hanging upside down">
+
 # Morcego
 
 A software-defined radio receiver for the Mac, written in [Blood](https://github.com/anomalyco/blood).
