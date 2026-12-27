@@ -1,13 +1,27 @@
 #!/bin/sh
-# Builds Morcego.app here. Needs Xcode, for the icon.
+# Builds Morcego.app here, with all it needs inside. Needs Xcode, for the icon.
 set -eu
 cd "$(dirname "$0")"
 blood build --release
+tools/libs.sh
 
 app=Morcego.app
 rm -rf "$app"
-mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources" "$app/Contents/Library/LaunchAgents"
+mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources" "$app/Contents/Library/LaunchAgents" "$app/Contents/Frameworks" "$app/Contents/Resources/Licences"
 cp morcego "$app/Contents/MacOS/morcego"
+cp build/libs/*.dylib "$app/Contents/Frameworks/"
+homebrew=$(otool -L morcego | awk '/librtlsdr/ { print $1 }')
+install_name_tool -change "$homebrew" @executable_path/../Frameworks/librtlsdr.0.dylib "$app/Contents/MacOS/morcego" 2> /dev/null
+if otool -L "$app/Contents/MacOS/morcego" "$app"/Contents/Frameworks/* | grep -E "^\s" | grep -vE "^\s+(@executable_path|/usr/lib|/System)/"; then
+    echo "the app still needs these from this Mac" >&2
+    exit 1
+fi
+licences=$app/Contents/Resources/Licences
+blood_home=$HOME/.blood/toolchains/v$(blood --version | awk '{ print $2 }')
+cp LICENSE "$licences/Morcego.txt"
+cp build/libs/rtlsdr-COPYING "$licences/librtlsdr.txt"
+cp build/libs/libusb-COPYING "$licences/libusb.txt"
+cat "$blood_home/LICENSE" "$blood_home/THIRD-PARTY-NOTICES.md" "$blood_home/UNICODE-LICENSE.txt" > "$licences/Blood.txt"
 xcrun actool assets/Morcego.icon --compile "$app/Contents/Resources" --app-icon Morcego --platform macosx \
     --minimum-deployment-target 15.0 --output-partial-info-plist /dev/null > /dev/null
 for art in awake awake-dim; do
@@ -29,6 +43,7 @@ cat > "$app/Contents/Info.plist" <<PLIST
     <key>CFBundleIconName</key><string>Morcego</string>
     <key>LSApplicationCategoryType</key><string>public.app-category.music</string>
     <key>LSMinimumSystemVersion</key><string>15.0</string>
+    <key>NSHumanReadableCopyright</key><string>© 2026 José Tiburcio Ribeiro Netto. Free software under the GNU GPL, version 3 or later.</string>
     <key>NSHighResolutionCapable</key><true/>
 </dict>
 </plist>
@@ -49,5 +64,6 @@ cat > "$app/Contents/Library/LaunchAgents/app.morcego.login.plist" <<PLIST
 </dict>
 </plist>
 PLIST
+codesign --force --sign - "$app"/Contents/Frameworks/*
 codesign --force --sign - "$app"
 echo "built $app"

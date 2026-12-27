@@ -50,8 +50,10 @@ itself, not from the air.
 ## The Mac app
 
 `./app.sh` builds `Morcego.app` here, which opens the window. It needs Xcode, for the
-icon, and `librtlsdr` where it was when you built it, so it isn't ready to give to
-someone else. While you listen, the light in the Dock icon pulses, or stays lit with
+icon. The libraries for the dongle are inside, so the app needs no Homebrew: `tools/libs.sh`
+builds them from their official sources the first time. It runs on Macs with Apple silicon
+and macOS 15 or later. It isn't signed by a known developer yet, so another Mac
+asks before opening it. While you listen, the light in the Dock icon pulses, or stays lit with
 Reduce Motion or Low Power Mode.
 
 *Show in Menu Bar*, in the Morcego menu, also puts the bat in the menu bar, and brings
@@ -381,6 +383,18 @@ dongle itself, so it can't run while something is playing.
 17. Later: 8.33 kHz channels.
 
 macOS comes first, then Linux.
+
+## Licence
+
+Copyright © 2026 José Tiburcio Ribeiro Netto.
+
+Morcego is free software: you can redistribute it and change it under the terms of the
+[GNU General Public License](LICENSE), version 3 or, if you prefer, any later version. It
+comes with no warranty.
+
+The app has [librtlsdr](https://github.com/steve-m/librtlsdr) (GPL-2.0-or-later) and
+[libusb](https://libusb.info) (LGPL-2.1-or-later) in it, and parts of Blood (MIT and others).
+Their licences are in `Morcego.app/Contents/Resources/Licences`.
 
 The map is made with [Natural Earth](https://www.naturalearthdata.com), which is in the public domain.
 
