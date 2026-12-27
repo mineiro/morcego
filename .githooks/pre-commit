@@ -1,0 +1,4 @@
+#!/usr/bin/env bash
+# Refuses to commit secrets.
+set -euo pipefail
+mise exec -- gitleaks git --staged --no-banner --redact --log-level warn .

@@ -1,6 +1,6 @@
 # Morcego
 
-A software-defined radio receiver for macOS and Linux, written in Blood.
+A software-defined radio receiver for the Mac, written in [Blood](https://github.com/anomalyco/blood).
 *Morcego* is Portuguese for "bat": it hears what people can't.
 
 It is a calmer, more modern take on what
@@ -11,7 +11,32 @@ and waterfall, direct manipulation, and settings that stay hidden until needed.
 window, the Mac's menu bar or a terminal. Works from the command line and for agents too. Also records from the dongle, finds signals
 in recordings and turns them into WAV files.
 
+## Install
+
+Morcego needs macOS 15 or later, on Apple silicon or Intel, and an RTL-SDR dongle. It was made
+with an RTL2832U and R820T2, and others that librtlsdr knows should work.
+
+With [Homebrew](https://brew.sh):
+
+```sh
+brew install --cask mineiro/tap/morcego
+```
+
+With [Nix](https://nixos.org), on Apple silicon:
+
+```sh
+nix profile install github:mineiro/morcego
+```
+
+Or download the disk image from the [latest release](https://github.com/mineiro/morcego/releases/latest),
+and drag Morcego to Applications. The app is signed, and checked by Apple.
+
+Homebrew and Nix also give you the `morcego` command. With the disk image, it is
+`/Applications/Morcego.app/Contents/MacOS/morcego`.
+
 ## Try it
+
+From a clone, with what [Develop](#develop) lists:
 
 ```sh
 blood build
@@ -51,9 +76,7 @@ itself, not from the air.
 
 `./app.sh` builds `Morcego.app` here, which opens the window. It needs Xcode, for the
 icon. The libraries for the dongle are inside, so the app needs no Homebrew: `tools/libs.sh`
-builds them from their official sources the first time. It runs on Macs with Apple silicon
-and macOS 15 or later. It isn't signed by a known developer yet, so another Mac
-asks before opening it. While you listen, the light in the Dock icon pulses, or stays lit with
+builds them from their official sources the first time. While you listen, the light in the Dock icon pulses, or stays lit with
 Reduce Motion or Low Power Mode.
 
 *Show in Menu Bar*, in the Morcego menu, also puts the bat in the menu bar, and brings
@@ -62,8 +85,7 @@ playing. Quitting ends both.
 
 *Open at Login*, in the same menu and in the bat's own, brings the bat to the menu bar when
 you log in. He comes up asleep, so the Mac never starts with a station blaring. Taking him
-out of the menu bar turns this off too. In the command line, it is
-`Morcego.app/Contents/MacOS/morcego login on`, or `off`.
+out of the menu bar turns this off too. In the command line, it is `morcego login on`, or `off`.
 
 The media keys work, also on headphones: play and pause mute, for everyone listening, and next and
 previous go to the stations you found or knotted. Control Centre shows the station, and
@@ -168,6 +190,8 @@ Everyone listening hears the same. In the command line, `./morcego also 89.5` ad
 `--off` takes it back, and without a station it lists them.
 
 ## The sky
+
+![The map, with aircraft around São Paulo](docs/sky.png)
 
 Aircraft say who and where they are about twice a second, on 1090 MHz. Press P, and Morcego
 listens to them and draws a map, with the bat in the middle. His echo goes out over it, and
@@ -384,6 +408,39 @@ dongle itself, so it can't run while something is playing.
 
 macOS comes first, then Linux.
 
+## Develop
+
+You need [Blood](https://github.com/anomalyco/blood) 0.0.24, `brew install librtlsdr`, and Xcode for
+the app. The tests need no dongle.
+
+Checks run on your Mac before anything reaches GitHub. Turn the hooks on once per clone; they
+need [mise](https://mise.jdx.dev):
+
+```sh
+mise install
+git config core.hooksPath .githooks
+```
+
+| Script | Does |
+|---|---|
+| `tools/check.sh` | checks, tests and lints the code; runs before each push |
+| `tools/audit.sh` | looks for secrets and workflow mistakes; runs before each push |
+| `app.sh` | builds the app; with `--universal`, for Intel too |
+| `tools/sign.sh` | signs the app, has Apple check it, and packs it |
+| `tools/try.sh` | tries the packed app as someone new to it would |
+| `tools/release.sh` | releases a version, such as `release.sh 0.2.0` |
+| `tools/publish.sh` | points Homebrew and Nix at the release; `release.sh` runs it |
+
+`release.sh` pushes a tag. GitHub then builds the app, signs it, has Apple check it, tries it on
+three kinds of Mac, and publishes it with proof of where it was built. To check a download
+yourself: `gh attestation verify Morcego-*.dmg -R mineiro/morcego`.
+
+## Contribute
+
+Issues are welcome: bugs, dongles that don't work, and ideas. Pull requests aren't accepted, so
+describe the change in an issue instead. Report security problems privately, as
+[SECURITY.md](SECURITY.md) explains.
+
 ## Licence
 
 Copyright © 2026 José Tiburcio Ribeiro Netto.
@@ -397,9 +454,3 @@ The app has [librtlsdr](https://github.com/steve-m/librtlsdr) (GPL-2.0-or-later)
 Their licences are in `Morcego.app/Contents/Resources/Licences`.
 
 The map is made with [Natural Earth](https://www.naturalearthdata.com), which is in the public domain.
-
-## Needs
-
-- Blood 0.0.23
-- `brew install librtlsdr`
-- An RTL-SDR dongle (developed with an RTL2832U + R820T2)

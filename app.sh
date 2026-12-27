@@ -1,27 +1,41 @@
 #!/bin/sh
-# Builds Morcego.app here, with all it needs inside. Needs Xcode, for the icon.
+# Builds Morcego.app here, with all it needs inside. Needs Xcode, for the icon. With --universal, it
+# also runs on Intel Macs.
 set -eu
 cd "$(dirname "$0")"
-blood build --release
+targets=$(uname -m | sed s/arm64/aarch64/)
+[ "${1:-}" = --universal ] && targets="aarch64 x86_64"
+
+# Linked with our own copies of the dongle's libraries instead of Homebrew's.
 tools/libs.sh
+trap 'rm -rf build/link' EXIT
+rm -rf build/link build/morcego-*
+mkdir -p build/link
+cp build/libs/librtlsdr.0.dylib build/link/librtlsdr.dylib
+for t in $targets; do blood build --release --target "$t-apple-darwin" -o "build/morcego-$t"; done
 
 app=Morcego.app
 rm -rf "$app"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources" "$app/Contents/Library/LaunchAgents" "$app/Contents/Frameworks" "$app/Contents/Resources/Licences"
-cp morcego "$app/Contents/MacOS/morcego"
+lipo -create build/morcego-* -output "$app/Contents/MacOS/morcego"
 cp build/libs/*.dylib "$app/Contents/Frameworks/"
-homebrew=$(otool -L morcego | awk '/librtlsdr/ { print $1 }')
-install_name_tool -change "$homebrew" @executable_path/../Frameworks/librtlsdr.0.dylib "$app/Contents/MacOS/morcego" 2> /dev/null
-if otool -L "$app/Contents/MacOS/morcego" "$app"/Contents/Frameworks/* | grep -E "^\s" | grep -vE "^\s+(@executable_path|/usr/lib|/System)/"; then
+# The command for Homebrew and Nix to link to. Through a link to the program itself, macOS wouldn't
+# know that it is the app.
+mkdir "$app/Contents/Resources/bin"
+cat > "$app/Contents/Resources/bin/morcego" <<'SH'
+#!/bin/sh
+exec "$(dirname "$(dirname "$(dirname "$(realpath "$0")")")")/MacOS/morcego" "$@"
+SH
+chmod +x "$app/Contents/Resources/bin/morcego"
+if otool -L "$app/Contents/MacOS/morcego" "$app"/Contents/Frameworks/* | grep -E "^[[:space:]]" | grep -vE "^[[:space:]]+(@executable_path|/usr/lib|/System)/"; then
     echo "the app still needs these from this Mac" >&2
     exit 1
 fi
 licences=$app/Contents/Resources/Licences
-blood_home=$HOME/.blood/toolchains/v$(blood --version | awk '{ print $2 }')
 cp LICENSE "$licences/Morcego.txt"
 cp build/libs/rtlsdr-COPYING "$licences/librtlsdr.txt"
 cp build/libs/libusb-COPYING "$licences/libusb.txt"
-cat "$blood_home/LICENSE" "$blood_home/THIRD-PARTY-NOTICES.md" "$blood_home/UNICODE-LICENSE.txt" > "$licences/Blood.txt"
+cat licences/blood/LICENSE licences/blood/THIRD-PARTY-NOTICES.md licences/blood/UNICODE-LICENSE.txt > "$licences/Blood.txt"
 xcrun actool assets/Morcego.icon --compile "$app/Contents/Resources" --app-icon Morcego --platform macosx \
     --minimum-deployment-target 15.0 --output-partial-info-plist /dev/null > /dev/null
 for art in awake awake-dim; do

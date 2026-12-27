@@ -1,0 +1,29 @@
+# Checks each push to main and each pull request on a clean Mac. The pre-push hook checks the files
+# on disk instead, which may hold uncommitted changes, and also audits.
+name: Check
+on:
+  push:
+    branches: [main]
+    paths-ignore: ["**.md", "nix/**"]
+  pull_request:
+    paths-ignore: ["**.md", "nix/**"]
+permissions: {}
+concurrency:
+  group: check-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  check:
+    name: Check
+    runs-on: macos-26
+    timeout-minutes: 20
+    permissions:
+      contents: read # to check out the code
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: brew install --quiet librtlsdr
+      - run: tools/install-blood.sh "$RUNNER_TEMP/blood"
+      - run: echo "$RUNNER_TEMP/blood" >> "$GITHUB_PATH"
+      - run: tools/check.sh
+      - run: ./app.sh --universal

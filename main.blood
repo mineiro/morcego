@@ -1,6 +1,9 @@
 /// The command line.
 namespace morcego
 
+/// The same as in package.blood. tools/release.sh changes both.
+priv const VERSION: str = "0.1.0"
+
 /// A receiver for RTL-SDR dongles.
 @derive(cli.Command)
 pub enum Command {
@@ -688,7 +691,7 @@ pub fn main() -> u8 needs { Local, std.os.Libc, std.os.ExitCleanup, std.sys.Env 
         args = ["play"]
         args.append_cloned(rest)
     }
-    let c = try { cli.parse<Command>(args)? } catch { u => return cli.report(u) }
+    let c = try { cli.parse_versioned<Command>("morcego", VERSION, args)? } catch { u => return cli.report(u) }
     try {
         provide { morcego.raw.DiskSys, morcego.radio.RtlSys, morcego.radio.Radio.RtlSdr, morcego.speaker.SpeakerSys, morcego.speaker.Speaker.Native, morcego.bar.BarSys, morcego.dock.DockSys, morcego.keys.KeysSys, morcego.login.LoginSys, morcego.earth.EarthSys, morcego.comfort.ComfortSys, ui.WindowHost, terminal.HostSys } { run(c)? }
         0
