@@ -7,6 +7,8 @@ It is a calmer, more modern take on what
 [SDR++](https://github.com/AlexandreRouma/SDRPlusPlus) does: one large spectrum
 and waterfall, direct manipulation, and settings that stay hidden until needed.
 
+![Listening to an FM station, with the bat above it](docs/radio.png)
+
 **Status:** plays FM stations live, in stereo and with their names, and listens for aircraft, amateurs, boats and walkie-talkies, with a spectrum and waterfall, and shows the aircraft around on a map, in a
 window, the Mac's menu bar or a terminal. Works from the command line and for agents too. Also records from the dongle, finds signals
 in recordings and turns them into WAV files.
