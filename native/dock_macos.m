@@ -3,6 +3,7 @@
 #include <math.h>
 #include <stdint.h>
 
+#include "about_macos.h"
 #include "login_macos.h"
 
 // The bat with his light down, and over it the bat with his light up, more or less of it.
@@ -28,6 +29,7 @@
 @end
 
 @implementation MorcegoDock
+- (void)about:(id)sender { morcego_about(); }
 - (void)flip:(id)sender { self.switched = 1; }
 - (void)login:(id)sender { morcego_login_flip(); }
 - (BOOL)validateMenuItem:(NSMenuItem *)item {
@@ -57,10 +59,12 @@ void morcego_dock_open(void) {
         if (menu) {
             dock.item = [[NSMenuItem alloc] initWithTitle:@"Show in Menu Bar" action:@selector(flip:) keyEquivalent:@""];
             dock.item.target = dock;
-            [menu insertItem:dock.item atIndex:0];
+            [menu insertItemWithTitle:@"About Morcego" action:@selector(about:) keyEquivalent:@"" atIndex:0].target = dock;
+            [menu insertItem:NSMenuItem.separatorItem atIndex:1];
+            [menu insertItem:dock.item atIndex:2];
             dock.login = morcego_login_item(dock, @selector(login:));
-            if (dock.login) [menu insertItem:dock.login atIndex:1];
-            [menu insertItem:NSMenuItem.separatorItem atIndex:dock.login ? 2 : 1];
+            if (dock.login) [menu insertItem:dock.login atIndex:3];
+            [menu insertItem:NSMenuItem.separatorItem atIndex:dock.login ? 4 : 3];
         }
         // Only the app has these. The bare command line tool keeps the system's icon.
         MorcegoTile *tile = [[MorcegoTile alloc] initWithFrame:NSMakeRect(0, 0, NSApp.dockTile.size.width, NSApp.dockTile.size.height)];

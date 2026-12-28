@@ -2,6 +2,7 @@
 #import <AppKit/AppKit.h>
 #include <stdint.h>
 
+#include "about_macos.h"
 #include "login_macos.h"
 
 // One colour, so macOS can paint it to suit the menu bar. Ears up and eyes open, or lowered and shut.
@@ -26,6 +27,8 @@ enum { NOTHING = 0, TOGGLE = 1, WINDOW = 2, QUIT = 3, REMOVE = 4 };
         return;
     }
     NSMenu *menu = [[NSMenu alloc] init];
+    [menu addItemWithTitle:@"About Morcego" action:@selector(about:) keyEquivalent:@""].target = self;
+    [menu addItem:NSMenuItem.separatorItem];
     [menu addItemWithTitle:@"Open Window" action:@selector(window:) keyEquivalent:@""].target = self;
     NSMenuItem *login = morcego_login_item(self, @selector(login:));
     if (login) {
@@ -40,6 +43,7 @@ enum { NOTHING = 0, TOGGLE = 1, WINDOW = 2, QUIT = 3, REMOVE = 4 };
     [self.item.button performClick:nil];
     self.item.menu = nil;
 }
+- (void)about:(id)sender { morcego_about(); }
 - (void)window:(id)sender { self.asked = WINDOW; }
 - (void)login:(id)sender { morcego_login_flip(); }
 - (void)remove:(id)sender { self.asked = REMOVE; }

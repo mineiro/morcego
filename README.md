@@ -262,7 +262,7 @@ samples a second, if you tell it where it was tuned with `--freq`.
 Turned on in the app's menu, or with `./morcego bar`, the bat's head sits in the menu bar: ears up while it plays, asleep
 otherwise. Click it for a small panel with the air around the station, its last 8
 seconds and the whole band. Closing the panel keeps the sound going. Right-click the
-bat for the window, to remove him from the menu bar, or to quit. If the menu bar is full, macOS hides the bat behind
+bat for *About Morcego*, to open the window, to remove him from the menu bar, or to quit. If the menu bar is full, macOS hides the bat behind
 its arrows; hold Command and drag it to a better place.
 
 | Do | To |
