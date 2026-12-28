@@ -31,10 +31,11 @@ jobs:
       - run: echo "$RUNNER_TEMP/blood" >> "$GITHUB_PATH"
       - run: tools/check.sh
       - run: ./app.sh --universal
-      - name: Pack it, and list the changes
+      - name: Pack the app and prepare the release title and notes
         run: |
           # An artifact alone would lose which files can run.
           tar -cf build/unsigned.tar Morcego.app
+          git tag --list "$GITHUB_REF_NAME" --format='%(if:equals=tag)%(objecttype)%(then)%(subject)%(end)' > build/title.txt
           last=$(git describe --tags --abbrev=0 HEAD^ 2>/dev/null || true)
           if [ -n "$last" ]; then
             git log --reverse --invert-grep --grep='^Release ' --grep='^Publish .* to Nix' --format='- %s' "$last..HEAD" > build/notes.md
@@ -50,7 +51,9 @@ jobs:
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: notes
-          path: build/notes.md
+          path: |
+            build/notes.md
+            build/title.txt
           if-no-files-found: error
           retention-days: 1
   sign:
@@ -154,5 +157,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
         run: |
-          gh release create "$GITHUB_REF_NAME" --verify-tag --title "Morcego ${GITHUB_REF_NAME#v}" \
+          title=$(<title.txt)
+          [[ "$title" == "$GITHUB_REF_NAME — "?* ]] || title=$GITHUB_REF_NAME
+          gh release create "$GITHUB_REF_NAME" --verify-tag --title "$title" \
             --notes-file notes.md Morcego-*

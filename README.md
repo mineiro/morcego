@@ -432,8 +432,12 @@ git config core.hooksPath .githooks
 | `app.sh` | builds the app; with `--universal`, for Intel too |
 | `tools/sign.sh` | signs the app, has Apple check it, and packs it |
 | `tools/try.sh` | tries the packed app as someone new to it would |
-| `tools/release.sh` | releases a version, such as `release.sh 0.2.0` |
+| `tools/release.sh VERSION [NAME]` | releases a version with an optional name |
 | `tools/publish.sh` | points Homebrew and Nix at the release; `release.sh` runs it |
+
+`tools/release.sh 0.2.0` titles the GitHub release `v0.2.0`. Give it a nonempty, single-line
+name with `tools/release.sh 0.2.0 "Night Flight"` for `v0.2.0 — Night Flight`.
+Both use the tag `v0.2.0`. The title goes in the tag’s annotation.
 
 `release.sh` pushes a tag. GitHub then builds the app, signs it, has Apple check it, tries it on
 three kinds of Mac, and publishes it with proof of where it was built. To check a download
