@@ -21,9 +21,14 @@ priv fn rig(station_hz: Option<u32>) -> Rig {
 pub fn Rig.settle(mut r: Rig) {
     r.scene.invalidate()
     let _ = r.scene.step_with(r.pane, mut r.shell, ui.OutlineText {}, draw)
+    if r.pane.reveal_selection(mut r.scene) {
+        r.scene.invalidate()
+        let _ = r.scene.step_with(r.pane, mut r.shell, ui.OutlineText {}, draw)
+    }
 }
 
 pub fn Rig.input(mut r: Rig, i: ui.Input) {
+    r.pane.focus = r.scene.focused()
     r.scene.input_with(mut r.pane, i, draw, on)
     r.settle()
 }
@@ -523,6 +528,40 @@ test "g brings out the knobs, arrows turn them, and escape puts them away" {
     assert r.pane.app.knob.is_none() && r.pane.app.half_channel() == 100_000.0
 }
 
+test "dragging a receiver slider snaps to stops and makes one undo entry per drag" {
+    let r = playing()
+    r.knobs(146_520_000, 402, 6, 16_000, morcego.knobs.Picks {})
+    r.type_in("g")
+    let dials = ui.key("frame").child("knobs").child("dials")
+    for (k, low, high) in [(morcego.knobs.Knob.Gain, 0i32, morcego.knobs.AUTO), (.Squelch, 0, 30), (.Width, 6_000, 25_000)] {
+        let .Some(slider) = r.scene.rect_of(dials.child(k.name()).child("plate").child("read").child("slider")) else { assert false; return }
+        let y = slider.y + slider.h / 2.0
+        let n = r.pane.app.undo.len()
+        r.input(.Down { x: slider.x + 1.0, y })
+        r.input(.Move { x: slider.x + slider.w + 5.0, y })
+        r.input(.Up { x: slider.x + slider.w + 5.0, y })
+        assert r.pane.app.outbox == [morcego.wire.Request.Turn { knob: k, to: .Some(low) }, .Turn { knob: k, to: .Some(high) }]
+        assert r.pane.app.chosen() == .Some(k) && r.pane.app.undo.len() == n + 1
+        r.pane.app.outbox.clear()
+        // Pressing the thumb itself at the upper limit must not step back.
+        click_node(mut r, dials.child(k.name()).child("plate").child("read").child("slider").child("meter").child("thumb").child("dot"))
+        assert r.pane.app.outbox.is_empty() && r.pane.app.undo.len() == n + 1
+    }
+}
+
+test "Return and Escape dismiss receiver controls without ending a replay" {
+    let r = playing()
+    r.pane.app.state.echo = .Some(morcego.wire.Echo { station_hz: 98_300_000, behind: 32_768 })
+    for key in [ui.Input.Key { key: .Enter }, .Key { key: .Escape }] {
+        r.type_in("g")
+        assert r.pane.app.chosen().is_some()
+        r.input(key)
+        assert r.pane.app.knob.is_none() && r.pane.app.outbox.is_empty()
+    }
+    r.input(.Key { key: .Escape })
+    assert r.pane.app.outbox == [morcego.wire.Request.Live]
+}
+
 test "n asks for a name, and then letters are only letters" {
     let r = playing()
     r.type_in("n")
@@ -594,6 +633,47 @@ test "o opens the unified library, its rows open, and escape closes it" {
     assert r.pane.app.library.is_some() && r.pane.app.caption().contains("no recordings yet")
 }
 
+test "Recordings selects the clicked row and scrolls to the keyboard selection" {
+    let r = receiver(640.0, 480.0)
+    let lib = morcego.library.shelf()
+    for _ in 0..5 { for item in morcego.library.shelf().items { lib.items.push(item.clone()) } }
+    r.pane.app.stock(lib)
+    r.settle()
+    let items = ui.key("frame").child("library").child("sheet").child("table").child("items")
+    click_node(mut r, items.index(1).child("row").child("what"))
+    assert r.pane.app.library is .Some(l) && l.at == 1 && r.pane.app.deeds.is_empty()
+    click_node(mut r, items.index(0).child("row").child("reveal"))
+    assert r.pane.app.deeds.len() == 1 && r.pane.app.deeds[0].act is .Reveal
+    assert r.pane.app.library is .Some(l) && l.at == 1
+    r.input(.Key { key: .Up })
+    r.input(.Key { key: .Up })
+    assert r.scene.scroll_of(items) > 0.0
+    let .Some(last) = r.scene.rect_of(items.index(17)) else { assert false; return }
+    let .Some(view) = r.scene.rect_of(items) else { assert false; return }
+    assert last.y >= view.y && last.y + last.h <= view.y + view.h + 0.5
+    r.input(.Key { key: .Down })
+    assert r.scene.scroll_of(items) == 0.0
+}
+
+test "search follows arrow keys without fighting wheel scrolling or losing focus" {
+    let r = receiver(640.0, 480.0)
+    for i in 0..18u32 { r.pane.app.book.call(88_000_000 + i * 100_000, "Station $i") }
+    r.input(.Key { key: .Char { ch: 'k' }, mods: ui.Mods { cmd: true } })
+    r.input(.Commit { text: "station" })
+    let hits = morcego.omni.hits_id()
+    assert r.pane.omni.hits.len() > 9
+    let .Some(view) = r.scene.rect_of(hits) else { assert false; return }
+    r.input(.Wheel { x: view.x + 80.0, y: view.y + 60.0, dy: 108.0 })
+    r.settle()
+    assert r.scene.scroll_of(hits) == 108.0
+    r.input(.Key { key: .Up })
+    assert r.scene.focused() == morcego.omni.field_id() && r.scene.scroll_of(hits) > 108.0
+    r.input(.Key { key: .Down })
+    assert r.scene.scroll_of(hits) <= 6.0 && r.pane.omni.picked == 0
+    click_node(mut r, hits.index(1))
+    assert !r.pane.omni.open && r.pane.app.outbox.len() == 1
+}
+
 test "a WAV row opens through its macOS helper, and Reveal and Trash queue their errands" {
     let r = playing()
     r.pane.app.stock(morcego.library.shelf())
@@ -660,7 +740,7 @@ test "while a raw recording plays the library pins Return to Live Air at the top
     r.pane.app.stock(morcego.library.shelf())
     r.settle()
     r.input(.Key { key: .Escape })
-    assert r.pane.app.outbox == [morcego.wire.Request.Shut] && r.pane.app.library.is_none()
+    assert r.pane.app.outbox.is_empty() && r.pane.app.library.is_none()
 }
 
 test "a raw recording is a line to click on, and escape goes back to the air" {
@@ -797,7 +877,7 @@ test "h arms home placement without moving the bat, and a click or esc finishes 
     r.input(.Move { x: stray_x, y: stray_y })
     r.type_in("h")
     assert r.pane.app.chart.placing_home && r.pane.app.chart.home == before
-    assert r.pane.app.home_banner() == "Click map to set antenna home · Esc cancels"
+    assert r.pane.app.home_banner() == "Click the map to set the antenna location"
     // Escape cancels rather than leaving the sky.
     r.input(.Key { key: .Escape })
     assert !r.pane.app.chart.placing_home && r.pane.app.chart.home == before && r.pane.app.state.sky && r.pane.app.outbox.is_empty()
@@ -834,10 +914,13 @@ test "p asks before cutting a recording, and escape keeps it running" {
     assert radio.pane.app.confirm == .Some(.SkyOverRecording) && radio.pane.app.outbox.is_empty()
     radio.input(.Key { key: .Escape })
     assert radio.pane.app.confirm.is_none() && radio.pane.app.outbox.is_empty() && radio.pane.app.state.taping.is_some()
-    // The second time, return saves it and goes to the sky.
+    // Only the sheet's default button can confirm. An earlier Return from
+    // the receiver's own input batch must never accept an unseen alert.
     radio.type_in("p")
     assert radio.pane.app.confirm == .Some(.SkyOverRecording) && radio.pane.app.outbox.is_empty()
     radio.input(.Key { key: .Enter })
+    assert radio.pane.app.confirm.is_some() && radio.pane.app.outbox.is_empty()
+    ui.dispatch_with(mut radio.scene, mut radio.pane, .SaveAndSky, draw, on)
     assert radio.pane.app.confirm.is_none()
     assert radio.pane.app.outbox == [morcego.wire.Request.Record { on: false }, morcego.wire.Request.Sky { on: true, station_hz: 98_300_000 }]
     // Unchanged watcher still has its home.
@@ -853,9 +936,91 @@ test "p asks before cutting a raw capture too" {
     r.settle()
     r.type_in("p")
     assert r.pane.app.confirm == .Some(.SkyOverRecording) && r.pane.app.outbox.is_empty()
-    r.input(.Key { key: .Enter })
+    ui.dispatch_with(mut r.scene, mut r.pane, .SaveAndSky, draw, on)
     assert r.pane.app.confirm.is_none()
     assert r.pane.app.outbox == [morcego.wire.Request.Keep { on: false }, morcego.wire.Request.Sky { on: true, station_hz: 98_300_000 }]
+}
+
+test "the recording sheet blocks the inspector and Command W keeps both recordings" {
+    for (w, h) in [(640.0f32, 480.0f32), (1180.0, 760.0)] {
+        let r = receiver(w, h, true)
+        r.pane.app.state.taping = .Some(morcego.wire.Taping { seconds: 8.0, by: NAME })
+        r.pane.app.state.keeping = .Some(morcego.wire.Keeping { bytes: 12_000_000, by: NAME })
+        r.type_in("p")
+        let frame = ui.key("frame")
+        let .Some(cover) = r.scene.rect_of(frame.child("confirm")) else { assert false; return }
+        assert cover.w == w && cover.h == h
+        click_node(mut r, frame.child("side").child("inspector").child("tabs").child("close"))
+        assert r.pane.app.confirm.is_some() && r.pane.app.inspector
+        r.input(.Key { key: .Char { ch: 'w' }, mods: ui.Mods { cmd: true } })
+        assert !r.scene.quit && r.pane.app.confirm.is_none() && r.pane.app.outbox.is_empty()
+        ui.dispatch_with(mut r.scene, mut r.pane, .SaveAndSky, draw, on)
+        assert r.pane.app.confirm.is_none() && r.pane.app.outbox.is_empty()
+        r.type_in("p")
+        ui.dispatch_with(mut r.scene, mut r.pane, .SaveAndSky, draw, on)
+        assert r.pane.app.outbox == [
+            morcego.wire.Request.Record { on: false },
+            morcego.wire.Request.Keep { on: false },
+            morcego.wire.Request.Sky { on: true, station_hz: 88_900_000 },
+        ]
+    }
+}
+
+test "Command W dismisses one surface at a time, then closes the window" {
+    let r = receiver(640.0, 480.0)
+    let close = ui.Input.Key { key: .Char { ch: 'w' }, mods: ui.Mods { cmd: true } }
+    let toolbar = ui.key("frame").child("root").child("toolbar")
+    for button in ["more", "expand", "controls"] {
+        click_node(mut r, toolbar.child(button))
+        assert close_action(r.pane.app) != .Quit
+        r.input(close)
+        assert close_action(r.pane.app) == .Quit && !r.scene.quit
+    }
+    r.input(close)
+    assert r.scene.quit && r.pane.app.outbox.is_empty()
+}
+
+test "Command W returns from search to the Night Log field" {
+    let r = receiver(1180.0, 760.0, true)
+    let side = ui.key("frame").child("side").child("inspector")
+    click_node(mut r, side.child("tabs").child("log"))
+    let query = side.child("filter").child("query")
+    click_node(mut r, query)
+    r.type_in("song")
+    r.input(.Key { key: .Char { ch: 'k' }, mods: ui.Mods { cmd: true } })
+    assert r.pane.omni.open && r.scene.focused() == morcego.omni.field_id()
+    r.input(.Key { key: .Char { ch: 'w' }, mods: ui.Mods { cmd: true } })
+    assert !r.pane.omni.open && !r.scene.quit && r.scene.focused() == query
+    assert r.pane.app.log_query == "song" && r.pane.app.outbox.is_empty()
+}
+
+test "raising the Settings window leaves the raw library and playback intact" {
+    let r = playing()
+    r.show(25.0)
+    r.pane.app.stock(morcego.library.shelf())
+    r.pane.app.hear(.Raise { launch: morcego.wire.Launch { settings: true } })
+    assert std.mem.take(mut r.pane.app.settings_requested)
+    assert r.pane.app.act(.Preference { key: "light" })
+    assert r.pane.app.library is .Some(lib) && lib.at == 0 && r.pane.app.outbox.is_empty()
+    r.settle()
+    r.input(.Key { key: .Char { ch: 'w' }, mods: ui.Mods { cmd: true } })
+    assert r.pane.app.library.is_none() && r.pane.app.outbox.is_empty() && !r.scene.quit
+}
+
+test "Settings preserves a rename and Command W in the receiver cancels the edit" {
+    let r = playing()
+    r.type_in("nBay")
+    let name = r.scene.focused()
+    assert name != ui.NO_KEY
+    r.pane.app.hear(.Raise { launch: morcego.wire.Launch { settings: true } })
+    r.settle()
+    assert std.mem.take(mut r.pane.app.settings_requested)
+    assert r.pane.app.act(.Preference { key: "air833" })
+    assert r.scene.focused() == name && r.pane.app.prefs.fine_air
+    r.type_in(" FM")
+    assert r.pane.app.naming is .Some(n) && n.name == "Bay FM"
+    r.input(.Key { key: .Char { ch: 'w' }, mods: ui.Mods { cmd: true } })
+    assert !r.scene.quit && r.pane.app.naming.is_none() && !r.pane.app.unsaved
 }
 
 test "in the sky a click follows an aircraft, and typing a station still goes there" {
@@ -1201,21 +1366,29 @@ test "the compact drawer takes Escape and station clicks without changing the de
     assert r.pane.app.outbox == [morcego.wire.Request.Tune { station_hz: 88_100_000 }]
 }
 
-test "band chooser blocks receiver keys and mini player dispatch stays local" {
+test "the station filter always selects the clicked segment in the sidebar and the drawer" {
+    for w in [640.0f32, 1180.0] {
+        let r = receiver(w, 480.0)
+        let frame = ui.key("frame")
+        let drawer = w == 640.0
+        if drawer { click_node(mut r, frame.child("root").child("toolbar").child("expand")) }
+        let pick = (if drawer { frame.child("drawer") } else { frame }).child("sidebar").child("filter").child("pick")
+        for id in ["pinned", "pinned", "stations", "stations"] {
+            click_node(mut r, pick.child(id))
+            assert r.pane.app.pinned_only == (id == "pinned") && r.pane.app.drawer == drawer
+            assert r.pane.app.outbox.is_empty()
+        }
+    }
+}
+
+test "the band popup and mini player are local requests until a band is chosen" {
     let r = receiver(640.0, 480.0)
     let frame = ui.key("frame")
     let bar = frame.child("root").child("toolbar")
     click_node(mut r, bar.child("mini"))
     assert r.pane.app.mini_requested && r.pane.app.outbox.is_empty()
     click_node(mut r, bar.child("band"))
-    r.type_in("swb")
-    assert r.pane.app.bands_open && !r.pane.app.paused_fall && r.pane.app.outbox.is_empty()
-    r.input(.Key { key: .Escape })
-    assert !r.pane.app.bands_open
-    click_node(mut r, bar.child("band"))
-    let list = frame.child("bands").child("centre").child("panel").child("list")
-    click_node(mut r, list.index(1))
-    assert !r.pane.app.bands_open && r.pane.app.outbox == [morcego.wire.Request.Tune { station_hz: 121_500_000 }]
+    assert r.pane.app.bands_requested && r.pane.app.outbox.is_empty()
 }
 
 test "Commands keeps bare keys away from the receiver and hands Command K to search" {
@@ -1378,10 +1551,10 @@ test "command search follows the shared receiver and returns the selected comman
     assert !r.pane.omni.open && r.pane.app.outbox == [morcego.wire.Request.Demo { on: false }]
 }
 
-test "approval buttons stay usable above Settings and command search without closing either" {
+test "approval buttons stay usable during a Settings request or command search" {
     for settings in [false, true] {
         let r = playing()
-        if settings { r.pane.app.settings = true }
+        if settings { r.pane.app.settings_requested = true }
         else { r.input(.Key { key: .Char { ch: 'k' }, mods: ui.Mods { cmd: true } }) }
         r.pane.app.state.agent_request = "tune 89.3 MHz · MCP · robin"
         r.pane.app.state.agent_request_id = 37
@@ -1389,7 +1562,7 @@ test "approval buttons stay usable above Settings and command search without clo
         let bar = ui.key("frame").child("ownership").child("bar")
         click_node(mut r, bar.child("actions").child(if settings { "deny" } else { "allow" }))
         assert r.pane.app.outbox == [morcego.wire.Request.Decide { id: 37, allow: !settings }]
-        assert r.pane.app.settings == settings && r.pane.omni.open != settings
+        assert r.pane.app.settings_requested == settings && r.pane.omni.open != settings
     }
 }
 

@@ -1,40 +1,30 @@
-namespace morcego.screen
+namespace morcego.app
 
-test "Settings segments select directly and a second click has no side effects" {
-    for (w, h) in [(640.0f32, 480.0f32), (1180.0, 760.0)] {
-        let r = receiver(w, h)
-        r.pane.app.settings = true
-        r.scene.invalidate()
-        let _ = r.scene.step_with(r.pane, mut r.shell, ui.OutlineText {}, draw)
-        let card = ui.key("frame").child("settings").child("card")
-        let .Some(bounds) = r.scene.rect_of(card) else { assert false; return }
-        assert bounds.y >= 0.0 && bounds.y + bounds.h <= h
-        let general = card.child("body").child("general")
-        for (row, option) in [
-            ("theme", "light"), ("theme", "dark"), ("theme", "system"),
-            ("air", "air833"), ("air", "air25"), ("fm", "fm50"), ("fm", "fm75"),
-        ] {
-            let at = general.child(row).child("row").child("choices").child(option)
-            let expected = r.pane.app.prefs
-            match option {
-                "light" => expected.theme = .Light,
-                "dark" => expected.theme = .Dark,
-                "system" => expected.theme = .System,
-                "air833" => expected.fine_air = true,
-                "air25" => expected.fine_air = false,
-                "fm50" => expected.deemphasis_us = 50,
-                _ => expected.deemphasis_us = 75,
-            }
-            click_node(mut r, at)
-            assert r.pane.app.prefs == expected && r.pane.app.prefs_unsaved
-            if row == "fm" {
-                assert r.pane.app.outbox == [morcego.wire.Request.Deemphasis { us: expected.deemphasis_us }]
-            } else { assert r.pane.app.outbox.is_empty() }
-            r.pane.app.outbox.clear()
-            r.pane.app.prefs_unsaved = false
-            click_node(mut r, at)
-            assert r.pane.app.settings && r.pane.app.prefs == expected
-            assert !r.pane.app.prefs_unsaved && r.pane.app.outbox.is_empty()
+test "Settings chooses absolute values even if another listener has already applied the change" {
+    let a = App.new(morcego.screen.NAME, .Some(88_900_000))
+    a.outbox.clear()
+    for key in ["light", "dark", "system", "air833", "air25", "fm50", "fm75", "keysOff", "keysOn", "tapOff", "tapOn", "titleOn", "titleOff"] {
+        let expected = a.prefs
+        match key {
+            "light" => expected.theme = .Light,
+            "dark" => expected.theme = .Dark,
+            "system" => expected.theme = .System,
+            "air833" => expected.fine_air = true,
+            "air25" => expected.fine_air = false,
+            "fm50" => expected.deemphasis_us = 50,
+            "fm75" => expected.deemphasis_us = 75,
+            "keysOff" | "keysOn" => expected.bare_keys = key == "keysOn",
+            "tapOff" | "tapOn" => expected.haptics = key == "tapOn",
+            _ => expected.bar_title = key == "titleOn",
         }
+        let choice = Msg.Preference { key: key.clone() }
+        assert a.act(choice) && a.prefs == expected && a.prefs_unsaved
+        if key.starts_with("fm") {
+            assert a.outbox == [morcego.wire.Request.Deemphasis { us: expected.deemphasis_us }]
+        } else { assert a.outbox.is_empty() }
+        a.outbox.clear()
+        a.prefs_unsaved = false
+        assert a.act(choice) && a.prefs == expected
+        assert !a.prefs_unsaved && a.outbox.is_empty()
     }
 }

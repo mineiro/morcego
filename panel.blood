@@ -259,8 +259,8 @@ pub fn Panel.caption(p: Panel) -> (str, str) {
     let name = a.here_name()
     let band = morcego.dial.of(a.station_hz)
     let air = band.speaks()
-    if !a.typed.is_empty() { return ("go to", "return to fly there") }
-    if a.naming.is_some() { return ("", "return to keep it") }
+    if !a.typed.is_empty() { return ("Tune to frequency", a.trouble.clone()) }
+    if a.naming.is_some() { return ("", "Station name") }
     if a.radio is .Waking { return ("waking up", "") }
     if a.deaf() { return ("no dongle", "waiting for USB") }
     if a.radio is .Off { return if a.trouble.is_empty() { ("asleep", "not listening") } else { ("no radio", a.trouble.clone()) } }
@@ -528,12 +528,14 @@ pub fn draw(p: Panel, mut v: ui.View<Msg>) {
         v.col("split", at(0.0, RAIL_Y)) { mut v => v.rect("line", ui.Box { h: .Fixed(1.0), style: rule }) }
         if a.confirm.is_some() {
             v.col("confirm", ui.Box { h: .Fill, align: .Center, justify: .Center, gap: 12.0, style: v.style(ui.Style { bg: .Some(surface), overlay: true, blocks_input: true }) }) { mut v =>
+                v.describe(0, morcego.a11y.dialog_speech(.Confirm, "Stop recording and open Sky?"))
                 v.describe_dialog()
                 v.key(.Enter, ui.Mods {}, .Do(.SaveAndSky))
                 v.key(.Escape, ui.Mods {}, .Do(.KeepRecording))
-                v.text("question", "Save recording and watch Sky?", title)
-                v.button_box("keep", "Keep recording", .Fixed(180.0), .Fixed(32.0), soft, .Do(.KeepRecording))
-                v.button_box("save", "Save and watch Sky", .Fixed(180.0), .Fixed(32.0), primary, .Do(.SaveAndSky))
+                v.key(.Char { ch: 'w' }, ui.Mods { cmd: true }, .Do(.KeepRecording))
+                v.text("question", "Stop recording and open Sky?", title)
+                v.button_box("save", "Save and Open Sky", .Fixed(180.0), .Fixed(32.0), primary, .Do(.SaveAndSky))
+                v.button_box("keep", "Keep Recording", .Fixed(180.0), .Fixed(32.0), soft, .Do(.KeepRecording))
             }
         }
     }
@@ -542,6 +544,7 @@ pub fn draw(p: Panel, mut v: ui.View<Msg>) {
     if a.naming.is_some() {
         v.key(.Enter, none, .Do(.Go))
         v.key(.Escape, none, .Do(.Forget))
+        v.key(.Char { ch: 'w' }, ui.Mods { cmd: true }, .Do(.Forget))
         return
     }
     if a.prefs.bare_keys { for c in "0123456789.,".chars() { v.key(.Char { ch: c }, none, .Do(.Type { c: c.to_u8() })) } }

@@ -8,6 +8,10 @@ pub extern service DockSys {
     /// Once a window is open.
     pub fn open() = "morcego_dock_open";
     pub fn settings() = "morcego_dock_settings";
+    priv fn settings_sync(show: i32, theme: i32, keys: i32, tap: i32, title: i32, fine: i32, us: i32, access: i32) = "morcego_settings_sync";
+    priv fn settings_choice() -> std.ffi.CStr = "morcego_settings_choice";
+    priv fn recording_sheet(host: u64, ask: i32, taping: i32, keeping: i32, theme: i32) -> i32 = "morcego_recording_sheet";
+    priv fn dialog_snapshot(path: [u8]) -> i32 = "morcego_dialog_snapshot";
     pub fn attention() = "morcego_dock_attention";
     priv fn show(awake: i32, recording: i32) = "morcego_dock_show";
     priv fn tick(on: i32) = "morcego_dock_tick";
@@ -16,11 +20,42 @@ pub extern service DockSys {
     priv fn front() -> i32 = "morcego_dock_front";
     /// Next command chosen from the main menu, or 0.
     priv fn cmd() -> i32 = "morcego_dock_cmd";
+    priv fn bands(x: f32, y: f32, subtitles: [u8]) = "morcego_dock_bands";
+    priv fn scope(receiver: i32, jump: i32, sidebar: i32) = "morcego_dock_scope";
     /// The live state the main menu checks and enables.
-    priv fn sync(band: i32, sky: i32, muted: i32, asleep: i32, taping: i32, keeping: i32, paused: i32, inspector: i32, demo: i32, can_undo: i32, theme: i32, raw: i32, hunting: i32, scanning: i32, replaying: i32, sidebar: i32) = "morcego_dock_sync";
+    priv fn sync(band: i32, sky: i32, muted: i32, asleep: i32, taping: i32, keeping: i32, paused: i32, inspector: i32, demo: i32, can_undo: i32, theme: i32, raw: i32, hunting: i32, scanning: i32, replaying: i32, sidebar: i32, controls: i32, pinned: i32) = "morcego_dock_sync";
 }
 
 pub fn document() -> str needs { DockSys } { DockSys.document().to_str() ?? "" }
+
+pub fn dialog_snapshot(path: str) -> bool needs { DockSys } { DockSys.dialog_snapshot(std.bytes.of_str(path)) != 0 }
+
+/// AppKit owns the Settings window. The radio remains usable while it is open.
+pub fn settings_sync(show: bool, p: morcego.app.Prefs, policy: str) needs { DockSys } {
+    let access: i32 = match policy { "observe" => 0, "ask" => 1, _ => 2 }
+    DockSys.settings_sync(flag(show), theme_number(p.theme), flag(p.bare_keys), flag(p.haptics), flag(p.bar_title),
+        flag(p.fine_air), p.deemphasis_us.to_i32(), access)
+}
+
+pub fn settings_choice() -> Option<morcego.app.Msg> needs { DockSys } {
+    let key = DockSys.settings_choice().to_str() ?? ""
+    match key {
+        "" => .None,
+        "observe" | "ask" | "copilot" => .Some(.AgentMode { mode: move key }),
+        _ => .Some(.Preference { key: move key }),
+    }
+}
+
+/// The sheet runs asynchronously so the helper connection, recording progress
+/// and audio never wait for the person to answer.
+pub fn recording_sheet(host: u64, a: morcego.app.App) -> Option<morcego.app.Msg> needs { DockSys } {
+    match DockSys.recording_sheet(host, flag(a.confirm.is_some()), flag(a.state.taping.is_some()),
+        flag(a.state.keeping.is_some()), theme_number(a.theme)) {
+        0 => .None,
+        2 => .Some(.SaveAndSky),
+        _ => .Some(.KeepRecording),
+    }
+}
 
 pub fn undo(label: str) needs { DockSys } { DockSys.undo(std.bytes.of_str(label)) }
 
@@ -162,9 +197,33 @@ priv fn named(code: i32) -> Option<Cmd> {
 /// Takes the next command from the main menu, if the user chose one.
 pub fn command() -> Option<Cmd> needs { DockSys } { named(DockSys.cmd()) }
 
+/// Menu order follows the Band menu's key equivalents, not frequency order.
+pub fn bands(a: morcego.app.App, x: f32, y: f32) needs { DockSys } {
+    let subtitles = Vec.filled<str>(morcego.dial.BANDS.len(), "")
+    for b in morcego.dial.BANDS {
+        let at = a.last_in(b) ?? b.home()
+        subtitles[band_number(b).to_u64()] = "${morcego.dial.mhz(at)} MHz"
+    }
+    DockSys.bands(x, y, std.bytes.of_str(std.text.join(subtitles, "\n")))
+}
+
+@derive(Copy, Eq, Show)
+pub enum Scope { Receiver, Dialog, Searchable, Navigation }
+
+pub fn Scope.allows(s: Scope, c: Cmd) -> bool {
+    if s is .Receiver { return true }
+    match c {
+        .CloseWindow | .Settings => true,
+        .CommandJump => s is .Searchable || s is .Navigation,
+        .ToggleSidebar => s is .Navigation,
+        _ => false,
+    }
+}
+
 /// What the main menu shows as a checkmark or as available now.
 @derive(Copy, Eq, Show)
 pub struct MenuState {
+    pub scope: Scope = .Receiver
     pub band: morcego.dial.Band
     pub sky: bool
     pub muted: bool
@@ -174,6 +233,8 @@ pub struct MenuState {
     pub paused: bool
     pub inspector: bool
     pub sidebar: bool = false
+    pub controls: bool = false
+    pub pinned: bool = false
     pub demo: bool
     pub can_undo: bool
     pub theme: morcego.app.Theme
@@ -210,9 +271,11 @@ pub fn sync(s: MenuState) needs { DockSys } {
     let recording = s.taping || s.keeping
     // A muted receiver still owns the radio and fills the replay buffer.
     DockSys.show(flag(!s.asleep), flag(recording))
+    DockSys.scope(flag(s.scope is .Receiver), flag(s.scope.allows(.CommandJump)), flag(s.scope.allows(.ToggleSidebar)))
     DockSys.sync(band_number(s.band), flag(s.sky), flag(s.muted), flag(s.asleep),
         flag(s.taping), flag(s.keeping), flag(s.paused), flag(s.inspector), flag(s.demo),
-        flag(s.can_undo), theme_number(s.theme), flag(s.raw), flag(s.hunting), flag(s.scanning), flag(s.replaying), flag(s.sidebar))
+        flag(s.can_undo), theme_number(s.theme), flag(s.raw), flag(s.hunting), flag(s.scanning), flag(s.replaying), flag(s.sidebar),
+        flag(s.controls), flag(s.pinned))
 }
 
 /// Runs this program again as something else, in a process of its own.

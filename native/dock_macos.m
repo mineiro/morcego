@@ -4,6 +4,7 @@
 #include <stdint.h>
 
 #include "about_macos.h"
+#include "dialogs_macos.h"
 #include "login_macos.h"
 
 // The command IDs shared with dock.blood. Keep them in step.
@@ -87,6 +88,11 @@ enum { MorcegoCmdSlots = 64 };
 @property BOOL hunting;
 @property BOOL scanning;
 @property BOOL replaying;
+@property BOOL restricted;
+@property BOOL canJump;
+@property BOOL canToggleSidebar;
+@property BOOL controls;
+@property BOOL pinned;
 - (void)buildMainMenu;
 - (void)applyState;
 @end
@@ -120,6 +126,7 @@ static void attachMenu(NSMenu *bar, NSString *title, NSMenu *submenu) {
 - (void)flip:(id)sender { self.switched = 1; }
 - (void)login:(id)sender { morcego_login_flip(); }
 - (void)command:(NSMenuItem *)sender {
+    if (sender.tag == MorcegoCmdCloseWindow && morcego_close_sheet()) return;
     if (sender.tag == MorcegoCmdCloseWindow && [NSApp.keyWindow isKindOfClass:NSPanel.class]) {
         [NSApp.keyWindow performClose:sender];
         return;
@@ -171,6 +178,14 @@ static void attachMenu(NSMenu *bar, NSString *title, NSMenu *submenu) {
 }
 
 - (BOOL)commandEnabled:(int32_t)tag {
+    if (tag == MorcegoCmdCloseWindow) return YES;
+    if (tag == MorcegoCmdSettings) return !NSApp.keyWindow.sheetParent;
+    if ([NSApp.keyWindow isKindOfClass:NSPanel.class]) return NO;
+    if (self.restricted) {
+        if (tag == MorcegoCmdCommandJump) return self.canJump;
+        if (tag == MorcegoCmdToggleSidebar) return self.canToggleSidebar;
+        return NO;
+    }
     switch (tag) {
         case MorcegoCmdUndo:
             return self.canUndo;
@@ -225,10 +240,13 @@ static void attachMenu(NSMenu *bar, NSString *title, NSMenu *submenu) {
     self.byTag[@(MorcegoCmdRecordAll)].title = self.keeping ? @"Save All Air (SigMF)" : @"Record All Air (SigMF)";
     self.byTag[@(MorcegoCmdWatchSky)].title = self.sky ? @"Return to Radio" : @"Watch Sky 1090 MHz";
     self.byTag[@(MorcegoCmdToggleInspector)].title = self.inspector ? @"Hide Inspector" : @"Show Inspector";
+    self.byTag[@(MorcegoCmdToggleKnobs)].title = self.controls ? @"Hide Receiver Controls" : @"Show Receiver Controls";
+    self.byTag[@(MorcegoCmdKnot)].title = self.pinned ? @"Unpin Station" : @"Pin Station";
     self.byTag[@(MorcegoCmdToggleSidebar)].title = self.sidebar ? @"Hide Sidebar" : @"Show Sidebar";
     self.byTag[@(MorcegoCmdTogglePause)].title = self.paused ? @"Resume Waterfall" : @"Pause Waterfall";
-    self.byTag[@(MorcegoCmdSleep)].title = self.asleep ? @"Wake Radio (⇧Space)" : @"Sleep & Release Dongle (⇧Space)";
-    self.byTag[@(MorcegoCmdMute)].title = self.asleep ? @"Wake Radio (Space)" : self.muted ? @"Unmute (Space)" : @"Mute (Space)";
+    self.byTag[@(MorcegoCmdSleep)].title = self.asleep ? @"Wake Radio" : @"Sleep & Release Dongle";
+    self.byTag[@(MorcegoCmdMute)].title = self.muted ? @"Unmute" : @"Mute";
+    self.byTag[@(MorcegoCmdMute)].hidden = self.asleep;
     self.byTag[@(MorcegoCmdFind)].title = self.hunting ? @"Stop Hunting" : self.band == 0 ? @"Find Stations" : @"Hunt Voices";
     self.byTag[@(MorcegoCmdReplay)].title = self.replaying ? @"Return to Live" : @"Replay";
     for (NSNumber *key in self.byTag) {
@@ -299,7 +317,7 @@ static void attachMenu(NSMenu *bar, NSString *title, NSMenu *submenu) {
 
     // File
     NSMenu *fileMenu = [[NSMenu alloc] initWithTitle:@"File"];
-    [self commandIn:fileMenu title:@"Open Recording / Library\u2026" tag:MorcegoCmdOpenLibrary key:@"o" mods:NSEventModifierFlagCommand];
+    [self commandIn:fileMenu title:@"Open Recording\u2026" tag:MorcegoCmdOpenLibrary key:@"o" mods:NSEventModifierFlagCommand];
     [fileMenu addItem:NSMenuItem.separatorItem];
     [self commandIn:fileMenu title:@"Play Demo Air" tag:MorcegoCmdPlayDemo key:@"" mods:0];
     [self commandIn:fileMenu title:@"Record WAV (from 8s ago)" tag:MorcegoCmdRecordWav key:@"" mods:0];
@@ -307,7 +325,7 @@ static void attachMenu(NSMenu *bar, NSString *title, NSMenu *submenu) {
     [fileMenu addItem:NSMenuItem.separatorItem];
     [self commandIn:fileMenu title:@"Reveal Recordings in Finder" tag:MorcegoCmdRevealRecordings key:@"r" mods:NSEventModifierFlagCommand | NSEventModifierFlagShift];
     [fileMenu addItem:NSMenuItem.separatorItem];
-    [self commandIn:fileMenu title:@"Close Window" tag:MorcegoCmdCloseWindow key:@"w" mods:NSEventModifierFlagCommand];
+    [self commandIn:fileMenu title:@"Close" tag:MorcegoCmdCloseWindow key:@"w" mods:NSEventModifierFlagCommand];
 
     // Edit (the same NSMenu object the ui shell skips for Blood field chords)
     [self commandIn:editMenu title:@"Undo" tag:MorcegoCmdUndo key:@"z" mods:NSEventModifierFlagCommand];
@@ -322,11 +340,11 @@ static void attachMenu(NSMenu *bar, NSString *title, NSMenu *submenu) {
 
     // View
     NSMenu *viewMenu = [[NSMenu alloc] initWithTitle:@"View"];
-    [self commandIn:viewMenu title:@"Command & Station Jump\u2026" tag:MorcegoCmdCommandJump key:@"k" mods:NSEventModifierFlagCommand];
+    [self commandIn:viewMenu title:@"Search\u2026" tag:MorcegoCmdCommandJump key:@"k" mods:NSEventModifierFlagCommand];
     [viewMenu addItem:NSMenuItem.separatorItem];
     [self commandIn:viewMenu title:@"Show/Hide Sidebar" tag:MorcegoCmdToggleSidebar key:@"b" mods:NSEventModifierFlagCommand];
     [self commandIn:viewMenu title:@"Show/Hide Inspector" tag:MorcegoCmdToggleInspector key:@"i" mods:NSEventModifierFlagCommand | NSEventModifierFlagOption];
-    [self commandIn:viewMenu title:@"Show/Hide Knobs" tag:MorcegoCmdToggleKnobs key:@"" mods:0];
+    [self commandIn:viewMenu title:@"Show Receiver Controls" tag:MorcegoCmdToggleKnobs key:@"" mods:0];
     [self commandIn:viewMenu title:@"Pause/Resume Waterfall" tag:MorcegoCmdTogglePause key:@"p" mods:NSEventModifierFlagCommand | NSEventModifierFlagOption];
     [viewMenu addItem:NSMenuItem.separatorItem];
     [self commandIn:viewMenu title:@"Zoom In" tag:MorcegoCmdZoomIn key:@"+" mods:NSEventModifierFlagCommand];
@@ -346,11 +364,11 @@ static void attachMenu(NSMenu *bar, NSString *title, NSMenu *submenu) {
     // Radio
     NSMenu *radioMenu = [[NSMenu alloc] initWithTitle:@"Radio"];
     // Let the focused Blood field consume spaces before the receiver's key bindings.
-    [self commandIn:radioMenu title:@"Mute / Unmute (Space)" tag:MorcegoCmdMute key:@"" mods:0];
-    [self commandIn:radioMenu title:@"Sleep & Release Dongle (⇧Space)" tag:MorcegoCmdSleep key:@"" mods:0];
+    [self commandIn:radioMenu title:@"Mute" tag:MorcegoCmdMute key:@"" mods:0];
+    [self commandIn:radioMenu title:@"Sleep & Release Dongle" tag:MorcegoCmdSleep key:@"" mods:0];
     [radioMenu addItem:NSMenuItem.separatorItem];
     [self commandIn:radioMenu title:@"Find Stations / Hunt Voices" tag:MorcegoCmdFind key:@"" mods:0];
-    [self commandIn:radioMenu title:@"Tie / Untie Knot" tag:MorcegoCmdKnot key:@"" mods:0];
+    [self commandIn:radioMenu title:@"Pin Station" tag:MorcegoCmdKnot key:@"" mods:0];
     [self commandIn:radioMenu title:@"Replay / Return to Live" tag:MorcegoCmdReplay key:@"" mods:0];
     [self commandIn:radioMenu title:@"Echo Sweep" tag:MorcegoCmdEchoSweep key:@"e" mods:NSEventModifierFlagOption];
 
@@ -424,6 +442,25 @@ static void attachMenu(NSMenu *bar, NSString *title, NSMenu *submenu) {
 @end
 
 static MorcegoDock *dock;
+
+// The toolbar popup shares actions, validation and checkmarks with the Band menu.
+// Only this copy shows the frequencies to which each choice will return.
+void morcego_dock_bands(float x, float y, const uint8_t *bytes, uint64_t length) {
+    @autoreleasepool {
+        NSWindow *window = NSApp.keyWindow;
+        if (!window || window.attachedSheet || ![dock commandEnabled:MorcegoCmdBandFm]) return;
+        NSString *text = [[NSString alloc] initWithBytes:bytes length:length encoding:NSUTF8StringEncoding];
+        NSArray<NSString *> *frequencies = [text componentsSeparatedByString:@"\n"];
+        NSMenu *popup = [[NSMenu alloc] initWithTitle:@"Band"];
+        for (int tag = MorcegoCmdBandFm; tag <= MorcegoCmdBandPmr; ++tag) {
+            NSMenuItem *item = [dock.byTag[@(tag)] copy];
+            if (popup.numberOfItems < (NSInteger)frequencies.count) item.subtitle = frequencies[popup.numberOfItems];
+            [popup addItem:item];
+        }
+        NSView *view = window.contentView;
+        [popup popUpMenuPositioningItem:nil atLocation:NSMakePoint(x, view.flipped ? y : NSHeight(view.bounds) - y) inView:view];
+    }
+}
 
 // Register before Window.open finishes launching and receives Finder's first event.
 void morcego_dock_prepare(void) {
@@ -516,10 +553,17 @@ int32_t morcego_dock_cmd(void) {
     }
 }
 
+void morcego_dock_scope(int32_t receiver, int32_t jump, int32_t sidebar) {
+    dock.restricted = !receiver;
+    dock.canJump = jump != 0;
+    dock.canToggleSidebar = sidebar != 0;
+}
+
 // The live state the main menu checks and enables. Call on the main thread.
 void morcego_dock_sync(int32_t band, int32_t sky, int32_t muted, int32_t asleep,
                        int32_t taping, int32_t keeping, int32_t paused, int32_t inspector, int32_t demo,
-                       int32_t can_undo, int32_t theme, int32_t raw, int32_t hunting, int32_t scanning, int32_t replaying, int32_t sidebar) {
+                       int32_t can_undo, int32_t theme, int32_t raw, int32_t hunting, int32_t scanning, int32_t replaying, int32_t sidebar,
+                       int32_t controls, int32_t pinned) {
     @autoreleasepool {
         MorcegoDock *d = dock;
         if (!d) return;
@@ -534,6 +578,8 @@ void morcego_dock_sync(int32_t band, int32_t sky, int32_t muted, int32_t asleep,
         d.paused = paused != 0;
         d.inspector = inspector != 0;
         d.sidebar = sidebar != 0;
+        d.controls = controls != 0;
+        d.pinned = pinned != 0;
         d.demo = demo != 0;
         d.canUndo = can_undo != 0;
         d.raw = raw != 0;

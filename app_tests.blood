@@ -1,5 +1,34 @@
 namespace morcego.app
 
+test "a recording prompt survives progress but never saves a new recording on a late answer" {
+    let a = App.new(morcego.screen.NAME, .None)
+    let s = morcego.wire.State { playing: true, station_hz: 88_900_000, centre_hz: 88_600_000 }
+    s.taping = .Some(morcego.wire.Taping { seconds: 0.0, by: "window" })
+    a.hear(.State { state: s.clone() })
+    a.outbox.clear()
+    assert a.act(.Sky) && a.confirm.is_some()
+    s.taping = .Some(morcego.wire.Taping { seconds: 1.0, by: "window", path: "a.wav" })
+    a.hear(.State { state: s.clone() })
+    assert a.confirm.is_some()
+    s.taping = .Some(morcego.wire.Taping { seconds: 1.0, by: "window", path: "b.wav" })
+    a.hear(.State { state: s.clone() })
+    assert a.confirm.is_none() && a.act(.SaveAndSky) && a.outbox.is_empty()
+    assert a.act(.Sky) && a.confirm.is_some()
+    s.keeping = .Some(morcego.wire.Keeping { bytes: 100, by: "menu bar" })
+    a.hear(.State { state: s })
+    assert a.confirm.is_none() && a.act(.SaveAndSky) && a.outbox.is_empty()
+}
+
+test "only the terminal appends keyboard hints to recording notices" {
+    for name in [morcego.screen.NAME, morcego.panel.NAME, morcego.term.NAME] {
+        let a = App.new(name, .Some(88_900_000))
+        let s = morcego.wire.State { playing: true, station_hz: 88_900_000, centre_hz: 88_600_000 }
+        s.taping = .Some(morcego.wire.Taping { seconds: 4.0, by: "window" })
+        a.hear(.State { state: s })
+        assert a.notice.contains("recording") && a.notice.contains("s to save") == (name == morcego.term.NAME)
+    }
+}
+
 test "a forwarded launch can open Settings and tune without interrupting a recording" {
     let a = App.new("window", .Some(98_300_000))
     a.hear(.State { state: morcego.wire.State { playing: true, station_hz: 98_300_000, centre_hz: 98_000_000 } })
@@ -9,10 +38,10 @@ test "a forwarded launch can open Settings and tune without interrupting a recor
     a.hear(.Raise { launch: change })
     assert a.outbox.is_empty() && a.notice.contains("Save the recording")
     a.hear(.Raise { launch: morcego.wire.Launch { settings: true, inspector: true } })
-    assert a.settings && a.inspector && a.outbox.is_empty()
+    assert a.settings_requested && a.inspector && a.outbox.is_empty()
     a.state.taping = .None
     a.hear(.Raise { launch: change })
-    assert !a.settings && a.outbox == [morcego.wire.Request.Demo { on: true }]
+    assert !a.settings_requested && a.outbox == [morcego.wire.Request.Demo { on: true }]
     a.outbox.clear()
     a.hear(.State { state: morcego.wire.State { playing: true, demo: true, station_hz: 88_900_000, centre_hz: 88_600_000 } })
     assert a.outbox == [morcego.wire.Request.Tune { station_hz: 89_300_000 }]

@@ -157,13 +157,12 @@ pub fn knob_range(a: morcego.app.App, k: morcego.knobs.Knob) -> (f32, f32, f32) 
 
 /// The modal overlays that trap VoiceOver focus and announce themselves as dialogs.
 @derive(Copy, Eq, Show)
-pub enum Dialog { Omni, Library, Settings, Confirm }
+pub enum Dialog { Omni, Library, Confirm }
 
 pub fn Dialog.title(d: Dialog) -> str {
     match d {
         .Omni => "Jump to frequency or station",
         .Library => "Library",
-        .Settings => "Settings",
         .Confirm => "Confirm",
     }
 }
@@ -172,7 +171,6 @@ pub fn Dialog.hint(d: Dialog) -> str {
     match d {
         .Omni => "type a frequency, station name, band or command. Return to go, Escape to close.",
         .Library => "browse recordings. Escape to close.",
-        .Settings => "change themes, audio and accessibility. Escape to close.",
         .Confirm => "Return to confirm, Escape to cancel.",
     }
 }

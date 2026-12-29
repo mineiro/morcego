@@ -92,7 +92,7 @@ pub enum SpectrumPress { WidthEdge, Squelch, Tune }
 @derive(Eq)
 pub enum Msg {
     Sidebar { compact: bool }
-    Stations
+    Stations { pinned: bool }
     NightLog
     Receiver
     Bands
@@ -249,6 +249,8 @@ pub enum Msg {
     Blur
     /// Make this knob the chosen one.
     PickKnob { knob: morcego.knobs.Knob }
+    /// One slider drag can cross several stops but is one undoable change.
+    Adjust { knob: morcego.knobs.Knob, to: i32, start: bool }
     /// Put this knob back where it usually is.
     Usual { knob: morcego.knobs.Knob }
     /// Human takes the radio back from an agent, without moving the station.
@@ -362,12 +364,13 @@ pub struct App {
     /// instead of floating over the map. The window front end sets this.
     pub inspector: bool = false
     pub drawer: bool = false
-    pub bands_open: bool = false
+    pub bands_requested: bool = false
     pub mini_requested: bool = false
     pub pinned_only: bool = false
     pub seeking: bool = false
     pub tab: u8 = 0
-    pub settings: bool = false
+    /// Consumed when the window presents or raises the Settings panel.
+    pub settings_requested: bool = false
     pub journal: morcego.journal.Journal = morcego.journal.Journal.new()
     pub log_query: str = ""
     priv alarm: Option<u32> = .None
@@ -601,6 +604,7 @@ pub fn App.dongle_ready(a: App) -> bool { a.state.demo && !a.state.missing && a.
 pub fn App.lose(mut a: App, why: str) {
     a.launch = .None
     a.after_demo = .None
+    a.confirm = .None
     a.radio = .Off
     a.state.playing = false
     a.state.missing = false
@@ -653,13 +657,13 @@ priv fn App.receive(mut a: App, r: morcego.wire.Reply) {
                     else { a.tell("Save the recording before switching sources.") }
                     return
                 }
-                a.settings = false
+                a.settings_requested = false
                 a.library = .None
                 a.naming = .None
                 if source {
                     a.outbox.push(.Demo { on: true })
                     if launch.station_hz.is_some() || launch.sky { a.after_demo = .Some(launch) }
-                    a.settings = launch.settings
+                    a.settings_requested = launch.settings
                     return
                 }
                 if launch.station_hz is .Some(hz) {
@@ -667,7 +671,7 @@ priv fn App.receive(mut a: App, r: morcego.wire.Reply) {
                 }
                 if launch.sky && (!a.state.sky || launch.station_hz.is_some()) { a.start_sky() }
             }
-            if launch.settings { a.settings = true }
+            if launch.settings { a.settings_requested = true }
         },
         .Row { row } => {
             a.received = row.at
@@ -729,6 +733,13 @@ priv fn App.receive(mut a: App, r: morcego.wire.Reply) {
             let called = a.state.scanning
             let taping = a.state.taping.is_some()
             let keeping = a.state.keeping.is_some()
+            // Another listener may save or start a recording while the question
+            // is open. Its answer applies only to the recordings it described.
+            if a.confirm.is_some() && (taping != state.taping.is_some() || keeping != state.keeping.is_some() ||
+                (a.state.taping is .Some(old) && state.taping is .Some(now) && (old.by != now.by || (!old.path.is_empty() && old.path != now.path))) ||
+                (a.state.keeping is .Some(old) && state.keeping is .Some(now) && (old.by != now.by || (!old.path.is_empty() && old.path != now.path)))) {
+                a.confirm = .None
+            }
             let shown = a.state.showing.is_some()
             let new_file = state.showing is .Some(now) && a.state.showing is .Some(old) && now.reel != old.reel
             if a.library.is_some() && (new_file || shown != state.showing.is_some() ||
@@ -816,20 +827,21 @@ priv fn App.receive(mut a: App, r: morcego.wire.Reply) {
             if down { a.tell("back on the radio.") }
             if state.taping is .Some(t) {
                 a.taped = t.seconds
-                if !taping { a.tell(if t.seconds < 1.0 { "recording. s to save it." } else { "recording, from ${std.text.fmt_f64_fixed(t.seconds, 0)} s ago. s to save it." }) }
+                if !taping { a.tell(if t.seconds < 1.0 { "recording." } else { "recording, from ${std.text.fmt_f64_fixed(t.seconds, 0)} s ago." }, "s to save it.") }
             }
             if state.showing is .Some(s) {
                 a.reel_at = s.seconds
-                if !shown { a.tell("playing a raw recording. esc for the air.") }
+                if !shown { a.tell("playing a raw recording.", "esc for the air.") }
             } else if shown { a.tell("back on the air.") }
             if state.keeping is .Some(k) {
                 a.kept = k.bytes.to_f64()
-                if !keeping { a.tell("keeping all the air, 250 MB a minute. shift s to save it.") }
+                if !keeping { a.tell("keeping all the air, 250 MB a minute.", "shift s to save it.") }
             }
             if keeping && state.keeping.is_none() && state.kept is .Some(s) {
                 if !s.path.is_empty() { let _ = a.journal.saved(a.clock, state.station_hz, "Saved IQ", morcego.tape.clock(s.seconds), s.path) }
                 let got = "saved ${morcego.tape.clock(s.seconds)} of air, ${morcego.raw.size((s.seconds * morcego.raw.SECOND_BYTES.to_f64()).to_u64())}"
-                a.tell(if s.trouble.is_empty() { "$got. o to open it." } else if s.seconds > 0.0 { "$got. ${s.trouble}." } else { "could not keep the air. ${s.trouble}." })
+                if s.trouble.is_empty() { a.tell("$got.", "o to open it.") }
+                else { a.tell(if s.seconds > 0.0 { "$got. ${s.trouble}." } else { "could not keep the air. ${s.trouble}." }) }
             }
             if taping && state.taping.is_none() && state.saved is .Some(s) { a.tell(if s.trouble.is_empty() { "saved ${morcego.tape.clock(s.seconds)} in ${folder(s.path)}." } else { "the recording failed. ${s.trouble}." }) }
             if !state.playing {
@@ -914,10 +926,11 @@ priv fn App.ear(mut a: App, hz: u32) {
 }
 
 /// Shows good news for a while, and says it aloud.
-pub fn App.tell(mut a: App, news: str) {
+pub fn App.tell(mut a: App, news: str, terminal_hint: str = "") {
     a.notice = news.clone()
+    if a.name == morcego.term.NAME && !terminal_hint.is_empty() { a.notice.push(" $terminal_hint") }
     a.notice_left = NOTICE_S
-    a.speak = news.clone()
+    a.speak = a.notice.clone()
 }
 
 /// The last two folders of a file's path.
@@ -1266,15 +1279,43 @@ priv fn App.on_map(a: App, across: f64, near: f64) -> u32 {
     best
 }
 
+priv fn App.preference(mut a: App, key: str) {
+    let p = a.prefs
+    match key {
+        "keysOn" | "keysOff" => p.bare_keys = key == "keysOn",
+        "tapOn" | "tapOff" => p.haptics = key == "tapOn",
+        "titleOn" | "titleOff" => p.bar_title = key == "titleOn",
+        "air25" => p.fine_air = false,
+        "air833" => p.fine_air = true,
+        "fm50" => p.deemphasis_us = 50,
+        "fm75" => p.deemphasis_us = 75,
+        "system" => p.theme = .System,
+        "light" => p.theme = .Light,
+        "dark" => p.theme = .Dark,
+        _ => return,
+    }
+    a.set_prefs(p)
+}
+
 /// Does what the user asked. Returns false when that was to quit.
 pub fn App.act(mut a: App, m: Msg) -> bool {
     a.dirty = true
     if !(m is .Seek { .. }) { a.seeking = false }
-    // A question owns the screen until it is answered.
+    // A separate Settings window can change preferences without submitting a
+    // rename, choosing a recording, or answering a receiver sheet.
+    if m is .Preference { key } { a.preference(key); return true }
+    if m is .AgentMode { mode } { a.outbox.push(.Policy { mode: mode.clone() }); return true }
+    if m is .Settings {
+        a.settings_requested = true
+        a.drawer = false
+        a.more = false
+        return true
+    }
+    // A question owns the receiver until it is answered.
     if a.confirm is .Some(.SkyOverRecording) {
         match m {
             .KeepRecording | .Forget => { a.confirm = .None; return true },
-            .SaveAndSky | .Go => { a.confirm = .None; a.save_and_sky(); return true },
+            .SaveAndSky => { a.confirm = .None; a.save_and_sky(); return true },
             .Quit => return false,
             _ => return true,
         }
@@ -1283,6 +1324,8 @@ pub fn App.act(mut a: App, m: Msg) -> bool {
         if id != 0 && id == a.state.agent_request_id { a.outbox.push(.Decide { id, allow }) }
         return true
     }
+    // Ignore late answers after the helper or another surface retired a sheet.
+    if m is .KeepRecording || m is .SaveAndSky { return true }
     if m is .Blur && a.naming.is_some() { return a.act(.Go) }
     // Doing something else means never mind.
     match m {
@@ -1292,16 +1335,9 @@ pub fn App.act(mut a: App, m: Msg) -> bool {
             if m is .Forget { return true }
         },
     }
-    if a.bands_open {
-        match m {
-            .Bands | .Forget => { a.bands_open = false; return true },
-            .Tune { .. } | .Quit => a.bands_open = false,
-            _ => return true,
-        }
-    }
     if a.drawer {
         match m {
-            .Stations | .Sidebar { .. } | .Point { .. } | .Away | .Release | .Blur => {},
+            .Stations { .. } | .Sidebar { .. } | .Point { .. } | .Away | .Release | .Blur => {},
             .Forget => { a.drawer = false; return true },
             _ => a.drawer = false,
         }
@@ -1348,8 +1384,6 @@ pub fn App.act(mut a: App, m: Msg) -> bool {
             _ => a.library = .None,
         }
     }
-    if a.settings && (m is .Forget || m is .Settings) { a.settings = false; return true }
-    if a.settings && !(m is .Preference { .. } || m is .AgentMode { .. } || m is .Quit) { return true }
     if a.state.sky && a.soar(m) { return true }
     let centre = a.state.centre_hz
     match m {
@@ -1357,14 +1391,14 @@ pub fn App.act(mut a: App, m: Msg) -> bool {
             a.drawer = false
             a.set_prefs(Prefs { hide_sidebar: !a.prefs.hide_sidebar, ..a.prefs })
         },
-        .Stations => a.pinned_only = !a.pinned_only,
+        .Stations { pinned } => a.pinned_only = pinned,
         .NightLog => { a.inspector = !a.inspector || a.tab != 1; a.tab = 1 },
         .Receiver => {
             if a.inspector && a.tab == 1 { a.inspector = false }
             a.tab = 0
             if a.state.sky { a.land() }
         },
-        .Bands => { a.bands_open = true; a.typed = ""; a.jumping = false },
+        .Bands => { a.bands_requested = true; a.typed = ""; a.jumping = false },
         .Mini => a.mini_requested = true,
         .Seek { fraction } => {
             a.seeking = a.can_seek() && fraction >= 0.0 && fraction <= 1.0
@@ -1372,12 +1406,11 @@ pub fn App.act(mut a: App, m: Msg) -> bool {
         },
         .EndSeek => {},
         .Omni { .. } => {},
-        .Settings => a.settings = true,
+        .Settings => {},
         .Tab { tab } => a.tab = tab,
         .FilterLog { query } => a.log_query = query.clone(),
         .ClearLog => { a.journal.clear(); a.log_query = "" },
-        .AgentMode { mode } => a.outbox.push(.Policy { mode: mode.clone() }),
-        .Decide { .. } => {},
+        .AgentMode { .. } | .Preference { .. } | .Decide { .. } => {},
         .LogEntry { id } => if a.journal.find(id) is .Some(e) {
             if !e.path.is_empty() { a.reveal = e.path.clone() }
             else if e.icao is .Some(icao) && a.state.sky { a.chart.chosen = .Some(icao) }
@@ -1386,28 +1419,10 @@ pub fn App.act(mut a: App, m: Msg) -> bool {
                 a.echo_latched = a.echo.is_some()
             } else if morcego.dial.covers(e.station_hz) { a.ask(e.station_hz.to_f64()) }
         },
-        .Preference { key } => {
-            let p = a.prefs
-            match key {
-                "keys" => p.bare_keys = !p.bare_keys,
-                "tap" => p.haptics = !p.haptics,
-                "title" => p.bar_title = !p.bar_title,
-                "air25" => p.fine_air = false,
-                "air833" => p.fine_air = true,
-                "fm50" => p.deemphasis_us = 50,
-                "fm75" => p.deemphasis_us = 75,
-                "system" => p.theme = .System,
-                "light" => p.theme = .Light,
-                "dark" => p.theme = .Dark,
-                _ => {},
-            }
-            a.set_prefs(p)
-        },
         .Sky => if a.state.taping.is_some() || a.state.keeping.is_some() {
             a.confirm = .Some(.SkyOverRecording)
         } else { a.start_sky() },
-        .KeepRecording => a.confirm = .None,
-        .SaveAndSky => { a.confirm = .None; a.save_and_sky() },
+        .KeepRecording | .SaveAndSky => {},
         .Jump => {
             a.trouble = ""
             a.typed = ""
@@ -1609,8 +1624,8 @@ pub fn App.act(mut a: App, m: Msg) -> bool {
             if was != .Some(at) && a.notch(at) { a.align() }
         },
         .Leap { up } => if a.book.next(a.wanted_hz ?? a.station_hz, up) is .Some(hz) { a.ask(hz.to_f64()) } else {
-            a.notice = if morcego.dial.of(a.station_hz).speaks() { "no voices yet. f to hunt for them." } else { "no stations yet. f to find them." }
-            a.notice_left = NOTICE_S
+            if morcego.dial.of(a.station_hz).speaks() { a.tell("no voices yet.", "f to hunt for them.") }
+            else { a.tell("no stations yet.", "f to find them.") }
         },
         .Find => if a.state.playing {
             a.trouble = ""
@@ -1792,8 +1807,23 @@ pub fn App.act(mut a: App, m: Msg) -> bool {
             } }
         },
         .Turn { knob, up } => {
-            a.knob = .Some(knob)
+            // Inspector steppers also use Turn. Leave the floating controls closed.
+            if a.knob.is_some() { a.knob = .Some(knob) }
             a.turn(knob, up)
+        },
+        .Adjust { knob, to, start } => if a.state.playing && a.knob.is_some() && a.knobs().contains(knob) {
+            if start { a.drag_undo = false }
+            a.knob = .Some(knob)
+            if a.stands(knob) != to {
+                if !a.drag_undo {
+                    a.remember_knob(knob)
+                    a.drag_undo = true
+                }
+                a.trouble = ""
+                a.notice = ""
+                a.turned = .Some((knob, to))
+                a.outbox.push(.Turn { knob, to: .Some(to) })
+            }
         },
         .Nudge { up } => if a.chosen() is .Some(k) { a.turn(k, up) },
         .TakeOver => if a.state.agent_lease_s > 0.0 {
@@ -1858,14 +1888,13 @@ priv fn App.soar(mut a: App, m: Msg) -> bool {
         } else if a.jumping || !a.typed.is_empty() { a.typed = ""; a.jumping = false } else if a.chart.chosen.is_some() { a.chart.chosen = .None } else { a.land() },
         .Speak => a.speak = morcego.a11y.status_speech(a),
         .Sky | .Mute => a.land(),
-        .Sidebar { .. } | .Stations | .NightLog | .Receiver | .Mini => return false,
+        .Sidebar { .. } | .Stations { .. } | .NightLog | .Receiver | .Mini => return false,
         .Settings | .Tab { .. } | .LogEntry { .. } | .FilterLog { .. } | .ClearLog | .AgentMode { .. } | .Decide { .. } | .Preference { .. } | .More => return false,
         .Undo => { a.undo() },
         .KeepRecording | .SaveAndSky => {},
         .Type { .. } | .Rub | .Go | .Cross { .. } | .Tune { .. } | .Doze | .Dress | .Quit | .PauseFall | .Demo | .Inspect | .Jump | .TakeOver | .Revert | .Browse => return false,
         _ => {
-            a.notice = "that is for the radio. p to go back to it."
-            a.notice_left = NOTICE_S
+            a.tell("that is for the radio.", "p to go back to it.")
         },
     }
     true
@@ -1897,7 +1926,9 @@ priv fn App.home_here(a: App) -> str {
 }
 
 /// What the map says above it while waiting for a click to place the bat.
-pub fn App.home_banner(_a: App) -> str { "Click map to set antenna home · Esc cancels" }
+pub fn App.home_banner(a: App) -> str {
+    if a.name == morcego.term.NAME { "Click map to set antenna home · Esc cancels" } else { "Click the map to set the antenna location" }
+}
 
 /// What the keys do while watching the sky, the most useful first.
 pub fn App.sky_keys(a: App) -> Vec<(str, str)> {
@@ -1942,7 +1973,10 @@ priv fn App.sky_caption(a: App) -> str {
     }
     let .Some(b) = c.nearest() else { return "heard ${morcego.fleet.named(morcego.fleet.name(c.blips[0].plane))}. waiting to learn where it is." }
     let who = morcego.fleet.named(morcego.fleet.name(b.plane))
-    if !c.settled { return "$who is out there. press h, then click home." }
+    if !c.settled {
+        return if a.name == morcego.term.NAME { "$who is out there. press h, then click home." }
+            else { "$who is out there. Set the antenna location to see the distance." }
+    }
     "$who is ${if c.blips.len() == 1 { "" } else { "the nearest, " }}${morcego.chart.distance(c.far(b) ?? 0.0)} away."
 }
 
@@ -1962,7 +1996,7 @@ pub fn App.stock(mut a: App, lib: morcego.library.Library) {
     a.fetching = false
     a.dirty = true
     a.library = .Some(morcego.library.at_row(lib, live, old))
-    if was_empty { a.tell("no recordings yet. s records a station, shift s records all the air.") }
+    if was_empty { a.tell("no recordings yet.", "s records a station, shift s records all the air.") }
 }
 
 /// Until the first flush names the file, keep the writer's format protected.
@@ -2123,21 +2157,21 @@ pub fn App.width_tip_text(a: App) -> Option<(str, u8)> {
     .Some((morcego.knobs.Knob.Width.text(w), side))
 }
 
-/// Whether the band being heard has voices, and so a squelch line.
-pub fn App.share(a: App, k: morcego.knobs.Knob) -> f32 {
-    let at = a.stands(k)
+/// The same stops as the stepper buttons, with a separate stop for automatic gain.
+pub fn App.slider_stops(a: App, k: morcego.knobs.Knob) -> Vec<i32> {
     match k {
         .Gain => {
-            let top = 0
-            for g in a.state.gains { if g > top { top = g } }
-            if at == morcego.knobs.AUTO { 1.0 } else if top <= 0 { 0.0 } else { std.f32.clamp(at.to_f32() / top.to_f32(), 0.0, 1.0) }
+            let gains = a.state.gains.clone()
+            gains.sort()
+            gains.push(morcego.knobs.AUTO)
+            gains
         },
-        .Squelch => std.f32.clamp(at.to_f32() / 30.0, 0.0, 1.0),
-        .Width => if a.has_squelch() {
-            std.f32.clamp((at - 6_000).to_f32() / 19_000.0, 0.0, 1.0)
-        } else {
-            std.f32.clamp((at - 100_000).to_f32() / 100_000.0, 0.0, 1.0)
+        .Squelch => {
+            let stops: Vec<i32> = []
+            for db in 0..=morcego.knobs.MOST_SQUELCH_DB { stops.push(db) }
+            stops
         },
+        .Width => morcego.knobs.width_stops(morcego.dial.of(a.station_hz)),
     }
 }
 
@@ -2355,15 +2389,16 @@ pub fn App.identity(a: App) -> str {
 
 /// The header's second line: live telemetry, a literal notice or error, or the rename question.
 pub fn App.state_line(a: App) -> str {
-    if !a.trouble.is_empty() && a.state.playing { return a.trouble.clone() }
-    if a.radio is .Off || a.radio is .Waking { return a.caption() }
-    if a.naming is .Some(n) { return a.question(n) }
+    if !a.trouble.is_empty() { return a.trouble.clone() }
+    if a.naming is .Some(n) { return "Station name for ${mhz(n.hz)} MHz" }
+    if !a.typed.is_empty() { return "Tune to frequency" }
+    if a.radio is .Waking || a.deaf() { return a.caption() }
+    if a.radio is .Off { return "Receiver asleep" }
     if !a.notice.is_empty() { return a.notice.clone() }
-    if !a.typed.is_empty() { return "return to tune · esc to stay" }
-    if a.state.echo is .Some(e) { return if a.echo_latched || a.echo.is_none() { "${ago(e)} · Esc for live" } else { "${ago(e)} · release R for live" } }
+    if a.state.echo is .Some(e) { return "Replay · ${ago(e)}" }
     if a.state.sky { return "${a.chart.blips.len()} aircraft · ${a.chart.messages} messages" }
     if a.state.showing is .Some(s) { return "${morcego.tape.clock(a.reel_at)} / ${morcego.tape.clock(s.reel.seconds())} · raw recording" }
-    if a.state.scanning || a.state.echo.is_some() { return a.caption() }
+    if a.state.scanning { return a.caption() }
     let db = std.text.fmt_f32_fixed(std.f32.max(a.strength, 0.0), 0)
     let band = morcego.dial.of(a.here_hz())
     let width = if a.state.width_hz == 0 { morcego.knobs.Knob.Width.usual(band) } else { a.state.width_hz.to_i32() }

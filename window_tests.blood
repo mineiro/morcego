@@ -1,5 +1,41 @@
 namespace morcego.window
 
+test "the toolbar and the Band menu tune to the same last or home frequency" {
+    let p = morcego.screen.Pane { app: morcego.app.App.new("window", .Some(98_300_000)) }
+    assert action(p, .BandAir, 640.0) == .Tune { hz: 121_500_000.0 }
+    p.app.away = [123_000_000]
+    assert action(p, .BandAir, 640.0) == .Tune { hz: 123_000_000.0 }
+}
+
+test "File Close uses the active dialog's safe dismissal before closing the receiver" {
+    let p = morcego.screen.Pane { app: morcego.app.App.new("window", .Some(98_300_000)) }
+    p.app.library = .Some(morcego.library.shelf())
+    p.app.confirm = .Some(.SkyOverRecording)
+    assert action(p, .CloseWindow, 640.0) == .KeepRecording
+    p.app.confirm = .None
+    assert action(p, .CloseWindow, 640.0) == .Browse
+    p.app.library = .None
+    p.omni.open = true
+    assert action(p, .CloseWindow, 640.0) == .Omni { msg: .Close }
+    p.omni.open = false
+    assert action(p, .CloseWindow, 640.0) == .Quit
+}
+
+test "a sheet blocks receiver menu actions including commands already queued by AppKit" {
+    let a = morcego.app.App.new("window", .None)
+    assert menu_scope(a, false).allows(.PlayDemo)
+    a.library = .Some(morcego.library.shelf())
+    assert !menu_scope(a, false).allows(.PlayDemo) && menu_scope(a, false).allows(.CommandJump)
+    a.confirm = .Some(.SkyOverRecording)
+    assert menu_scope(a, false).allows(.CloseWindow) && !menu_scope(a, false).allows(.CommandJump)
+    assert !menu_scope(a, false).allows(.RecordAll) && !menu_scope(a, false).allows(.BandAir)
+    a.confirm = .None
+    a.library = .None
+    assert !menu_scope(a, true).allows(.Mute)
+    a.drawer = true
+    assert menu_scope(a, false).allows(.ToggleSidebar) && !menu_scope(a, false).allows(.WatchSky)
+}
+
 test "the Dock pose follows receiver power even when muted or recording" {
     let a = morcego.app.App.new("window", .Some(98_300_000))
     a.state.playing = true

@@ -76,7 +76,8 @@ test "every core command is found by its words" {
     for (needle, command, label) in [
         ("watch", Command.WatchSky, "Watch Sky"),
         ("find", Command.FindStations, "Find Stations"),
-        ("library", Command.OpenLibrary, "Open Library"),
+        ("library", Command.OpenLibrary, "Open Recording…"),
+        ("recordings", Command.OpenLibrary, "Open Recording…"),
         ("settings", Command.Settings, "Settings"),
         ("waterfall", Command.PauseWaterfall, "Pause Waterfall"),
         ("dongle", Command.Sleep, "Sleep & Release Dongle"),
@@ -293,23 +294,15 @@ test "while the palette is open the radio's keys are blocked, and the field take
     assert r.demo.base == 1
 }
 
-test "the row window keeps the picked hit visible and handles empty lists" {
-    assert palette_window(0, 9) == (0, 8)
-    assert palette_window(7, 9) == (0, 8)
-    assert palette_window(8, 9) == (1, 9)
-    assert palette_window(5, 6) == (0, 6)
-    assert palette_window(0, 0) == (0, 0)
-    assert palette_window(99, 12) == (4, 12)
-}
-
-test "the palette renders full, scrolled and empty states while keeping its keys" {
+test "all nine commands fit before filtering and empty search keeps its keys" {
     let r = rig()
     r.dispatch(.FocusBack)
     r.dispatch(.Omni { msg: .Open { from: back_id() } })
-    // Nine commands: wrapping up to the last one scrolls the visible window by one row.
+    let .Some(list) = r.scene.rect_of(hits_id()) else { assert false; return }
+    let .Some(last) = r.scene.rect_of(hits_id().index(8)) else { assert false; return }
+    assert last.y + last.h <= list.y + list.h
     r.input(.Key { key: .Up })
     assert r.demo.omni.picked == 8
-    assert palette_window(r.demo.omni.picked, r.demo.omni.hits.len()) == (1, 9)
     // A query with no matches shows the empty state and ignores Return.
     r.input(.Commit { text: ">zzz" })
     assert r.demo.omni.hits.is_empty() && r.demo.omni.open && r.scene.focused() == field_id()

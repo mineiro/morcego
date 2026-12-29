@@ -4,6 +4,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 extern void morcego_dock_prepare(void), morcego_dock_open(void), morcego_dock_show(int32_t, int32_t);
+extern void check_dialogs(void);
 #define CHECK(c) do { if (!(c)) { fprintf(stderr, "icon check failed at line %d: %s\n", __LINE__, #c); exit(1); } } while (0)
 static NSString *const key = @"MorcegoDockIcon";
 static NSUserDefaults *d;
@@ -47,6 +48,16 @@ int main(int argc, char **argv) {
         NSString *ident = NSBundle.mainBundle.bundleIdentifier; CHECK([ident hasPrefix:@"app.morcego.iconcheck."]);
         d = NSUserDefaults.standardUserDefaults; NSString *mode = argc > 1 ? [NSString stringWithUTF8String:argv[1]] : @"full";
         NSMenu *menu; int i;
+        if ([mode isEqual:@"dialogs"]) {
+            [NSApplication sharedApplication];
+            if (NSApp.activationPolicy != NSApplicationActivationPolicyRegular)
+                CHECK([NSApp setActivationPolicy:NSApplicationActivationPolicyRegular]);
+            morcego_dock_prepare();
+            [NSApp finishLaunching];
+            morcego_dock_open();
+            check_dialogs();
+            return 0;
+        }
         if ([mode isEqual:@"pick"]) { choose(openApp(), 1); [d synchronize]; return 0; }
         if ([mode isEqual:@"probe"]) {
             i = atoi(argv[2]); menu = openApp(); expect(menu, i); pose(menu, i, NO); CHECK(NSApp.dockTile.badgeLabel.length == 0);

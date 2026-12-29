@@ -209,11 +209,21 @@ priv fn to_bar(mut app: morcego.app.App, resting: bool = false) needs { std.sys.
     }
 }
 
-priv fn menu(a: morcego.app.App, width: f32) -> morcego.dock.MenuState {
+/// Keep AppKit validation and queued key equivalents in step with the visible sheet.
+priv fn menu_scope(a: morcego.app.App, search: bool) -> morcego.dock.Scope {
+    if a.confirm.is_some() || a.naming.is_some() { return .Dialog }
+    if search || a.library.is_some() { return .Searchable }
+    if a.more || a.drawer { return .Navigation }
+    .Receiver
+}
+
+priv fn menu(a: morcego.app.App, width: f32, search: bool = false) -> morcego.dock.MenuState {
     morcego.dock.MenuState {
+        scope: menu_scope(a, search),
         band: morcego.dial.of(a.station_hz), sky: a.state.sky, muted: a.state.silenced(),
         asleep: !a.state.playing, taping: a.state.taping.is_some(), keeping: a.state.keeping.is_some(),
         paused: a.paused_fall, inspector: a.inspector, demo: a.state.demo,
+        controls: a.knob.is_some(), pinned: a.book.knotted(a.here_hz()),
         sidebar: a.drawer || morcego.screen.sidebar_width(a, width) > 0.0,
         can_undo: !a.undo.is_empty(), theme: a.theme,
         raw: a.state.showing.is_some(), hunting: a.state.hunting, scanning: a.state.scanning,
@@ -225,11 +235,12 @@ priv fn band(a: morcego.app.App, b: morcego.dial.Band) -> morcego.app.Msg {
     .Tune { hz: (a.last_in(b) ?? b.home()).to_f64() }
 }
 
-priv fn action(a: morcego.app.App, c: morcego.dock.Cmd, width: f32) -> morcego.app.Msg {
+priv fn action(p: morcego.screen.Pane, c: morcego.dock.Cmd, width: f32) -> morcego.app.Msg {
+    let a = p.app
     match c {
         .ToggleSidebar => .Sidebar { compact: !morcego.screen.sidebar_fits(a, width) },
         .Settings => .Settings, .OpenLibrary => .Browse, .PlayDemo => .Demo,
-        .RecordWav => .Tape, .RecordAll => .Keep, .CloseWindow => .Quit,
+        .RecordWav => .Tape, .RecordAll => .Keep, .CloseWindow => morcego.screen.close_action(a, p.omni.open),
         .Undo => .Undo, .RenameStation => .Name, .CommandJump => .Jump,
         .ToggleInspector => .Inspect, .ToggleKnobs => .Knobs, .TogglePause => .PauseFall,
         .ZoomIn => .Zoom { x: 0.5, w: 1.0, by: -60.0 },
@@ -280,7 +291,7 @@ pub fn run(place: morcego.helper.Place, o: Options) needs { Local, morcego.speak
     if o.demo || o.sky || (!o.resting && o.station_hz.is_some()) {
         p.app.watch_then(morcego.wire.Launch { demo: o.demo, sky: o.sky, station_hz: o.station_hz, settings: o.settings })
     } else if o.resting { p.app.rest() }
-    p.app.settings = o.settings
+    p.app.settings_requested = o.settings
     p.app.dress(morcego.comfort.day(), morcego.comfort.accent())
     let (wide, tall) = if o.compact { (640.0f32, 480.0f32) } else { (1180.0f32, 760.0f32) }
     morcego.dock.DockSys.prepare()
@@ -309,6 +320,9 @@ pub fn run(place: morcego.helper.Place, o: Options) needs { Local, morcego.speak
     let announcer = morcego.a11y.Announcer.new()
     let comfort_at: u64 = 0
     let menus: Option<morcego.dock.MenuState> = .None
+    let shown_prefs = p.app.prefs
+    let shown_policy = ""
+    let sheet = false
     let undo_title = "Undo"
     let open = true
     let cursor = ui.PointerCursor.Default
@@ -342,7 +356,7 @@ pub fn run(place: morcego.helper.Place, o: Options) needs { Local, morcego.speak
             to_bar(mut p.app)
             comfort_at = now
         }
-        let document = morcego.dock.document()
+        let document = if p.app.confirm.is_none() { morcego.dock.document() } else { "" }
         if !document.is_empty() {
             try {
                 let reel = morcego.raw.look(document)?
@@ -350,9 +364,14 @@ pub fn run(place: morcego.helper.Place, o: Options) needs { Local, morcego.speak
                 p.app.open_reel(reel)
             } catch { morcego.raw.Unplayable { why } => p.app.tell(why) }
         }
+        while morcego.dock.settings_choice() is .Some(choice) { let _ = p.app.act(choice) }
+        if std.mem.take(mut p.app.bands_requested) && menu_scope(p.app, p.omni.open) is .Receiver && !p.app.state.sky {
+            if w.rect_of(ui.key("frame").child("root").child("toolbar").child("band")) is .Some(button) {
+                morcego.dock.bands(p.app, button.x, button.y + button.h)
+            }
+        }
         while morcego.dock.command() is .Some(c) {
-            if c is .CloseWindow { open = false; break }
-            if p.app.confirm.is_some() || p.app.naming.is_some() || (p.omni.open && !(c is .CommandJump)) { continue }
+            if !menu_scope(p.app, p.omni.open).allows(c) { continue }
             if c is .CopyStation {
                 let _ = sh.clipboard_write("${morcego.app.mhz(p.app.here_hz())} MHz ${p.app.here_name()}".trim())
             } else if c is .RevealRecordings {
@@ -361,9 +380,10 @@ pub fn run(place: morcego.helper.Place, o: Options) needs { Local, morcego.speak
                     p.app.reveal = place.recordings()
                 } catch { std.sys.IoError { kind, .. } => p.app.tell("Could not create the recordings folder: ${kind.message()}") }
             } else {
-                let msg = action(p.app, c, size.w)
+                let msg = action(p, c, size.w)
                 p.focus = w.focused()
                 ui.dispatch_with(mut w, mut p, move msg, morcego.screen.draw, morcego.screen.on)
+                if w.quit { open = false; break }
             }
         }
         let path = p.app.take_reveal()
@@ -378,11 +398,6 @@ pub fn run(place: morcego.helper.Place, o: Options) needs { Local, morcego.speak
             }
             comfort_at = now
         }
-        let next = menu(p.app, size.w)
-        if menus != .Some(next) { morcego.dock.sync(next); menus = .Some(next) }
-        let title = p.app.undo.menu_label() ?? "Undo"
-        if title != undo_title { morcego.dock.undo(title); undo_title = move title }
-
         // The first frame goes up before the radio wakes, which takes a moment.
         let request = p.app.state.agent_request_id
         if size.w > 0.0 { line = morcego.seat.keep_in_touch(move line, place, mut p.app) }
@@ -390,6 +405,22 @@ pub fn run(place: morcego.helper.Place, o: Options) needs { Local, morcego.speak
             morcego.dock.DockSys.attention()
         }
         p.app.advance(seconds)
+        if p.app.confirm.is_some() || sheet {
+            if morcego.dock.recording_sheet(sh.host_handle(), p.app) is .Some(answer) {
+                ui.dispatch_with(mut w, mut p, move answer, morcego.screen.draw, morcego.screen.on)
+            }
+            sheet = p.app.confirm.is_some()
+        }
+        let show = !sheet && std.mem.take(mut p.app.settings_requested)
+        if show || shown_prefs != p.app.prefs || shown_policy != p.app.state.agent_policy {
+            shown_prefs = p.app.prefs
+            shown_policy = p.app.state.agent_policy.clone()
+            morcego.dock.settings_sync(show, shown_prefs, shown_policy)
+        }
+        let next = menu(p.app, size.w, p.omni.open)
+        if menus != .Some(next) { morcego.dock.sync(next); menus = .Some(next) }
+        let title = p.app.undo.menu_label() ?? "Undo"
+        if title != undo_title { morcego.dock.undo(title); undo_title = move title }
         let began = p.app.take_sweep()
         sweep_out = voice(move sweep_out, began, now, sweep_until, p.app.heard, p.app.view.lo, p.app.view.span)
         if began {
@@ -411,6 +442,10 @@ pub fn run(place: morcego.helper.Place, o: Options) needs { Local, morcego.speak
             easel.paint(mut p, mut sh, size)
             w.invalidate()
             let kind = w.step_host_with(p, mut sh, morcego.screen.draw)
+            if p.reveal_selection(mut w) {
+                w.invalidate()
+                kind = w.step_host_with(p, mut sh, morcego.screen.draw)
+            }
             let _ = sh.present(mut w, kind, true)
         }
         if morcego.a11y.Announcer.poll(mut announcer, now, p.app.playing_hz()) is .Some(said) {
@@ -421,7 +456,7 @@ pub fn run(place: morcego.helper.Place, o: Options) needs { Local, morcego.speak
         morcego.seat.save(place, mut p.app)
         morcego.seat.chart(place, mut p.app)
         if o.screenshot is .Some(path) && (now - start).to_f64() / 1.0e9 > o.after_s.to_f64() {
-            let _ = sh.screenshot(path)
+            if !morcego.dock.dialog_snapshot(path) { let _ = sh.screenshot(path) }
             break
         }
         // New lines come 62 times a second while playing. Otherwise only the person can bring news.

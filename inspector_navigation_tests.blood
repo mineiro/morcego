@@ -76,6 +76,27 @@ test "floating inspector shields covered history but exposed replay remains inte
     assert r.pane.app.tab == 1
 }
 
+test "the receiver controls stay visible and usable beside a floating inspector" {
+    for w in [640.0f32, 821.0, 991.0, 1180.0] {
+        let r = log_rig(w, 480.0)
+        r.pane.app.state.gain_tenths = .Some(297)
+        r.pane.app.state.gains = [0, 297, 402, 496]
+        r.pane.app.inspector = true
+        r.settle()
+        let frame = ui.key("frame")
+        r.click(frame.child("side").child("inspector").child("scroll").child("body").child("gain").child("plus"))
+        assert r.pane.app.outbox == [morcego.wire.Request.Turn { knob: .Gain, to: .Some(402) }]
+        assert r.pane.app.knob.is_none()
+        r.pane.app.outbox.clear()
+        r.type_in("g")
+        let .Some(side) = r.scene.rect_of(frame.child("side").child("inspector")) else { assert false; return }
+        let .Some(knobs) = r.scene.rect_of(frame.child("knobs").child("dials")) else { assert false; return }
+        assert knobs.x >= sidebar_width(r.pane.app, w) && knobs.x + knobs.w < side.x
+        r.click(frame.child("knobs").child("dials").child("gain").child("more"))
+        assert r.pane.app.outbox == [morcego.wire.Request.Turn { knob: .Gain, to: .Some(496) }] && r.pane.app.inspector
+    }
+}
+
 test "compact drawer intercepts inspector clicks until dismissed" {
     let r = log_rig(640.0, 480.0)
     r.pane.app.inspector = true

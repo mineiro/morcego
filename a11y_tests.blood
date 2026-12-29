@@ -121,7 +121,7 @@ test "header, dialogs and band summary have unambiguous speech" {
     assert Dialog.title(.Omni) == "Jump to frequency or station"
     assert dialog_speech(.Library, "") == "Library dialog. ${Dialog.hint(.Library)}"
     assert dialog_speech(.Confirm, "Delete recording?") == "Delete recording? dialog. ${Dialog.hint(.Confirm)}"
-    assert Dialog.hint(.Settings).contains("Escape")
+    assert Dialog.hint(.Library).contains("Escape")
     assert band_summary(a) == "the whole band, 0 stations found"
 }
 

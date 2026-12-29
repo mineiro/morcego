@@ -131,9 +131,11 @@ garnet and follows a custom accent in System Settings. A dotted line marks a
 station you asked for until the radio confirms it.
 
 The sidebar brings together the receiver, Sky, recordings and Night Log.
-Click **Stations** to switch between the current band and your pins across
+Choose **Stations** for the current band or **Pinned** for your pins across
 all bands. Click the star beside the station name to pin it. In a narrow window
 the sidebar folds away; ⌘B opens it over the receiver.
+Click the band name in the toolbar to see where each band will tune. It opens
+the same choices as the **Band** menu, with each frequency shown below its name.
 
 | Do | To |
 |---|---|
@@ -170,6 +172,7 @@ the sidebar folds away; ⌘B opens it over the receiver.
 | ⌥⌘I | Show the inspector and Night Log |
 | ⌘Z | Undo a name, knot, knob change, ear removal or antenna placement |
 | ⌘, | Open Settings |
+| ⌘W | Dismiss the current dialog or close the window |
 | I | Announce the receiver status with VoiceOver |
 | ⌥E | Hear the visible spectrum as a short stereo sweep |
 | T | Change the theme: the system's, dark or light |
@@ -180,7 +183,8 @@ window, including station messages, voices, saved files and aircraft emergencies
 Filter by text, click a recent voice to replay it, or click a saved file to show
 it in Finder.
 
-Settings lets you turn off single-key shortcuts or trackpad haptics, show the
+Settings opens in its own window, so you can keep listening and tuning as you
+change preferences. You can turn off single-key shortcuts or trackpad haptics, show the
 frequency in the menu bar, pick a channel grid for aircraft and change FM
 de-emphasis. The window follows the Mac's contrast and motion preferences.
 
@@ -224,9 +228,10 @@ eight-second audio buffer running.
 
 ## Knobs
 
-Morcego picks sensible settings, so you may never need these. Press G or click
-**Controls** to show them. Then left and right turn the one that
-stands out, up and down pick another, and Backspace puts it back where it usually is.
+Press G or choose **View → Show Receiver Controls**. Drag a slider or click
+the minus and plus buttons to adjust it. The left and right arrows change the
+selected value, up and down pick another, and Backspace resets it. A single
+Undo takes back an entire drag.
 
 | Knob | What it does | Usually |
 |---|---|---|
@@ -310,13 +315,16 @@ the past. Going to another station ends the recording and saves it, and so does
 closing the last window that listens. A hunt for voices is one long recording,
 without the silence between the voices.
 
-Switching to Sky while recording asks whether to save first. Agents can see
+Switching to Sky while recording asks whether to save first. Return saves and
+opens Sky. Escape or ⌘W keeps recording. Agents can see
 that you are recording. The helper refuses requests that would interrupt it.
 
 Press O or ⌘O for **Recordings**. WAV and SigMF recordings appear together,
 newest first, with their duration, size and the space left on disk. Use the
 arrows and Return to open one, or choose *Reveal* or *Trash*. WAV files open
-in your Mac's audio player. SigMF recordings play in Morcego.
+in your Mac's audio player. SigMF recordings play in Morcego. Done, Escape and
+⌘W close the library and keep playback going. Choose **Return to Live Air**
+to stop playing a raw recording.
 
 ### Raw recordings
 
@@ -330,7 +338,8 @@ already, so going to one doesn't end it, but one farther away does, and so does 
 or a hunt.
 
 While a raw recording plays, the wire at the bottom is its length. Click it
-to go there. At the end it starts over, and Escape goes back to the air.
+to go there. At the end it starts over. With the library closed, Escape goes
+back to live air.
 Everyone listening hears the same.
 
 The files are in `Music/Morcego` too, as [SigMF](https://sigmf.org): the samples in
@@ -544,6 +553,7 @@ git config core.hooksPath .githooks
 | `tools/audit.sh` | looks for secrets and workflow mistakes; runs before each push |
 | `app.sh` | builds the app; with `--universal`, for Intel too |
 | `tools/check-icons.sh` | checks all six Dock icons in an isolated app after building |
+| `tools/check-icons.sh --dialogs` | also brings the test app to the front to check Settings, the Band menu, recording confirmation and keyboard focus |
 | `tools/sign.sh` | signs the app, has Apple check it, and packs it |
 | `tools/try.sh` | tries the packed app as someone new to it would |
 | `tools/release.sh VERSION [NAME]` | releases a version with an optional name |

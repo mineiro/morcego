@@ -224,6 +224,22 @@ test "the panel mutes with Space, sleeps with Shift Space and can cancel a recor
     assert r.panel.app.confirm.is_some() && r.panel.app.outbox.is_empty()
     r.input(.Key { key: .Escape })
     assert r.panel.app.confirm.is_none() && !r.panel.hide && r.panel.app.outbox.is_empty()
+    r.click(RAIL_SKY, RAIL)
+    assert r.panel.app.confirm.is_some()
+    r.input(.Key { key: .Char { ch: 'w' }, mods: ui.Mods { cmd: true } })
+    assert r.panel.app.confirm.is_none() && !r.panel.hide && r.panel.app.outbox.is_empty()
+}
+
+test "the menu bar waits for a visible confirmation before Return can save a recording" {
+    let r = rig()
+    r.panel.app.state.keeping = .Some(morcego.wire.Keeping { bytes: 10, by: NAME })
+    r.scene.input_with(mut r.panel, .Key { key: .Char { ch: 'p' } }, draw, on)
+    r.scene.input_with(mut r.panel, .Key { key: .Enter }, draw, on)
+    assert r.panel.app.confirm.is_some() && r.panel.app.outbox.is_empty()
+    r.settle()
+    r.input(.Key { key: .Enter })
+    assert r.panel.app.confirm.is_none()
+    assert r.panel.app.outbox == [morcego.wire.Request.Keep { on: false }, .Sky { on: true, station_hz: 98_300_000 }]
 }
 
 test "it says who else changed the station, for a while" {

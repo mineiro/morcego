@@ -22,6 +22,9 @@ cat > "$app/Contents/Info.plist" <<PLIST
 PLIST
 xcrun clang -fobjc-arc -fmodules -fmodules-cache-path="$work/modules" -mmacosx-version-min=15.0 \
     -framework AppKit -framework ServiceManagement -I native \
-    tools/check-icons.m native/about_macos.m native/dock_macos.m native/login_macos.m \
+    tools/check-icons.m tools/check-dialogs.m native/dialogs_macos.m native/about_macos.m native/dock_macos.m native/login_macos.m \
     -o "$app/Contents/MacOS/icon-check"
 env TMPDIR="$work/tmp" "$app/Contents/MacOS/icon-check"
+if [ "${1:-}" = --dialogs ]; then
+    env TMPDIR="$work/tmp" "$app/Contents/MacOS/icon-check" dialogs
+fi

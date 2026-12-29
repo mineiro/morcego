@@ -110,8 +110,6 @@ priv fn sidebar(p: Pane, mut v: ui.View<morcego.app.Msg>, w: f32) {
             v.describe(0, "Search stations and commands, Command K")
             symbol(mut v, g.search, 17.0)
             v.text("label", "Search", dim)
-            v.spacer("gap", .Fill, .Hug)
-            v.text("key", "⌘K", dim)
         }
         v.spacer("space", .Hug, .Fixed(7.0))
         nav(a, mut v, "radio", if a.state.sky { g.radio } else { g.tuned }, "Receiver", "", !a.state.sky && !log, .Receiver)
@@ -120,10 +118,16 @@ priv fn sidebar(p: Pane, mut v: ui.View<morcego.app.Msg>, w: f32) {
         nav(a, mut v, "log", g.log, "Night Log", "", log, .NightLog)
         v.spacer("section", .Hug, .Fixed(if v.vp().h < 560.0 { 2.0 } else { 16.0 }))
         v.row("filter", ui.Box { h: .Fixed(32.0), align: .Center }) { mut v =>
-            v.row("pick", ui.Box { w: .Fill, h: .Fill, style: normal, align: .Center, pad: ui.Insets.xy(10.0, 0.0) }) { mut v =>
-                v.on_click(.Stations)
-                v.describe(0, if a.pinned_only { "Pinned. Show band stations" } else { "Band stations. Show pinned" })
-                v.text("label", if a.pinned_only { "Pinned  ⌄" } else { "Stations  ⌄" }, dim)
+            let segment = ui.Style { color: .Some(ui.Color.from_rgb(a.look.ink, 1.0)), hover_bg: .Some(lift(a, 0.08)), radius: 6.0, font: ui.Font { align: .Center, ..font(12.0, ui.FACE_MEDIUM) } }
+            let on = v.style(ui.Style { bg: .Some(lift(a, 0.13)), ..segment })
+            let off = v.style(segment)
+            v.row("pick", ui.Box { w: .Fill, h: .Fixed(30.0), gap: 2.0, pad: ui.Insets.all(2.0), style: v.style(ui.Style { bg: .Some(lift(a, 0.045)), radius: 8.0 }) }) { mut v =>
+                for (id, title, pinned) in [("stations", "Stations", false), ("pinned", "Pinned", true)] {
+                    let selected = a.pinned_only == pinned
+                    v.button_box(id, title, .Fill, .Fixed(26.0), if selected { on } else { off }, .Stations { pinned })
+                    v.describe(0, if pinned { "Pinned stations" } else { "Stations in this band" })
+                    v.describe_radio(selected)
+                }
             }
             if !a.state.sky {
                 let pinned = a.book.knotted(a.here_hz())
@@ -131,7 +135,7 @@ priv fn sidebar(p: Pane, mut v: ui.View<morcego.app.Msg>, w: f32) {
             }
         }
         station_rows(p, mut v, w)
-        nav(a, mut v, "settings", g.gear, "Settings", "⌘,", a.settings, .Settings)
+        nav(a, mut v, "settings", g.gear, "Settings", "", false, .Settings)
         v.spacer("ruleSpace", .Hug, .Fixed(6.0))
         v.rect("rule", ui.Box { h: .Fixed(1.0), style: line_style(a, mut v) })
         v.row("source", ui.Box { h: .Fixed(58.0), gap: 9.0, align: .Center, pad: ui.Insets.xy(6.0, 0.0) }) { mut v =>

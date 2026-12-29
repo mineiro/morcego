@@ -69,11 +69,29 @@ pub struct Pane {
     pub omni: morcego.omni.Omni = morcego.omni.Omni.new()
     pub focus: ui.Id = ui.NO_KEY
     pub rows: Vec<morcego.stations.Row> = []
+    pub follow_selection: bool = false
+}
+
+/// Reveal keyboard selections only when they move. A new spectrum frame must
+/// never undo a manual scroll, and search keeps its text field focused.
+pub fn Pane.reveal_selection(mut p: Pane, mut scene: ui.Scene<morcego.app.Msg>) -> bool {
+    if !std.mem.take(mut p.follow_selection) { return false }
+    let (list, at) = if p.omni.open {
+        (morcego.omni.hits_id(), p.omni.picked)
+    } else if p.app.library is .Some(lib) {
+        (ui.key("frame").child("library").child("sheet").child("table").child("items"), lib.at)
+    } else { return false }
+    let .Some(box) = scene.rect_of(list) else { return false }
+    let .Some(row) = scene.rect_of(list.index(at)) else { return false }
+    let dy = if row.y < box.y { row.y - box.y } else { std.f32.max(row.y + row.h - box.y - box.h, 0.0) }
+    if dy == 0.0 { return false }
+    let .Some(range) = scene.scroll_range(box.x + box.w / 2.0, box.y + box.h / 2.0) else { return false }
+    range.key == list.bits && scene.eph.scroll_by(list, dy, range.most, scene.now_ns)
 }
 
 /// The panel, a second launch or an agent can change the receiver while ⌘K is open.
 pub fn Pane.refresh_palette(mut p: Pane) {
-    if p.app.confirm.is_some() || p.app.settings { p.omni.hide(); return }
+    if p.app.confirm.is_some() { p.omni.hide(); return }
     let ctx = morcego.omni.Context {
         sky: p.app.state.sky, demo: p.app.state.demo, asleep: !p.app.state.playing,
         paused: p.app.paused_fall, inspector: p.app.inspector,
@@ -83,6 +101,7 @@ pub fn Pane.refresh_palette(mut p: Pane) {
     if ctx == p.omni.context { return }
     p.omni.context = ctx
     if !p.omni.open { return }
+    p.follow_selection = true
     let chosen: Option<morcego.omni.Command> = if p.omni.picked < p.omni.hits.len() { p.omni.hits[p.omni.picked].command() } else { .None }
     p.omni.sync(p.app.book)
     if chosen.is_some() {
@@ -104,11 +123,27 @@ priv fn run_hit(mut a: morcego.app.App, hit: morcego.omni.Hit) {
     }
 }
 
+/// File → Close and the window shortcut dismiss only the frontmost interaction.
+pub fn close_action(a: morcego.app.App, search: bool = false) -> morcego.app.Msg {
+    if a.confirm.is_some() { return .KeepRecording }
+    if search { return .Omni { msg: .Close } }
+    if a.more || a.drawer || a.naming.is_some() { return .Forget }
+    if a.library.is_some() { return .Browse }
+    if a.chosen().is_some() && !a.state.sky { return .Knobs }
+    .Quit
+}
+
+/// A modal backdrop admits only shortcuts registered inside it.
+priv fn close_key(a: morcego.app.App, mut v: ui.View<morcego.app.Msg>) {
+    v.key(.Char { ch: 'w' }, ui.Mods { cmd: true }, close_action(a))
+}
+
 pub fn on(mut p: Pane, move m: morcego.app.Msg, move cmds: ui.Cmds<morcego.app.Msg>) -> ui.Cmds<morcego.app.Msg> {
-    if m is .Jump && p.app.confirm.is_none() && !p.app.settings {
+    if m is .Jump || m is .Omni || m is .Flip || m is .Browse { p.follow_selection = true }
+    if m is .Jump && p.app.confirm.is_none() {
         p.app.seeking = false
         p.app.drawer = false
-        p.app.bands_open = false
+        p.app.bands_requested = false
         p.app.more = false
         p.app.library = .None
         p.app.typed = ""
@@ -124,10 +159,12 @@ pub fn on(mut p: Pane, move m: morcego.app.Msg, move cmds: ui.Cmds<morcego.app.M
         if p.omni.take() is .Some(hit) { run_hit(mut p.app, hit) }
         return cmds
     }
-    if p.omni.open && !(m is .Quit || m is .Decide) { return cmds }
-    let asks = m is .Name
+    if p.omni.open && !(m is .Quit || m is .Decide || m is .Settings) { return cmds }
+    let covered = p.app.confirm.is_some()
     if !p.app.act(m) { cmds.quit() }
-    if asks { cmds.focus(ui.key("frame").child("root").child("head").child("say").child("name")) }
+    if (m is .Name || covered) && p.app.naming.is_some() && p.app.confirm.is_none() {
+        cmds.focus(ui.key("frame").child("root").child("head").child("say").child("name"))
+    }
     cmds
 }
 
@@ -465,6 +502,7 @@ pub fn draw(p: Pane, mut v: ui.View<morcego.app.Msg>) {
             v.rect("scrim", ui.Box { h: .Fill, style: v.style(ui.Style { bg: .Some(ui.Color.from_rgb(0, 0.45)) }) })
             v.on_click(.Forget)
             v.key(.Escape, ui.Mods {}, .Forget)
+            close_key(a, mut v)
             v.key(.Char { ch: 'b' }, ui.Mods { cmd: true }, .Sidebar { compact: true })
             sidebar(p, mut v, 220.0)
         }
@@ -472,35 +510,36 @@ pub fn draw(p: Pane, mut v: ui.View<morcego.app.Msg>) {
     if a.state.agent_request_id == 0 && a.state.agent_lease_s > 0.0 { ownership(a, mut v, plain) }
     if a.library is .Some(lib) { library_overlay(a, lib, mut v) }
     if a.more { more_sheet(a, mut v) }
-    if a.bands_open { band_sheet(a, mut v) }
-    if a.settings { settings(a, mut v, plain, quiet) }
     if p.omni.open {
         v.scope("omni", |move m: morcego.omni.Msg| -> morcego.app.Msg { .Omni { msg: move m } }, |mut v| {
             morcego.omni.draw(mut v, p.omni, a.look)
         })
     }
-    if a.confirm is .Some(.SkyOverRecording) { confirm(a, mut v) }
+    if a.confirm is .Some(.SkyOverRecording) {
+        // AppKit owns the buttons. Block the receiver even during the sheet animation.
+        v.stack("confirm", ui.Box { h: .Fill, style: v.style(ui.Style { overlay: true, blocks_input: true }) }) { mut v =>
+            v.key(.Escape, ui.Mods {}, .KeepRecording)
+            close_key(a, mut v)
+        }
+    }
     else if a.state.agent_request_id != 0 { ownership(a, mut v, plain) }
     }
     let none = ui.Mods {}
     if a.confirm.is_some() || p.omni.open { return }
-    if a.settings || a.bands_open || a.drawer { return }
+    if a.drawer { return }
+    if a.library.is_some() || a.more { return }
+    close_key(a, mut v)
     if a.naming.is_some() {
         v.key(.Enter, none, .Go)
         v.key(.Escape, none, .Forget)
         return
     }
-    if a.library.is_some() { return }
-    if a.more {
-        v.key(.Escape, none, .Forget)
-        v.key(.Char { ch: 'k' }, ui.Mods { cmd: true }, .Jump)
-        return
-    }
     if a.prefs.bare_keys { for c in "0123456789.,".chars() { v.key(.Char { ch: c }, none, .Type { c: c.to_u8() }) } }
     v.key(.Backspace, none, .Rub)
-    v.key(.Enter, none, .Go)
-    v.key(.Escape, none, .Forget)
     let out = a.knob.is_some()
+    let done = out && !a.state.sky && a.typed.is_empty()
+    v.key(.Enter, none, if done { .Knobs } else { .Go })
+    v.key(.Escape, none, if done { .Knobs } else { .Forget })
     v.key(.Left, none, if out { .Nudge { up: false } } else { .Step { by: -1 } })
     v.key(.Right, none, if out { .Nudge { up: true } } else { .Step { by: 1 } })
     v.key(.Left, ui.Mods { shift: true }, .Leap { up: false })
@@ -536,7 +575,6 @@ pub fn draw(p: Pane, mut v: ui.View<morcego.app.Msg>) {
     v.key(.Char { ch: 'b' }, ui.Mods { cmd: true }, .Sidebar { compact: !sidebar_fits(a, v.vp().w) })
     v.key(.Char { ch: ',' }, ui.Mods { cmd: true }, .Settings)
     v.key(.Char { ch: 'i' }, ui.Mods { cmd: true, opt: true }, .Inspect)
-    v.key(.Char { ch: 'w' }, ui.Mods { cmd: true }, .Quit)
 }
 
 priv fn control(a: morcego.app.App, mut v: ui.View<morcego.app.Msg>, on: bool) -> ui.StyleId {
@@ -547,194 +585,6 @@ priv fn control(a: morcego.app.App, mut v: ui.View<morcego.app.Msg>, on: bool) -
         color: .Some(ui.Color.from_rgb(if on { a.look.ground } else { a.look.ink }, 1.0)),
         radius: 6.0, font: ui.Font { align: .Center, ..font(13.0, ui.FACE_MEDIUM) },
     })
-}
-
-priv fn settings(a: morcego.app.App, mut v: ui.View<morcego.app.Msg>, plain: ui.StyleId, quiet: ui.StyleId) {
-    let vp = v.vp()
-    let compact = vp.h < 540.0 || vp.w < 500.0
-    let high = a.look.high_contrast
-    let ink = ui.Color.from_rgb(a.look.ink, 1.0)
-    let dim = ui.Color.from_rgb(a.look.dim, 1.0)
-    let field_bg = morcego.paint.mix(a.look.surface, a.look.ink, if high { 0.15 } else { 0.05 })
-    let field_fill = ui.Color.from_rgb(field_bg, 1.0)
-    let field_hot = ui.Color.from_rgb(morcego.paint.mix(field_bg, a.look.ink, 0.08), 1.0)
-    let field_down = ui.Color.from_rgb(morcego.paint.mix(field_bg, a.look.ink, 0.14), 1.0)
-    let field_line = ui.Color.from_rgb(a.look.border, if high { 0.72 } else { 0.34 })
-    let field_line_hi = ui.Color.from_rgb(a.look.border, if high { 0.95 } else { 0.58 })
-    let sheet_tone = morcego.paint.mix(a.look.ground, a.look.surface, 0.55)
-    let hair = ui.Color.from_rgb(a.look.border, if high { 0.6 } else { 0.22 })
-    let rim = ui.Color.from_rgb(a.look.border, if high { 0.9 } else { 0.48 })
-    let veil = v.style(ui.Style { overlay: true, blocks_input: true, bg: .Some(ui.Color.from_rgb(a.look.ground, 0.68)) })
-    let sheet = v.style(ui.Style {
-        overlay: true,
-        blocks_input: true,
-        frost: 0.6,
-        bg: .Some(ui.Color.from_rgb(sheet_tone, 0.97)),
-        border_w: 1.0,
-        border: .Some(rim),
-        radius: 14.0,
-        shadow_blur: 34.0,
-        shadow_dy: 12.0,
-        shadow_alpha: if a.look.day { 0.18 } else { 0.34 },
-        clip_children: true,
-    })
-    let table = v.style(ui.Style { bg: .Some(ui.Color.from_rgb(a.look.surface, 1.0)), border_w: 1.0, border: .Some(hair), radius: 10.0, clip_children: true })
-    let rule = v.style(ui.Style { bg: .Some(hair) })
-    let heading = v.style(ui.Style { color: .Some(ink), font: ui.Font { face: ui.FACE_SEMIBOLD, size_pt: if compact { 15.0 } else { 16.0 }, explicit_face: true } })
-    let caption = v.style(ui.Style { color: .Some(ink), font: ui.Font { face: ui.FACE_SEMIBOLD, size_pt: if compact { 13.0 } else { 14.0 }, explicit_face: true } })
-    let row_label = v.style(ui.Style { color: .Some(ink), font: ui.Font { face: ui.FACE_REGULAR, size_pt: if compact { 12.5 } else { 13.0 }, explicit_face: true } })
-    let detail_st = v.style(ui.Style { color: .Some(dim), font: ui.Font { face: ui.FACE_REGULAR, size_pt: if compact { 11.5 } else { 12.0 }, explicit_face: true } })
-    let done = v.style(ui.Style {
-        bg: .Some(ink),
-        hover_bg: .Some(ui.Color.from_rgb(morcego.paint.mix(a.look.ink, a.look.ground, 0.12), 1.0)),
-        pressed_bg: .Some(ui.Color.from_rgb(morcego.paint.mix(a.look.ink, a.look.ground, 0.22), 1.0)),
-        color: .Some(ui.Color.from_rgb(sheet_tone, 1.0)),
-        hover_color: .Some(ui.Color.from_rgb(sheet_tone, 1.0)),
-        pressed_color: .Some(ui.Color.from_rgb(sheet_tone, 1.0)),
-        radius: 6.0,
-        font: ui.Font { align: .Center, face: ui.FACE_MEDIUM, size_pt: 12.5, explicit_face: true },
-    })
-    let check_off = v.style(ui.Style {
-        bg: .Some(field_fill),
-        hover_bg: .Some(field_hot),
-        pressed_bg: .Some(field_down),
-        border_w: 1.0,
-        border: .Some(field_line),
-        hover_border: .Some(field_line_hi),
-        pressed_border: .Some(field_line_hi),
-        color: .Some(dim),
-        radius: 6.0,
-        font: ui.Font { align: .Center, face: ui.FACE_SEMIBOLD, size_pt: 12.0, explicit_face: true },
-    })
-    let check_on = v.style(ui.Style {
-        bg: .Some(ui.Color.from_rgb(a.look.accent_text, 1.0)),
-        hover_bg: .Some(ui.Color.from_rgb(morcego.paint.mix(a.look.accent_text, a.look.ink, 0.12), 1.0)),
-        pressed_bg: .Some(ui.Color.from_rgb(morcego.paint.mix(a.look.accent_text, a.look.ground, 0.14), 1.0)),
-        border_w: 1.0,
-        border: .Some(ui.Color.from_rgb(a.look.accent_text, 1.0)),
-        hover_border: .Some(ui.Color.from_rgb(morcego.paint.mix(a.look.accent_text, a.look.ink, 0.12), 1.0)),
-        pressed_border: .Some(ui.Color.from_rgb(morcego.paint.mix(a.look.accent_text, a.look.ground, 0.14), 1.0)),
-        color: .Some(ui.Color.from_rgb(a.look.ground, 1.0)),
-        hover_color: .Some(ui.Color.from_rgb(a.look.ground, 1.0)),
-        pressed_color: .Some(ui.Color.from_rgb(a.look.ground, 1.0)),
-        radius: 6.0,
-        font: ui.Font { align: .Center, face: ui.FACE_SEMIBOLD, size_pt: 12.0, explicit_face: true },
-    })
-    let track = v.style(ui.Style {
-        bg: .Some(field_fill),
-        border_w: 1.0,
-        border: .Some(field_line),
-        radius: 8.0,
-    })
-    let seg_off = v.style(ui.Style {
-        hover_bg: .Some(field_hot),
-        color: .Some(dim),
-        hover_color: .Some(ink),
-        radius: 6.0,
-        pad: ui.Insets.xy(if compact { 8.0 } else { 10.0 }, 0.0),
-        font: ui.Font { align: .Center, face: ui.FACE_REGULAR, size_pt: 12.0, explicit_face: true },
-    })
-    let seg_on = v.style(ui.Style {
-        bg: .Some(ui.Color.from_rgb(a.look.accent, 0.18)),
-        hover_bg: .Some(ui.Color.from_rgb(a.look.accent, 0.24)),
-        pressed_bg: .Some(ui.Color.from_rgb(a.look.accent, 0.30)),
-        color: .Some(ui.Color.from_rgb(a.look.accent_text, 1.0)),
-        hover_color: .Some(ui.Color.from_rgb(a.look.accent_text, 1.0)),
-        pressed_color: .Some(ui.Color.from_rgb(a.look.accent_text, 1.0)),
-        border_w: 1.0,
-        border: .Some(ui.Color.from_rgb(a.look.accent, 0.45)),
-        hover_border: .Some(ui.Color.from_rgb(a.look.accent, 0.62)),
-        pressed_border: .Some(ui.Color.from_rgb(a.look.accent, 0.72)),
-        radius: 6.0,
-        pad: ui.Insets.xy(if compact { 8.0 } else { 10.0 }, 0.0),
-        font: ui.Font { align: .Center, face: ui.FACE_MEDIUM, size_pt: 12.0, explicit_face: true },
-    })
-    let p = a.prefs
-    let card_w = std.f32.min(492.0, std.f32.max(vp.w - 24.0, 260.0))
-    let pad_x = if compact { 14.0 } else { 20.0 }
-    let row_pad = if compact { 10.0 } else { 14.0 }
-    let head_h = if compact { 42.0 } else { 50.0 }
-    let row_h = if compact { 38.0 } else { 44.0 }
-    let body_top = if compact { 10.0 } else { 16.0 }
-    let body_bottom = if compact { 12.0 } else { 16.0 }
-    let cap_gap = if compact { 6.0 } else { 8.0 }
-    let sec_gap = if compact { 12.0 } else { 20.0 }
-    let note_gap = if compact { 6.0 } else { 8.0 }
-    v.col("settings", ui.Box { w: .Fill, h: .Fill, style: veil, align: .Center, justify: .Center }) { mut v =>
-        v.col("card", ui.Box { w: .Fixed(card_w), h: .Hug, style: sheet, gap: 0.0 }) { mut v =>
-            v.describe(0, morcego.a11y.dialog_speech(.Settings, ""))
-            v.describe_dialog()
-            v.key(.Escape, ui.Mods {}, .Forget)
-            v.key(.Char { ch: ',' }, ui.Mods { cmd: true }, .Settings)
-            v.row("top", ui.Box { w: .Fill, h: .Fixed(head_h), pad: ui.Insets { left: pad_x, top: 0.0, right: pad_x, bottom: 0.0 }, align: .Center, justify: .SpaceBetween }) { mut v =>
-                v.text("heading", "Settings", heading)
-                v.button_box("done", "Done", .Fixed(68.0), .Fixed(28.0), done, .Forget)
-            }
-            v.rect("rule", ui.Box { w: .Fill, h: .Fixed(1.0), style: rule })
-            v.col("body", ui.Box { w: .Fill, h: .Hug, gap: 0.0, pad: ui.Insets { left: pad_x, top: body_top, right: pad_x, bottom: body_bottom } }) { mut v =>
-                v.text("section_general", "General", caption)
-                v.spacer("gap_general", .Fill, .Fixed(cap_gap))
-                v.col("general", ui.Box { w: .Fill, h: .Hug, gap: 0.0, style: table }) { mut v =>
-                    let rows: Vec<(str, str, str, Vec<(str, str)>)> = [
-                        ("theme", "Appearance", match p.theme { .System => "system", .Dark => "dark", .Light => "light" },
-                            [("system", "System"), ("light", "Light"), ("dark", "Dark")]),
-                        ("keys", "Single-key shortcuts", if p.bare_keys { "On" } else { "Off" }, []),
-                        ("tap", "Trackpad haptics", if p.haptics { "On" } else { "Off" }, []),
-                        ("title", "Frequency in menu bar", if p.bar_title { "On" } else { "Off" }, []),
-                        ("air", "Airband spacing", if p.fine_air { "air833" } else { "air25" },
-                            [("air25", "25 kHz"), ("air833", "8.33 kHz")]),
-                        ("fm", "FM de-emphasis", if p.deemphasis_us == 50 { "fm50" } else { "fm75" },
-                            [("fm50", "50 µs"), ("fm75", "75 µs")]),
-                    ]
-                    for (key, name, value, choices) in rows {
-                        v.col(key, ui.Box { w: .Fill, h: .Hug, gap: 0.0 }) { mut v =>
-                            if key != "theme" { v.rect("rule", ui.Box { w: .Fill, h: .Fixed(1.0), style: rule }) }
-                            v.row("row", ui.Box { w: .Fill, h: .Fixed(row_h), pad: ui.Insets.xy(row_pad, 0.0), align: .Center, justify: .SpaceBetween }) { mut v =>
-                                v.text("label", name, row_label)
-                                if choices.is_empty() {
-                                    let lit = value == "On"
-                                    v.button_box("value", if lit { "✓" } else { "" }, .Fixed(24.0), .Fixed(24.0), if lit { check_on } else { check_off }, .Preference { key: key.clone() })
-                                    v.describe(0, "$name, $value")
-                                    v.describe_switch(lit)
-                                } else {
-                                    v.row("choices", ui.Box { w: .Hug, h: .Fixed(30.0), gap: 2.0, pad: ui.Insets.all(2.0), align: .Center, style: track }) { mut v =>
-                                        for (option, label) in choices {
-                                            let selected = option == value
-                                            v.button_box(option, label, .Fixed(if key == "theme" { 68.0 } else { 78.0 }), .Fixed(26.0), if selected { seg_on } else { seg_off }, .Preference { key: option.clone() })
-                                            v.describe(0, "$name, $label")
-                                            v.describe_radio(selected)
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-                v.spacer("gap_agent", .Fill, .Fixed(sec_gap))
-                v.text("section_agent", "Agent control", caption)
-                v.spacer("gap_modes", .Fill, .Fixed(cap_gap))
-                v.col("agent", ui.Box { w: .Fill, h: .Hug, gap: 0.0, style: table }) { mut v =>
-                    v.row("row", ui.Box { w: .Fill, h: .Fixed(row_h), pad: ui.Insets.xy(row_pad, 0.0), align: .Center, justify: .SpaceBetween }) { mut v =>
-                        v.text("label", "Access", row_label)
-                        v.row("modes", ui.Box { w: .Hug, h: .Fixed(30.0), gap: 2.0, pad: ui.Insets.xy(2.0, 2.0), align: .Center, style: track }) { mut v =>
-                            for (key, label) in [("observe", "Observe"), ("ask", "Ask"), ("copilot", "Co-Pilot")] {
-                                let selected = key == a.state.agent_policy
-                                v.button_box(key, label, .Hug, .Fixed(26.0), if selected { seg_on } else { seg_off }, .AgentMode { mode: key.clone() })
-                                v.describe_radio(selected)
-                            }
-                        }
-                    }
-                }
-                v.col("note", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets { left: 4.0, top: note_gap, right: 4.0, bottom: 0.0 } }) { mut v =>
-                    v.text("detail", match a.state.agent_policy {
-                        "observe" => "Agents can only read the radio’s status.",
-                        "ask" => "Approve each change before it happens.",
-                        _ => "Agents can tune. Take Over returns control to you.",
-                    }, detail_st)
-                }
-            }
-        }
-    }
 }
 
 priv fn inspector(a: morcego.app.App, mut v: ui.View<morcego.app.Msg>, plain: ui.StyleId, quiet: ui.StyleId) {
@@ -844,7 +694,9 @@ priv fn inspector(a: morcego.app.App, mut v: ui.View<morcego.app.Msg>, plain: ui
             v.describe_pane_title("Inspector")
             v.row("tabs", ui.Box { gap: 4.0, pad: ui.Insets.all(3.0), align: .Center, style: track }) { mut v =>
                 v.button_box("radio", if a.state.sky { "Sky" } else { "Receiver" }, .Fill, .Fixed(30.0), if a.tab == 0 { tab_on } else { tab_off }, .Tab { tab: 0 })
+                v.describe_radio(a.tab == 0)
                 v.button_box("log", "Night Log", .Fill, .Fixed(30.0), if a.tab == 1 { tab_on } else { tab_off }, .Tab { tab: 1 })
+                v.describe_radio(a.tab == 1)
                 v.button_box("close", "×", .Fixed(30.0), .Fixed(30.0), close_style, .Inspect)
                 v.describe(0, "Close Inspector")
             }
@@ -899,8 +751,8 @@ priv fn inspector(a: morcego.app.App, mut v: ui.View<morcego.app.Msg>, plain: ui
                         }
                         if a.chart.followed().is_some() { aircraft_card(a, mut v, accent, plain, quiet) }
                         else { v.text("pick", "Select an aircraft on the map.", quiet) }
-                        v.button_box("home", "Set antenna home", .Fill, .Fixed(32.0), button, .Perch)
-                        v.button_box("fit", "Refit all aircraft", .Fill, .Fixed(32.0), button, .Find)
+                        v.button_box("home", if a.chart.placing_home { "Cancel Placement" } else { "Set Antenna Home" }, .Fill, .Fixed(32.0), button, .Perch)
+                        v.button_box("fit", "Fit All Aircraft", .Fill, .Fixed(32.0), button, .Find)
                     } else {
                         v.text("station", "${morcego.app.mhz(a.here_hz())} MHz · ${morcego.dial.of(a.here_hz()).name()}", heading)
                         let source = if a.state.demo { "Demo Air" } else if a.state.showing.is_some() { "Raw recording" } else { "RTL-SDR" }
@@ -908,7 +760,7 @@ priv fn inspector(a: morcego.app.App, mut v: ui.View<morcego.app.Msg>, plain: ui
                         if a.state.playing {
                             for k in a.knobs() {
                                 v.row(k.name(), ui.Box { w: .Fill, gap: 8.0, pad: ui.Insets.xy(8.0, 0.0), align: .Center, style: knob_row }) { mut v =>
-                                    v.text_box("label", "${k.name()}  ${k.text(a.stands(k))}", .Fill, .Fixed(20.0), plain)
+                                    v.text_box("label", "${knob_name(k)}  ${k.text(a.stands(k))}", .Fill, .Fixed(20.0), plain)
                                     v.button_box("minus", "−", .Fixed(32.0), .Fixed(28.0), button, .Turn { knob: k, up: false })
                                     v.describe(0, "Decrease ${morcego.a11y.knob_label(a, k)}")
                                     v.button_box("plus", "+", .Fixed(32.0), .Fixed(28.0), button, .Turn { knob: k, up: true })
@@ -916,9 +768,9 @@ priv fn inspector(a: morcego.app.App, mut v: ui.View<morcego.app.Msg>, plain: ui
                                 }
                             }
                             v.text("stats", "${a.state.gaps} gaps · ${a.state.lost_samples} lost samples", meta)
-                            v.button_box("pause", a.fall_word(), .Fill, .Fixed(32.0), button, .PauseFall)
+                            v.button_box("pause", if a.paused_fall { "Resume Waterfall" } else { "Pause Waterfall" }, .Fill, .Fixed(32.0), button, .PauseFall)
                             toggle(mut v, a, .PauseWaterfall)
-                            v.button_box("sweep", "Echo Sweep   ⌥E", .Fill, .Fixed(32.0), button, .Echo)
+                            v.button_box("sweep", "Echo Sweep", .Fill, .Fixed(32.0), button, .Echo)
                         }
                         v.button_box("recordings", "Recordings…", .Fill, .Fixed(32.0), button, .Browse)
                     }
@@ -1233,64 +1085,6 @@ priv fn crosshair(c: morcego.chart.Chart, mut v: ui.View<morcego.app.Msg>, w: f3
     }
 }
 
-/// Asks before the sky cuts whatever is being recorded. A compact card under the header,
-/// over the whole window so a sidebar is dimmed and covered too.
-priv fn confirm(a: morcego.app.App, mut v: ui.View<morcego.app.Msg>) {
-    let vp = v.vp()
-    let ground = a.look.ground
-    let ink = a.look.ink
-    let moon = ui.Color.from_rgb(ink, 1.0)
-    let dim = ui.Color.from_rgb(a.look.dim, 1.0)
-    let accent = a.look.accent_text
-    let on_accent = ui.Color.from_rgb(ground, 1.0)
-    let sheet_tone = ui.Color.from_rgb(morcego.paint.mix(ground, ink, if a.look.day { 0.04 } else { 0.075 }), 1.0)
-    let rim = ui.Color.from_rgb(morcego.paint.mix(ground, ink, if a.look.high_contrast { 0.58 } else if a.look.day { 0.24 } else { 0.26 }), 1.0)
-    let edge = ui.Color.from_rgb(morcego.paint.mix(ground, ink, if a.look.day { 0.20 } else { 0.22 }), 1.0)
-    let raised = ui.Color.from_rgb(morcego.paint.mix(ground, ink, 0.10), 1.0)
-    let lifted = ui.Color.from_rgb(morcego.paint.mix(ground, ink, 0.17), 1.0)
-    let pushed = ui.Color.from_rgb(morcego.paint.mix(ground, ink, 0.24), 1.0)
-    let scrim_tone = if a.look.day { ui.Color.srgb(0u8, 0u8, 0u8, 0.36) } else { ui.Color.srgb(0u8, 0u8, 0u8, 0.56) }
-    let scrim = v.style(ui.Style { overlay: true, blocks_input: true, bg: .Some(scrim_tone) })
-    let sheet = v.style(ui.Style { overlay: true, blocks_input: true, bg: .Some(sheet_tone), border_w: 1.0, border: .Some(rim), radius: 14.0, shadow_blur: 32.0, shadow_dy: 12.0, shadow_alpha: 0.30 })
-    let title = v.style(ui.Style { color: .Some(moon), font: ui.Font.sized(15.0, ui.FACE_SEMIBOLD) })
-    let body = v.style(ui.Style { color: .Some(dim), font: ui.Font.sized(13.0, ui.FACE_REGULAR) })
-    let hint = v.style(ui.Style { color: .Some(dim), font: ui.Font { align: .Center, ..ui.Font.sized(11.0, ui.FACE_REGULAR) } })
-    let btn_font = ui.Font { align: .Center, ..ui.Font.sized(13.0, ui.FACE_MEDIUM) }
-    let quiet = v.style(ui.Style { bg: .Some(raised), hover_bg: .Some(lifted), pressed_bg: .Some(pushed), border_w: 1.0, border: .Some(edge), hover_border: .Some(rim), color: .Some(moon), radius: 8.0, font: btn_font })
-    let primary = v.style(ui.Style { bg: .Some(ui.Color.from_rgb(accent, 1.0)), hover_bg: .Some(ui.Color.from_rgb(morcego.paint.mix(accent, ink, 0.14), 1.0)), pressed_bg: .Some(ui.Color.from_rgb(morcego.paint.mix(accent, ink, 0.24), 1.0)), color: .Some(on_accent), radius: 8.0, font: ui.Font { align: .Center, ..ui.Font.sized(13.0, ui.FACE_SEMIBOLD) } })
-    let keep_label = "Keep recording"
-    let save_label = "Save & watch Sky"
-    let keep_w = text_w(mut v, keep_label, btn_font) + 28.0
-    let save_w = text_w(mut v, save_label, btn_font) + 28.0
-    let taping = a.state.taping.is_some()
-    let keeping = a.state.keeping.is_some()
-    let what = if taping && keeping { "both the audio recording and the raw capture" } else if taping { "the audio recording" } else { "the raw capture" }
-    let panel_w = std.f32.min(440.0, std.f32.max(vp.w - 24.0, 200.0))
-    v.stack("confirm", ui.Box { w: .Fixed(vp.w), h: .Fixed(vp.h), style: scrim }) { mut v =>
-        v.col("centre", ui.Box { w: .Fixed(vp.w), h: .Fixed(vp.h), align: .Center, pad: ui.Insets { left: 0.0, top: HEAD_H + 8.0, right: 0.0, bottom: 0.0 } }) { mut v =>
-            v.col("panel", ui.Box { w: .Fixed(panel_w), h: .Hug, gap: 12.0, pad: ui.Insets.all(18.0), style: sheet }) { mut v =>
-                v.describe(0, morcego.a11y.dialog_speech(.Confirm, "Save before watching the sky?"))
-                v.describe_dialog()
-                v.key(.Escape, ui.Mods {}, .KeepRecording)
-                v.key(.Enter, ui.Mods {}, .SaveAndSky)
-                v.key(.Char { ch: 'w' }, ui.Mods { cmd: true }, .Quit)
-                v.text("title", "Save before watching the sky?", title)
-                v.text("why", "Opening Sky will stop and save $what.", body)
-                v.row("actions", ui.Box { w: .Fill, h: .Hug, gap: 10.0, justify: .End, align: .Center }) { mut v =>
-                    v.row("keep_group", ui.Box { w: .Hug, h: .Hug, gap: 7.0, align: .Center }) { mut v =>
-                        v.button_box("keep", keep_label, .Fixed(keep_w), .Fixed(34.0), quiet, .KeepRecording)
-                        v.text("keep_key", "esc", hint)
-                    }
-                    v.row("save_group", ui.Box { w: .Hug, h: .Hug, gap: 7.0, align: .Center }) { mut v =>
-                        v.button_box("save", save_label, .Fixed(save_w), .Fixed(34.0), primary, .SaveAndSky)
-                        v.text("save_key", "return", hint)
-                    }
-                }
-            }
-        }
-    }
-}
-
 /// The selected aircraft card: crisp, surface-backed and docked so coastlines and trails
 /// never show through its words. Also drawn by the trailing inspector's Sky tab.
 pub fn aircraft_card(a: morcego.app.App, mut v: ui.View<morcego.app.Msg>, accent: ui.StyleId, plain: ui.StyleId, quiet: ui.StyleId) {
@@ -1332,18 +1126,34 @@ priv fn card_surface(k: morcego.paint.Look) -> u32 { morcego.paint.mix(k.ground,
 /// The 1 pt edge of a raised card, at least 3:1 on both ground and surface.
 priv fn card_edge(k: morcego.paint.Look) -> u32 { morcego.paint.mix(k.ground, k.ink, if k.day { 0.556 } else { 0.473 }) }
 
+priv fn knob_name(k: morcego.knobs.Knob) -> str {
+    match k { .Gain => "Gain", .Squelch => "Squelch", .Width => "Bandwidth" }
+}
+
+priv fn slider_position(stops: [i32], at: i32) -> f32 {
+    if stops.len() < 2 { return 0.0 }
+    let nearest: u64 = 0
+    for i in 1..stops.len() {
+        if (stops[i] - at).abs() < (stops[nearest] - at).abs() { nearest = i }
+    }
+    nearest.to_f32() / (stops.len() - 1).to_f32()
+}
+
 /// The knobs, in place of the keys. The one chosen stands out.
 priv fn knobs(a: morcego.app.App, mut v: ui.View<morcego.app.Msg>, chosen: morcego.knobs.Knob) {
     let vp = v.vp()
     let sw = stage_width(a, vp.w)
     let vh = vp.h
     let look = a.look
-    let panel_w = std.f32.min(288.0, std.f32.max(sw - 48.0, 220.0))
+    // The inspector floats over the right edge of narrow receivers.
+    let available = if a.inspector && !inspector_docked(a, vp.w) { sw - SIDE - 8.0 } else { sw }
+    let panel_w = std.f32.min(288.0, std.f32.max(available - 24.0, 220.0))
     let pad_x = 10.0
     let row_pad = 4.0
     let step_w = 26.0
     let row_gap = 4.0
-    let inner = std.f32.max(panel_w - 2.0 - pad_x * 2.0 - row_pad * 2.0 - step_w * 2.0 - row_gap * 2.0, 0.0)
+    let inner = panel_w - pad_x * 2.0 - row_pad * 2.0 - step_w * 2.0 - row_gap * 2.0
+    let thumb = 14.0f32
     let ink = ui.Color.from_rgb(look.ink, 1.0)
     let dim = ui.Color.from_rgb(look.dim, 1.0)
     let accent = ui.Color.from_rgb(look.accent, 1.0)
@@ -1351,7 +1161,6 @@ priv fn knobs(a: morcego.app.App, mut v: ui.View<morcego.app.Msg>, chosen: morce
     let surface = ui.Color.from_rgb(look.surface, 1.0)
     let edge = ui.Color.from_rgb(look.border, 1.0)
     let f_title = ui.Font.sized(12.5, ui.FACE_SEMIBOLD)
-    let f_hint = ui.Font { align: .Right, ..ui.Font.sized(10.0, ui.FACE_REGULAR) }
     let f_label = ui.Font.sized(11.5, ui.FACE_MEDIUM)
     let f_value = ui.Font { align: .Right, ..ui.Font.sized(11.5, ui.FACE_REGULAR) }
     let f_step = ui.Font { align: .Center, ..ui.Font.sized(13.0, ui.FACE_MEDIUM) }
@@ -1370,7 +1179,6 @@ priv fn knobs(a: morcego.app.App, mut v: ui.View<morcego.app.Msg>, chosen: morce
         overlay: true, blocks_input: true,
     })
     let title_st = v.style(ui.Style { color: .Some(ink), font: f_title })
-    let hint_st = v.style(ui.Style { color: .Some(dim), font: f_hint })
     let label_hi = v.style(ui.Style { color: .Some(accent_txt), font: f_label })
     let label_lo = v.style(ui.Style { color: .Some(ink), font: f_label })
     let value_hi = v.style(ui.Style { color: .Some(ink), font: f_value })
@@ -1385,7 +1193,10 @@ priv fn knobs(a: morcego.app.App, mut v: ui.View<morcego.app.Msg>, chosen: morce
     let track_off = v.style(ui.Style { bg: .Some(ui.Color.from_rgb(morcego.paint.mix(look.surface, look.ink, if look.day { 0.18 } else { 0.16 }), 1.0)), radius: 4.0 })
     let track_on = v.style(ui.Style { bg: .Some(ui.Color.from_rgb(morcego.paint.mix(look.surface, look.ink, if look.day { 0.24 } else { 0.22 }), 1.0)), radius: 4.0 })
     let fill_st = v.style(ui.Style { bg: .Some(accent), radius: 4.0 })
-    let thumb_st = v.style(ui.Style { bg: .Some(ink), radius: 4.0 })
+    let thumb_st = v.style(ui.Style {
+        bg: .Some(ui.Color.from_rgb(0xFFFFFF, 1.0)), border: .Some(ui.Color.from_rgb(0, 0.16)),
+        border_w: 0.5, radius: thumb / 2.0, shadow_blur: 2.0, shadow_dy: 1.0, shadow_alpha: 0.22,
+    })
     let usual_style = v.style(ui.Style {
         bg: .Some(ui.Color.from_rgb(morcego.paint.mix(look.surface, look.ink, if look.day { 0.05 } else { 0.07 }), 1.0)),
         hover_bg: .Some(ui.Color.from_rgb(morcego.paint.mix(look.surface, look.ink, if look.day { 0.10 } else { 0.12 }), 1.0)),
@@ -1402,24 +1213,24 @@ priv fn knobs(a: morcego.app.App, mut v: ui.View<morcego.app.Msg>, chosen: morce
     })
     // Floats over the lower receiver, clear of the spectrum and inside stage_width.
     v.col("knobs", ui.Box {
-        w: .Fixed(sw + sidebar_width(a, vp.w)), h: .Fixed(vh),
+        w: .Fixed(available + sidebar_width(a, vp.w)), h: .Fixed(vh),
         pad: ui.Insets { left: 0.0, top: 0.0, right: 12.0, bottom: FOOT_H },
         align: .End, justify: .End, style: layer,
     }) { mut v =>
         v.col("dials", ui.Box { w: .Fixed(panel_w), h: .Hug, pad: ui.Insets { left: pad_x, top: 10.0, right: pad_x, bottom: 8.0 }, gap: 3.0, style: card_top }) { mut v =>
             v.row("head", ui.Box { w: .Fill, h: .Fixed(18.0), align: .Center, justify: .SpaceBetween }) { mut v =>
-                v.text("title", "Receiver controls", title_st)
-                v.text("hint", "↑↓ pick · ←→ turn", hint_st)
+                v.text("title", "Receiver Controls", title_st)
             }
             for k in a.knobs() {
                 let mine = k == chosen
                 let picked = a.picked(k)
-                let label_name = match k { .Gain => "Gain", .Squelch => "Squelch", .Width => "Bandwidth" }
+                let label_name = knob_name(k)
                 let label = if picked { "${label_name} •" } else { label_name }
                 let value = k.text(a.stands(k))
-                let share = std.f32.clamp(a.share(k), 0.0, 1.0)
-                let fill_w = if share <= 0.0 { 0.0 } else { std.f32.min(inner, std.f32.max(inner * share, 4.0)) }
-                let thumb_x = std.f32.clamp(inner * share - 4.0, 0.0, std.f32.max(inner - 8.0, 0.0))
+                let stops = a.slider_stops(k)
+                let share = slider_position(stops, a.stands(k))
+                // Pointer and drawing use the same travel between thumb centres.
+                let thumb_x = (inner - thumb) * share
                 v.row(k.name(), ui.Box { w: .Fill, h: .Fixed(36.0), pad: ui.Insets.xy(row_pad, 0.0), gap: row_gap, align: .Center, style: if mine { row_on } else { row_off } }) { mut v =>
                     v.button_box("less", "−", .Fixed(step_w), .Fixed(26.0), step_style, .Turn { knob: k, up: false })
                     v.describe(0, "less ${k.name()}")
@@ -1427,16 +1238,30 @@ priv fn knobs(a: morcego.app.App, mut v: ui.View<morcego.app.Msg>, chosen: morce
                         v.on_click(.PickKnob { knob: k })
                         v.describe(0, "${morcego.a11y.knob_label(a, k)}${if picked { ", changed from usual" } else { "" }}")
                         let (at, low, high) = morcego.a11y.knob_range(a, k)
-                        v.describe_range(at, low, high)
-                        v.col("read", ui.Box { w: .Fill, gap: 4.0 }) { mut v =>
+                        v.describe_range(at, low, high, stops.len() > 1, stops.len() > 1)
+                        v.col("read", ui.Box { w: .Fill }) { mut v =>
                             v.row("words", ui.Box { w: .Fill, h: .Fixed(15.0), gap: 6.0, align: .Center, justify: .SpaceBetween }) { mut v =>
                                 v.text("k", label, if mine || picked { label_hi } else { label_lo })
                                 v.text("at", value, if mine || picked { value_hi } else { value_lo })
                             }
-                            v.stack("meter", ui.Box { w: .Fill, h: .Fixed(8.0), style: if mine { track_on } else { track_off } }) { mut v =>
-                                v.rect("fill", ui.Box { w: .Fixed(fill_w), h: .Fixed(8.0), style: fill_st })
-                                v.col("thumb", ui.Box { pad: ui.Insets { left: thumb_x, top: 0.0, right: 0.0, bottom: 0.0 } }) { mut v =>
-                                    v.rect("dot", ui.Box { w: .Fixed(8.0), h: .Fixed(8.0), style: thumb_st })
+                            v.col("slider", ui.Box { w: .Fill, h: .Fixed(18.0), justify: .Center }) { mut v =>
+                                if stops.len() > 1 {
+                                    v.on_drag(|e: ui.DragEvent| -> Option<morcego.app.Msg> {
+                                        if e.kind is .Cancel { return .None }
+                                        let x = std.f32.clamp((e.x - e.rect.x - thumb / 2.0) / (e.rect.w - thumb), 0.0, 1.0)
+                                        let ix = (x * (stops.len() - 1).to_f32()).round().to_u64()
+                                        .Some(.Adjust { knob: k, to: stops[ix], start: e.kind is .Start })
+                                    })
+                                }
+                                v.stack("meter", ui.Box { w: .Fill, h: .Fixed(thumb) }) { mut v =>
+                                    v.col("track", ui.Box { w: .Fill, h: .Fill, justify: .Center }) { mut v =>
+                                        v.row("bar", ui.Box { w: .Fill, h: .Fixed(4.0), style: if mine { track_on } else { track_off } }) { mut v =>
+                                            v.rect("fill", ui.Box { w: .Fixed(thumb_x + thumb / 2.0), h: .Fill, style: fill_st })
+                                        }
+                                    }
+                                    v.col("thumb", ui.Box { pad: ui.Insets { left: thumb_x, top: 0.0, right: 0.0, bottom: 0.0 } }) { mut v =>
+                                        v.rect("dot", ui.Box { w: .Fixed(thumb), h: .Fixed(thumb), style: thumb_st })
+                                    }
                                 }
                             }
                         }
@@ -1451,10 +1276,10 @@ priv fn knobs(a: morcego.app.App, mut v: ui.View<morcego.app.Msg>, chosen: morce
             pad: ui.Insets { left: pad_x, top: 5.0, right: pad_x, bottom: 7.0 },
             gap: 8.0, align: .Center, style: card_bottom,
         }) { mut v =>
-            v.button_box("usual", "↺ Usual", .Fill, .Fixed(28.0), usual_style, .Usual { knob: chosen })
-            v.describe(0, "reset ${chosen.name()} to its usual setting")
-            v.button_box("done", "G Done", .Fill, .Fixed(28.0), done_style, .Knobs)
-            v.describe(0, "put the knobs away")
+            v.button_box("usual", "Reset", .Fill, .Fixed(28.0), usual_style, .Usual { knob: chosen })
+            v.describe(if a.picked(chosen) { 0u8 } else { ui.DISABLED }, "Reset ${knob_name(chosen)} to its usual setting")
+            v.button_box("done", "Done", .Fill, .Fixed(28.0), done_style, .Knobs)
+            v.describe(0, "Close Receiver Controls")
         }
     }
 }
@@ -1492,8 +1317,9 @@ priv fn draw_chip(mut v: ui.View<morcego.app.Msg>, c: Chip, w: f32, h: f32, skin
     if c.off {
         v.row(c.id, ui.Box { w: .Fixed(w), h: .Fixed(h), pad: ui.Insets.xy(CHIP_PAD, 0.0), gap: CHIP_GAP, align: .Center, style: skin.off }) { mut v =>
             v.describe(0, "${c.key} ${c.verb}, unavailable")
-            v.text("k", c.key, skin.dim)
             v.text("w", c.verb, skin.dim)
+            v.spacer("gap", .Fill, .Hug)
+            v.text("k", c.key, skin.dim)
         }
         return
     }
@@ -1503,8 +1329,9 @@ priv fn draw_chip(mut v: ui.View<morcego.app.Msg>, c: Chip, w: f32, h: f32, skin
     v.row(c.id, ui.Box { w: .Fixed(w), h: .Fixed(h), pad: ui.Insets.xy(CHIP_PAD, 0.0), gap: CHIP_GAP, align: .Center, style: box }) { mut v =>
         v.on_click(c.msg.clone())
         v.describe(0, "${c.key} ${c.verb}")
-        v.text("k", c.key, kst)
         v.text("w", c.verb, vst)
+        v.spacer("gap", .Fill, .Hug)
+        v.text("k", c.key, kst)
     }
 }
 
@@ -1513,13 +1340,13 @@ priv fn main_chips(a: morcego.app.App) -> Vec<Chip> {
     let replaying = a.state.echo.is_some() || a.echo.is_some()
     let find = a.find_word()
     let find_verb = if find == "find" { "Find" } else if find == "stop" { "Stop" } else { "Hunt" }
-    let tape_verb = if a.state.taping.is_some() { "Save it" } else { "Record −8s" }
+    let tape_verb = if a.state.taping.is_some() { "Save WAV" } else { "Record WAV" }
     let out: Vec<Chip> = []
     out.push(Chip { id: "space", key: "Space", verb: if a.state.playing && !a.state.silenced() { "Mute" } else { "Listen" }, msg: .Mute, hot: a.state.silenced() })
     out.push(Chip { id: "find", key: "F", verb: find_verb, msg: .Find, hot: a.state.scanning || a.state.hunting, off: no_radio || a.state.showing.is_some() || (a.state.scanning && !a.state.hunting) })
     out.push(Chip { id: "tape", key: "S", verb: tape_verb, msg: .Tape, hot: a.state.taping.is_some(), off: no_radio })
     out.push(Chip { id: "replay", key: "R", verb: if replaying { "Live" } else { "Replay" }, msg: if replaying { .Live } else { .LatchReplay }, hot: replaying, off: no_radio || a.state.scanning })
-    out.push(Chip { id: "knobs", key: "G", verb: "Knobs", msg: .Knobs, off: no_radio })
+    out.push(Chip { id: "knobs", key: "G", verb: "Receiver Controls", msg: .Knobs, off: no_radio })
     out.push(Chip { id: "sky", key: "P", verb: if a.state.sky { "Radio" } else { "Sky" }, msg: .Sky, hot: a.state.sky })
     out.push(Chip { id: "pause", key: "W", verb: if a.paused_fall { "Resume" } else { "Freeze" }, msg: .PauseFall, hot: a.paused_fall, off: no_radio })
     out
@@ -1544,10 +1371,10 @@ priv fn commands(a: morcego.app.App, w: f32) -> Vec<Chip> {
     }
     let out = main_chips(a)
     let no_radio = !a.state.playing || a.deaf()
-    out.push(Chip { id: "name", key: "N", verb: "Name", msg: .Name, off: no_radio || a.state.demo })
-    out.push(Chip { id: "knot", key: "K", verb: "Knot", msg: .Knot, off: no_radio })
-    out.push(Chip { id: "browse", key: "O", verb: "Open", msg: .Browse })
-    out.push(Chip { id: "keep", key: "⇧S", verb: if a.keep_word() == "save raw" { "Save raw" } else { "Raw" }, msg: .Keep, hot: a.state.keeping.is_some(), off: no_radio })
+    out.push(Chip { id: "name", key: "N", verb: "Rename Station", msg: .Name, off: no_radio || a.state.demo })
+    out.push(Chip { id: "knot", key: "K", verb: if a.book.knotted(a.here_hz()) { "Unpin Station" } else { "Pin Station" }, msg: .Knot, off: no_radio })
+    out.push(Chip { id: "browse", key: "⌘O", verb: "Open Recording", msg: .Browse })
+    out.push(Chip { id: "keep", key: "⇧S", verb: if a.state.keeping.is_some() { "Save All Air" } else { "Record All Air" }, msg: .Keep, hot: a.state.keeping.is_some(), off: no_radio || a.state.showing.is_some() || a.state.scanning })
     out.push(Chip { id: "stay", key: "A", verb: if a.ear_word() == "let go" { "Let go" } else { "Also" }, msg: .Stay, hot: a.stays(a.station_hz), off: no_radio })
     out.push(Chip { id: "alone", key: "⇧A", verb: "Only this", msg: .Alone, off: no_radio || a.others().is_empty() })
     out.push(Chip { id: "up", key: "B", verb: "Next band", msg: .Cross { up: true } })
@@ -1556,8 +1383,9 @@ priv fn commands(a: morcego.app.App, w: f32) -> Vec<Chip> {
     out.push(Chip { id: "theme", key: "T", verb: "Theme", msg: .Dress })
     out.push(Chip { id: "sidebar", key: "⌘B", verb: "Sidebar", msg: .Sidebar { compact: !sidebar_fits(a, w) } })
     out.push(Chip { id: "undo", key: "⌘Z", verb: "Undo", msg: .Undo, off: a.undo.is_empty() })
-    out.push(Chip { id: "back", key: "Esc", verb: "Back", msg: .Forget })
-    out.push(Chip { id: "quit", key: "⌘Q", verb: "Quit", msg: .Quit })
+    out.push(Chip { id: "search", key: "⌘K", verb: "Search", msg: .Jump })
+    out.push(Chip { id: "settings", key: "⌘,", verb: "Settings", msg: .Settings })
+    out.push(Chip { id: "sleep", key: "⇧Space", verb: if a.state.playing { "Sleep" } else { "Wake Radio" }, msg: .Doze })
     out
 }
 
@@ -1565,7 +1393,6 @@ priv fn commands(a: morcego.app.App, w: f32) -> Vec<Chip> {
 priv fn more_sheet(a: morcego.app.App, mut v: ui.View<morcego.app.Msg>) {
     let vp = v.vp()
     let moon = ui.Color.from_rgb(a.look.ink, 1.0)
-    let dim = ui.Color.from_rgb(a.look.dim, 1.0)
     let surface = ui.Color.from_rgb(morcego.paint.mix(a.look.ground, a.look.ink, 0.08), 1.0)
     let edge = ui.Color.from_rgb(morcego.paint.mix(a.look.ground, a.look.ink, 0.24), 1.0)
     let pad = if vp.w < 360.0 || vp.h < 320.0 { 10.0 } else { 18.0 }
@@ -1573,31 +1400,29 @@ priv fn more_sheet(a: morcego.app.App, mut v: ui.View<morcego.app.Msg>) {
     let sheet_w = std.f32.min(520.0, std.f32.max(vp.w - 24.0, 160.0))
     let cols: u64 = if vp.w < 420.0 { 1 } else { 2 }
     let col_w = (sheet_w - pad * 2.0 - gap_x * (cols - 1).to_f32()) / cols.to_f32()
-    let top = std.f32.max((vp.h - 344.0) * 0.45, 12.0)
-    let scrim = v.style(ui.Style { overlay: true, blocks_input: true, bg: .Some(ui.Color.from_rgb(a.look.ground, 0.78)), pad: ui.Insets { left: (vp.w - sheet_w) / 2.0, top, right: 0.0, bottom: 0.0 } })
     let sheet_st = v.style(ui.Style { bg: .Some(surface), border_w: 1.0, border: .Some(edge), radius: 12.0, pad: ui.Insets.all(pad), shadow_blur: 24.0, shadow_dy: 8.0, shadow_alpha: 0.35 })
-    let plain = v.style(ui.Style { color: .Some(moon), font: mono() })
-    let quiet = v.style(ui.Style { color: .Some(dim), font: text_at(11.0) })
+    let plain = v.style(ui.Style { color: .Some(moon), font: title_font() })
     let skin = chip_skin(a, mut v)
     let all = commands(a, vp.w)
     let half = (all.len() + 1) / 2
     let rows = (all.len() + cols - 1) / cols
     let list_h = rows.to_f32() * CHIP_H + (rows - 1).to_f32() * 4.0
-    let room = std.f32.max(vp.h - top - 20.0 - pad * 2.0 - 20.0 - 12.0, CHIP_H)
+    let room = std.f32.max(vp.h - 24.0 - pad * 2.0 - 24.0 - 12.0, CHIP_H)
     let visible_h = std.f32.min(list_h, room)
-    v.col("more", ui.Box { w: .Fixed(vp.w), h: .Fixed(vp.h + 80.0), style: scrim }) { mut v =>
+    let scrim = v.style(ui.Style { overlay: true, blocks_input: true, bg: .Some(ui.Color.from_rgb(a.look.ground, 0.78)) })
+    v.col("more", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center, style: scrim }) { mut v =>
         // The scrim is the modal layer, so its keys are the ones that reach the window.
         v.key(.Escape, ui.Mods {}, .Forget)
+        close_key(a, mut v)
         v.key(.Char { ch: 'k' }, ui.Mods { cmd: true }, .Jump)
         v.key(.Char { ch: 'b' }, ui.Mods { cmd: true }, .Sidebar { compact: !sidebar_fits(a, vp.w) })
         v.col("sheet", ui.Box { w: .Fixed(sheet_w), h: .Hug, gap: 12.0, style: sheet_st }) { mut v =>
-            v.describe(0, "Commands")
+            v.describe(0, "Keyboard Shortcuts")
             v.describe_dialog()
             v.row("title", ui.Box { w: .Fill, gap: 8.0, align: .Center, justify: .SpaceBetween }) { mut v =>
-                v.text("h", "Commands", plain)
-                v.text("hint", "⌘K searches · Esc closes", quiet)
+                v.text("h", "Keyboard Shortcuts", plain)
                 v.button_box("close", "✕", .Fixed(26.0), .Fixed(24.0), control(a, mut v, false), .Forget)
-                v.describe(0, "Close commands")
+                v.describe(0, "Close Keyboard Shortcuts")
             }
             v.scroll("scroll", ui.Box { w: .Fill, h: .Fixed(visible_h) }) { mut v =>
                 v.row("list", ui.Box { w: .Fill, gap: gap_x, align: .Start }) { mut v =>
@@ -1625,26 +1450,6 @@ priv fn more_sheet(a: morcego.app.App, mut v: ui.View<morcego.app.Msg>) {
     } })
 }
 
-priv fn offer_keys(mut v: ui.View<morcego.app.Msg>, plain: ui.StyleId, quiet: ui.StyleId) {
-    let legs: [(str, str, str, morcego.app.Msg, str)] = [
-        ("prev", "←", "Choose", .Flip { up: false }, "choose the one before"),
-        ("next", "→", "Choose", .Flip { up: true }, "choose the next one"),
-        ("open", "Return", "Open", .Go, "open the one chosen"),
-        ("esc", "Esc", "Cancel", .Forget, "never mind"),
-    ]
-    v.row("offer-keys", ui.Box { w: .Hug, gap: 12.0, align: .Center }) { mut v =>
-        for (id, k, what, msg, say) in legs {
-            v.row(id, ui.Box { w: .Hug, gap: 8.0, align: .Center }) { mut v =>
-                v.on_click(msg.clone())
-                v.describe(0, say)
-                v.text("k", k, plain)
-                v.text("w", what, quiet)
-            }
-        }
-    }
-}
-
-/// Names on the band map, as many as fit.
 /// Every discovered station as a VoiceOver node placed where it lives on the band wire.
 priv fn wire_stations(a: morcego.app.App, mut v: ui.View<morcego.app.Msg>, w: f32, veil: ui.StyleId) {
     let band = morcego.dial.of(a.station_hz)
@@ -2078,10 +1883,6 @@ priv fn library_overlay(a: morcego.app.App, lib: morcego.library.Library, mut v:
         pad: ui.Insets.xy(6.0, 3.0),
         font: ui.Font { face: ui.FACE_TABULAR_MONO, size_pt: 9.5, align: .Center, explicit_face: true },
     })
-    let kbd = v.style(ui.Style {
-        bg: .Some(well), color: .Some(moon), border: .Some(rim), border_w: 1.0, radius: 5.0,
-        pad: ui.Insets.xy(6.0, 2.5), font: text_at(10.5),
-    })
     let done = v.style(ui.Style {
         bg: .Some(well), hover_bg: .Some(hover), pressed_bg: .Some(press_bg),
         color: .Some(moon), border: .Some(rim), hover_border: .Some(edge), border_w: 1.0, radius: 7.0,
@@ -2123,7 +1924,8 @@ priv fn library_overlay(a: morcego.app.App, lib: morcego.library.Library, mut v:
             v.describe(0, morcego.a11y.dialog_speech(.Library, "Recordings"))
             v.describe_dialog()
             let none = ui.Mods {}
-            v.key(.Escape, none, .Forget)
+            v.key(.Escape, none, .Browse)
+            close_key(a, mut v)
             v.key(.Enter, none, .Go)
             v.key(.Left, none, .Flip { up: false })
             v.key(.Right, none, .Flip { up: true })
@@ -2144,14 +1946,14 @@ priv fn library_overlay(a: morcego.app.App, lib: morcego.library.Library, mut v:
                 v.describe(0, "close the recordings library")
             }
             if live_row {
-                v.button_box("live", "Return to Live Air (Esc)", .Fill, .Fixed(if compact { 34.0 } else { 36.0 }), live, .Air)
-                v.describe(0, "return to the live air from the raw recording")
+                v.button_box("live", "Return to Live Air", .Fill, .Fixed(if compact { 34.0 } else { 36.0 }), if lib.at == 0 { live } else { done }, .Air)
+                v.describe(if lib.at == 0 { ui.SELECTED } else { 0u8 }, "Return to Live Air")
             }
             v.col("table", ui.Box { w: .Fill, h: .Fill, gap: 0.0, style: table }) { mut v =>
                 if lib.items.is_empty() {
                     v.col("empty", ui.Box { w: .Fill, h: .Fill, gap: 8.0, align: .Center, justify: .Center }) { mut v =>
                         v.text("none", "No recordings yet.", plain)
-                        v.text("how", "s records a station · shift-s records all the air", hint)
+                        v.text("how", "Close Recordings, then choose a recording format in the File menu.", hint)
                     }
                 } else {
                     v.scroll("items", ui.Box { w: .Fill, h: .Fill, gap: 0.0 }) { mut v =>
@@ -2164,6 +1966,8 @@ priv fn library_overlay(a: morcego.app.App, lib: morcego.library.Library, mut v:
                             let tag_text = if full_tag.len() > 2 { full_tag[1..tag_end].clone() } else { full_tag.clone() }
                             v.col_ix(i, ui.Box { w: .Fill, h: .Hug, gap: 0.0 }) { mut v =>
                                 v.row("row", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets.xy(row_gap, 9.0), gap: row_gap, align: .Center, style: if picked { chosen } else { row } }) { mut v =>
+                                    v.on_click(.Choose { at: i })
+                                    v.describe(if picked { ui.SELECTED } else { 0u8 }, "${item.name}, ${item.detail()}")
                                     v.rect("rail", ui.Box { w: .Fixed(2.0), h: .Fixed(18.0), style: if picked { rail_on } else { rail_off } })
                                     v.text("badge", tag_text, tag)
                                     v.col("what", ui.Box { w: .Fill, gap: 2.0 }) { mut v =>
@@ -2186,14 +1990,6 @@ priv fn library_overlay(a: morcego.app.App, lib: morcego.library.Library, mut v:
                             i += 1
                             seen += 1
                         }
-                    }
-                }
-            }
-            v.row("keys", ui.Box { w: .Fill, h: .Hug, gap: 16.0, align: .Center }) { mut v =>
-                for (k, what) in [("← →", "choose"), ("return", "open"), ("o / esc", "close")] {
-                    v.row(k, ui.Box { w: .Hug, gap: 6.0, align: .Center }) { mut v =>
-                        v.text("k", k, kbd)
-                        v.text("w", what, hint)
                     }
                 }
             }

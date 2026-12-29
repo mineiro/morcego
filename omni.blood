@@ -61,7 +61,7 @@ pub fn Command.label(c: Command, ctx: Context = Context {}) -> str {
     match c {
         .WatchSky => if ctx.sky { "Return to Radio" } else { "Watch Sky" },
         .FindStations => if ctx.sky { "Refit All Aircraft" } else if ctx.hunting { "Stop Hunting" } else if ctx.voice { "Hunt Voices" } else { "Find Stations" },
-        .OpenLibrary => "Open Library",
+        .OpenLibrary => "Open Recording…",
         .Settings => "Settings",
         .PauseWaterfall => if ctx.paused { "Resume Waterfall" } else { "Pause Waterfall" },
         .Sleep => if ctx.asleep { "Wake Radio" } else { "Sleep & Release Dongle" },
@@ -242,6 +242,7 @@ priv fn add_commands(mut found: Vec<Found>, needle: str, ctx: Context) {
         // Keep familiar queries like "sky" and "pause" working in either state.
         let rank = match_rank(label, needle)
         if rank.is_none() { rank = match_rank(c.label(), needle) }
+        if rank.is_none() && c is .OpenLibrary { rank = match_rank("Recordings Library", needle) }
         if rank is .Some(r) {
             found.push(Found { hit: Hit.Command { command: c, label }, rank: r, group: 2, order: i })
         }
@@ -320,9 +321,11 @@ pub enum Msg {
 
 /// The identity of the palette's text field when the palette is drawn in a scope named `omni`
 /// under the window frame. Focus it with `cmds.focus(morcego.omni.field_id())`.
-pub fn field_id() -> ui.Id {
-    ui.key("frame").child("omni").child("palette").child("center").child("middle").child("panel").child("search").child("query")
-}
+pub fn field_id() -> ui.Id { panel_id().child("search").child("query") }
+
+pub fn hits_id() -> ui.Id { panel_id().child("hits") }
+
+priv fn panel_id() -> ui.Id { ui.key("frame").child("omni").child("palette").child("center").child("middle").child("panel") }
 
 pub fn Omni.show(mut o: Omni, from: ui.Id, book: morcego.book.Book) {
     o.open = true
@@ -411,18 +414,6 @@ pub fn Omni.on<Host>(
     }
 }
 
-/// How many rows show at once; the selection scrolls the window when there are more.
-pub const ROWS: u64 = 8
-
-/// The visible slice `[first, last)` of `count` hits that keeps `picked` on screen.
-priv fn palette_window(picked: u64, count: u64) -> (u64, u64) {
-    if count == 0 { return (0, 0) }
-    let at = if picked >= count { count - 1 } else { picked }
-    let first = if at >= ROWS { at + 1 - ROWS } else { 0 }
-    let last = if first + ROWS < count { first + ROWS } else { count }
-    (first, last)
-}
-
 /// Cuts `text` on a UTF-8 boundary until it fits `width`, with an ellipsis if anything was lost.
 priv fn fitted<Msg>(mut v: ui.View<Msg>, text: str, font: ui.Font, width: f32) -> str {
     if width <= 0.0 { return "" }
@@ -452,8 +443,6 @@ pub fn draw(mut v: ui.View<Msg>, o: Omni, look: morcego.paint.Look) {
     let hairline = ui.Color.from_rgb(look.border, if look.high_contrast { 0.6 } else { 0.22 })
     let raised = ui.Color.from_rgb(morcego.paint.mix(look.surface, look.ink, lift), 1.0)
     let hover = ui.Color.from_rgb(morcego.paint.mix(look.surface, look.ink, soft), 1.0)
-    let key_bg = ui.Color.from_rgb(morcego.paint.mix(look.surface, look.ink, 0.07), 1.0)
-    let key_rim = ui.Color.from_rgb(look.border, if look.high_contrast { 0.7 } else { 0.32 })
     let scrim = v.style(ui.Style { overlay: true, blocks_input: true, bg: .Some(ui.Color.from_rgb(look.ground, 0.58)) })
     let clear = v.style(ui.Style { bg: .Some(ui.Color.clear()) })
     let card = v.style(ui.Style {
@@ -473,12 +462,9 @@ pub fn draw(mut v: ui.View<Msg>, o: Omni, look: morcego.paint.Look) {
     let row_font = ui.Font { face: ui.FACE_REGULAR, size_pt: 13.0, explicit_face: true }
     let tag_font = ui.Font { face: ui.FACE_REGULAR, size_pt: 11.5, tabular_digits: true, explicit_face: true }
     let hint_font = ui.Font { face: ui.FACE_REGULAR, size_pt: 11.5, explicit_face: true }
-    let key_font = ui.Font { face: ui.FACE_MEDIUM, size_pt: 10.5, align: .Center, explicit_face: true }
     let dismiss_font = ui.Font { face: ui.FACE_REGULAR, size_pt: 16.0, align: .Center, explicit_face: true }
     let field = v.style(ui.Style { bg: .Some(ui.Color.clear()), color: .Some(ink), caret_ink: .Some(accent), radius: 0.0, border_w: 0.0, font: body })
     let quiet = v.style(ui.Style { color: .Some(dim), font: hint_font })
-    let keycap = v.style(ui.Style { bg: .Some(key_bg), border_w: 1.0, border: .Some(key_rim), radius: 5.0, color: .Some(dim), font: key_font })
-    let key_ink = v.style(ui.Style { color: .Some(dim), font: key_font })
     let close_btn = v.style(ui.Style { hover_bg: .Some(hover), radius: 6.0 })
     let close_mark = v.style(ui.Style { color: .Some(dim), font: dismiss_font })
     let picked_row = v.style(ui.Style { bg: .Some(raised), hover_bg: .Some(raised), color: .Some(ink), radius: 7.0, font: row_font })
@@ -488,7 +474,7 @@ pub fn draw(mut v: ui.View<Msg>, o: Omni, look: morcego.paint.Look) {
     let none = ui.Mods {}
     let width = std.f32.min(520.0, std.f32.max(v.vp().w - 32.0, 280.0))
     let count = o.hits.len()
-    let (first, last) = palette_window(o.picked, count)
+    let height = std.f32.min(std.num.min(count, 9).to_f32() * 36.0 + 10.0, std.f32.max(46.0, v.vp().h - 88.0))
     v.stack("palette", ui.Box { w: .Fill, h: .Fill, style: scrim }, |mut v| {
         v.rect("backdrop", ui.Box { w: .Fill, h: .Fill, style: clear })
         v.on_click(.Close)
@@ -501,6 +487,7 @@ pub fn draw(mut v: ui.View<Msg>, o: Omni, look: morcego.paint.Look) {
                     v.describe(0, morcego.a11y.dialog_speech(.Omni, ""))
                     v.describe_dialog()
                     v.key(.Escape, none, .Close)
+                    v.key(.Char { ch: 'w' }, ui.Mods { cmd: true }, .Close)
                     v.key(.Enter, none, .Choose)
                     v.key(.Up, none, .Move { by: -1 })
                     v.key(.Down, none, .Move { by: 1 })
@@ -511,6 +498,8 @@ pub fn draw(mut v: ui.View<Msg>, o: Omni, look: morcego.paint.Look) {
                         v.on_key(.Down, none, .Move { by: 1 })
                         v.on_key(.Enter, none, .Choose)
                         v.on_key(.Escape, none, .Close)
+                        v.text("count", if count == 1 { "1 result" } else { "${count} results" }, quiet)
+                        v.describe_live_polite()
                         v.row("dismiss", ui.Box { w: .Fixed(24.0), h: .Fixed(24.0), align: .Center, justify: .Center, style: close_btn }, |mut v| {
                             v.on_click(.Close)
                             v.describe(0, "Close search")
@@ -523,8 +512,8 @@ pub fn draw(mut v: ui.View<Msg>, o: Omni, look: morcego.paint.Look) {
                             v.text("none", if o.query.trim().is_empty() { "type to jump" } else { "no matches" }, quiet)
                         })
                     } else {
-                        v.col("hits", ui.Box { w: .Fill, h: .Hug, gap: 2.0, pad: ui.Insets.all(6.0) }, |mut v| {
-                            for ix in first..last {
+                        v.scroll("hits", ui.Box { w: .Fill, h: .Fixed(height), gap: 2.0, pad: ui.Insets.all(6.0) }, |mut v| {
+                            for ix in 0..count {
                                 let hit = o.hits[ix].clone()
                                 let on = ix == o.picked
                                 let tag = hit.kind()
@@ -539,24 +528,6 @@ pub fn draw(mut v: ui.View<Msg>, o: Omni, look: morcego.paint.Look) {
                             }
                         })
                     }
-                    v.rect("rule_bottom", ui.Box { w: .Fill, h: .Fixed(1.0), style: v.style(ui.Style { bg: .Some(hairline) }) })
-                    v.row("foot", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets.xy(12.0, 8.0), gap: 10.0, align: .Center }, |mut v| {
-                        if width >= 420.0 {
-                            for (key_label, word) in [("↑ ↓", "Navigate"), ("↵", "Select"), ("esc", "Close")] {
-                                v.row(key_label, ui.Box { w: .Hug, h: .Hug, gap: 5.0, align: .Center }, |mut v| {
-                                    v.row("cap", ui.Box { w: .Hug, h: .Fixed(18.0), pad: ui.Insets.xy(5.0, 0.0), style: keycap, align: .Center, justify: .Center }, |mut v| {
-                                        v.text("k", key_label, key_ink)
-                                    })
-                                    v.text("word", word, quiet)
-                                })
-                            }
-                        } else {
-                            v.text("hints", "↑↓ · ↵ · esc", quiet)
-                        }
-                        v.spacer("push", .Fill, .Fixed(0.0))
-                        v.text("count", if count == 1 { "1 result" } else { "${count} results" }, quiet)
-                        v.describe_live_polite()
-                    })
                 })
                 v.spacer("right", .Fill, .Fixed(0.0))
             })
