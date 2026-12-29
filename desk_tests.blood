@@ -38,6 +38,26 @@ test "messages survive arriving in pieces" {
     assert heard(mut d, id).contains(r#""station_hz":98000000"#)
 }
 
+test "a second launch reaches only the watching receiver window" {
+    let d = Desk.new()
+    let launcher = visitor(mut d, "morcego launch")
+    let bar = visitor(mut d, "menu bar")
+    let window = visitor(mut d, morcego.screen.NAME)
+    let launch = morcego.wire.Launch { demo: true, inspector: true, sky: true, station_hz: .Some(118_008_333) }
+    tell(mut d, bar, .Watch { on: true })
+    let _ = heard(mut d, bar)
+    tell(mut d, launcher, .Raise { launch })
+    assert heard(mut d, launcher).contains("No receiver window")
+    tell(mut d, window, .Watch { on: true })
+    let _ = heard(mut d, window)
+    tell(mut d, bar, .Raise { launch })
+    assert heard(mut d, bar).contains("refused") && heard(mut d, window).is_empty()
+    tell(mut d, launcher, .Raise { launch })
+    assert std.json.decode<morcego.wire.Reply>(heard(mut d, window))? == morcego.wire.Reply.Raise { launch }
+    assert heard(mut d, bar).is_empty() && heard(mut d, launcher).contains(r#""playing":false"#)
+    assert d.want.is_none() && !d.demo
+}
+
 test "the sound lasts exactly as long as someone listens" {
     let d = Desk.new()
     let window = visitor(mut d, "window")
@@ -77,6 +97,37 @@ test "a new listener keeps the settings it doesn't mention" {
     obey(mut d)
     tell(mut d, b, listen(99_000_000))
     assert d.want == .Some(Want { device: 1, station_hz: 99_000_000, gain: .Tenths(77), deemphasis_us: 50, muted: false, width_hz: 200_000 })
+}
+
+test "de-emphasis can be 50 in Europe and stays until changed" {
+    let d = Desk.new()
+    let a = visitor(mut d, "a")
+    assert d.state().deemphasis_us == 75
+    // Without a station it is remembered for the next one.
+    tell(mut d, a, .Deemphasis { us: 50 })
+    assert heard(mut d, a).contains(r#""deemphasis_us":50"#) && d.deemphasis_us == 50
+    tell(mut d, a, listen(98_000_000))
+    assert d.want is .Some(w) && w.deemphasis_us == 50
+    obey(mut d)
+    assert d.state().deemphasis_us == 50
+    // It changes the station already playing.
+    tell(mut d, a, .Deemphasis { us: 75 })
+    assert (d.want is .Some(w) && w.deemphasis_us == 75) && d.changed
+    obey(mut d)
+    assert d.state().deemphasis_us == 75
+    // Zero is refused and changes nothing.
+    let _ = heard(mut d, a)
+    tell(mut d, a, .Deemphasis { us: 0 })
+    assert heard(mut d, a).contains("above 0") && d.deemphasis_us == 75
+    // An explicit Play is remembered after the radio goes silent.
+    tell(mut d, a, .Play { station_hz: 98_000_000, gain_tenths: .None, deemphasis_us: .Some(50), device: .None, muted: .None })
+    obey(mut d)
+    tell(mut d, a, .Stop)
+    obey(mut d)
+    assert d.want.is_none() && d.deemphasis_us == 50
+    let b = visitor(mut d, "b")
+    tell(mut d, b, .Join { station_hz: 99_000_000, muted: false })
+    assert d.want is .Some(w) && w.deemphasis_us == 50
 }
 
 test "impossible requests are refused and change nothing" {
@@ -220,6 +271,41 @@ test "a replay ends when its client lets go, leaves, or someone chooses a statio
     assert d.echo.is_none() && heard(mut d, window).contains("last 8 seconds")
 }
 
+test "a late R release cannot end another surface's replay at the exact same offset" {
+    let d = Desk.new()
+    let window = visitor(mut d, "window")
+    let panel = visitor(mut d, "panel")
+    tell(mut d, window, listen(98_000_000))
+    obey(mut d)
+    let replay = morcego.wire.Request.Replay { station_hz: 98_000_000, behind: 8_192_000 }
+    tell(mut d, window, replay)
+    tell(mut d, panel, replay)
+    tell(mut d, window, .ReleaseReplay)
+    assert d.echo.is_some()
+    tell(mut d, panel, .ReleaseReplay)
+    assert d.echo.is_none()
+    tell(mut d, panel, replay)
+    tell(mut d, window, .Live)
+    assert d.echo.is_none()
+}
+
+test "an agent finishing replay leaves a newer human replay alone; master mute ends it" {
+    let d = Desk.new()
+    let human = visitor(mut d, "window")
+    let agent = visitor(mut d, "MCP · pilot")
+    tell(mut d, human, listen(98_000_000))
+    obey(mut d)
+    tell(mut d, agent, .Replay { station_hz: 98_000_000, behind: 100_000 })
+    obey(mut d)
+    tell(mut d, human, .Replay { station_hz: 98_300_000, behind: 200_000 })
+    obey(mut d)
+    tell(mut d, agent, .Live)
+    assert d.echo is .Some(e) && e.behind == 200_000
+    tell(mut d, human, .Mute { on: true })
+    obey(mut d)
+    assert d.now.silenced() && d.now.echo.is_none() && d.now.playing
+}
+
 test "a name can't smuggle in terminal codes" {
     let d = Desk.new()
     let a = visitor(mut d, "\u{1b}]0;gotcha\u{7}Zoé ${"x".repeat(100)}")
@@ -277,21 +363,62 @@ test "joining changes nothing for the others" {
 test "everyone listening sees a recording, and whoever ends it learns where it is" {
     let d = Desk.new()
     let window = visitor(mut d, "window")
-    let other = visitor(mut d, "other")
+    let other = visitor(mut d, "panel")
     tell(mut d, other, .Record { on: true })
     assert heard(mut d, other).contains("nothing is playing")
     tell(mut d, window, listen(98_000_000))
     obey(mut d)
     let _ = heard(mut d, window)
     tell(mut d, other, .Record { on: true })
-    assert heard(mut d, window).contains(r#""by":"other""#) && heard(mut d, other).contains(r#""by":"other""#)
+    assert heard(mut d, window).contains(r#""by":"panel""#) && heard(mut d, other).contains(r#""by":"panel""#)
     tell(mut d, window, .Record { on: true })
-    assert heard(mut d, window).contains("other is already recording")
+    assert heard(mut d, window).contains("panel is already recording")
     tell(mut d, other, .Record { on: false })
     // Not before it is written.
     assert heard(mut d, other).is_empty() && d.tape.ending
     d.filed(morcego.wire.Saved { path: "/m/a.wav", seconds: 9.0, trouble: "" })
     assert heard(mut d, window).contains("/m/a.wav") && heard(mut d, other).contains("/m/a.wav")
+}
+
+test "a slice of the past is checked, saved, reported as Saved and can be revealed" {
+    let d = Desk.new()
+    let a = visitor(mut d, "window")
+    let b = visitor(mut d, "panel")
+    tell(mut d, a, .Slice { station_hz: 98_300_000, behind_from: 409_600, behind_to: 102_400, at: 0, looping: false })
+    assert heard(mut d, a).contains("nothing is playing") && d.slice.is_none()
+    tell(mut d, a, listen(98_000_000))
+    obey(mut d)
+    let _ = heard(mut d, a)
+    tell(mut d, b, listen(98_000_000))
+    obey(mut d)
+    let _ = heard(mut d, b)
+    // Backwards, too long, or off the dial.
+    tell(mut d, a, .Slice { station_hz: 98_300_000, behind_from: 102_400, behind_to: 409_600, at: 0, looping: false })
+    assert heard(mut d, a).contains("empty") && d.slice.is_none()
+    tell(mut d, a, .Slice { station_hz: 98_300_000, behind_from: 99_000_000, behind_to: 102_400, at: 0, looping: false })
+    assert heard(mut d, a).contains("last 8 seconds") && d.slice.is_none()
+    tell(mut d, a, .Slice { station_hz: 5, behind_from: 409_600, behind_to: 102_400, at: 0, looping: false })
+    assert heard(mut d, a).contains("Morcego hears") && d.slice.is_none()
+    // A good one waits for the radio.
+    tell(mut d, a, .Slice { station_hz: 98_300_000, behind_from: 409_600, behind_to: 102_400, at: 0, looping: false })
+    let .Some(job) = d.slice else { assert false; return }
+    assert job.station_hz == 98_300_000 && job.behind_from == 409_600 && job.behind_to == 102_400
+    assert d.clients[0].slicing
+    tell(mut d, b, .Slice { station_hz: 97_500_000, behind_from: 204_800, behind_to: 102_400, at: 0, looping: false })
+    assert heard(mut d, b).contains("already being saved")
+    // The radio demodulates, the helper writes, and everyone concerned hears Saved.
+    d.sliced = .Some(SliceAudio { station_hz: 98_300_000, behind_from: 409_600, behind_to: 102_400, sound: Vec.filled(4_800, 0.1) })
+    d.sliced_saved(morcego.wire.Saved { path: "/Users/a/Music/Morcego/98.3 MHz slice.wav", seconds: 0.05, trouble: "" })
+    let said_a = heard(mut d, a)
+    let said_b = heard(mut d, b)
+    assert said_a.contains(r#""is":"saved""#) && said_a.contains("98.3 MHz slice.wav")
+    assert said_b.contains(r#""is":"saved""#) && said_b.contains("98.3 MHz slice.wav")
+    assert d.now.saved is .Some(sv) && sv.path == "/Users/a/Music/Morcego/98.3 MHz slice.wav"
+    // Revealing is a request to the helper.
+    tell(mut d, a, .Reveal { path: "/Users/a/Music/Morcego/98.3 MHz slice.wav" })
+    assert d.reveal is .Some(p) && p == "/Users/a/Music/Morcego/98.3 MHz slice.wav"
+    tell(mut d, a, .Reveal { path: "" })
+    assert heard(mut d, a).contains("nothing to show")
 }
 
 test "each band keeps its own knobs, and impossible places are refused" {
@@ -316,6 +443,18 @@ test "each band keeps its own knobs, and impossible places are refused" {
     assert d.want is .Some(w) && w.gain == .Tenths(300)
     // Only what isn't as usual is kept.
     assert d.kept.len() == 1 && d.kept[0].band == "ham"
+}
+
+test "undo can restore a different band's width without touching the receiver" {
+    let d = Desk.new()
+    let a = visitor(mut d, "window")
+    tell(mut d, a, listen(98_000_000))
+    obey(mut d)
+    let before = d.want
+    tell(mut d, a, .Turn { knob: .Width, to: .Some(12_500), station_hz: .Some(146_520_000) })
+    assert d.want == before && !d.changed
+    tell(mut d, a, .Tune { station_hz: 146_520_000 })
+    assert d.want is .Some(w) && w.width_hz == 12_500
 }
 
 test "a gain asked for while starting goes along to other bands, until someone turns the knob" {
@@ -354,17 +493,46 @@ test "a raw recording takes the dongle's place, only reaches so far, and gives t
     assert d.swap && d.reel.is_none() && d.want is .Some(w) && w.station_hz == 98_000_000
 }
 
+test "Sky leaves raw playback even when the live station is outside the recording" {
+    let d = Desk.new()
+    let a = visitor(mut d, "window")
+    tell(mut d, a, listen(98_000_000))
+    obey(mut d)
+    tell(mut d, a, .Open { reel: reel() })
+    obey(mut d)
+    tell(mut d, a, .Sky { on: true, station_hz: 88_900_000 })
+    assert d.sky && d.reel.is_none()
+    tell(mut d, a, .Sky { on: false, station_hz: 0 })
+    obey(mut d)
+    assert !d.sky && d.now.station_hz == 98_000_000
+}
+
+test "the first flush identifies the two growing files without repeated notifications" {
+    let d = Desk.new()
+    let a = visitor(mut d, "window")
+    tell(mut d, a, listen(98_000_000))
+    obey(mut d)
+    tell(mut d, a, .Record { on: true })
+    tell(mut d, a, .Keep { on: true })
+    let _ = heard(mut d, a)
+    d.writing("/rec/test.wav", "/rec/test.sigmf-data")
+    let update = std.json.decode<morcego.wire.Reply>(heard(mut d, a))?
+    assert update is .State { state } && state.taping is .Some(t) && t.path == "/rec/test.wav" && state.keeping is .Some(k) && k.path == "/rec/test.sigmf-data"
+    d.writing("/rec/test.wav", "/rec/test.sigmf-data")
+    assert heard(mut d, a).is_empty()
+}
+
 test "everyone listening sees raw recording, and one at a time" {
     let d = Desk.new()
-    let a = visitor(mut d, "a")
-    let b = visitor(mut d, "b")
+    let a = visitor(mut d, "window")
+    let b = visitor(mut d, "panel")
     tell(mut d, a, listen(98_000_000))
     obey(mut d)
     let _ = heard(mut d, a)
     tell(mut d, b, .Keep { on: true })
     assert d.keep == .Some(true) && heard(mut d, a).contains("keeping")
     tell(mut d, a, .Keep { on: true })
-    assert heard(mut d, a).contains("b is already")
+    assert heard(mut d, a).contains("panel is already")
     tell(mut d, a, .Keep { on: false })
     assert d.keep == .Some(false) && heard(mut d, a).is_empty()
     d.canned(morcego.wire.Saved { path: "/m/a.sigmf-data", seconds: 9.0, trouble: "" })
@@ -381,7 +549,7 @@ test "ears stay on stations nearby, and let go of those too far away" {
     tell(mut d, a, .Ear { station_hz: 98_000_000, on: true })
     tell(mut d, a, .Ear { station_hz: 97_000_000, on: true })
     obey(mut d)
-    assert d.ears == [97_000_000, 98_000_000] && d.heard(98_000_000) == [98_000_000, 97_000_000]
+    assert d.ears == [98_000_000, 97_000_000] && d.heard(98_000_000) == [98_000_000, 97_000_000]
     d.hear(false, morcego.wire.Card { name: "ONE" }, [morcego.wire.Ear { station_hz: 97_000_000, card: morcego.wire.Card { name: "TWO" } }])
     let _ = heard(mut d, a)
     // Farther than the dongle can hear at once.
@@ -390,7 +558,7 @@ test "ears stay on stations nearby, and let go of those too far away" {
     // What was known of a station goes along when another becomes the main one.
     tell(mut d, a, .Tune { station_hz: 97_000_000 })
     obey(mut d)
-    assert d.now.card.name == "TWO" && d.now.ears.len() == 2 && d.now.ears[1].card.name == "ONE"
+    assert d.now.card.name == "TWO" && d.now.ears.len() == 2 && d.now.ears[0].card.name == "ONE" && d.now.ears[1].card.name == "TWO"
     tell(mut d, a, .Tune { station_hz: 99_500_000 })
     obey(mut d)
     assert d.ears == [98_000_000]
@@ -409,6 +577,96 @@ test "ears stay on stations nearby, and let go of those too far away" {
     let _ = heard(mut d, a)
     tell(mut d, a, .Ear { station_hz: 99_000_000, on: true })
     assert heard(mut d, a).contains("both ears")
+}
+
+
+test "ears keep their azimuth slots, memory of mute and solo, and the sky gives the flock back" {
+    let d = Desk.new()
+    let a = visitor(mut d, "a")
+    tell(mut d, a, listen(98_000_000))
+    obey(mut d)
+    tell(mut d, a, .Ear { station_hz: 98_400_000, on: true })
+    tell(mut d, a, .Ear { station_hz: 97_600_000, on: true })
+    tell(mut d, a, .Ear { station_hz: 98_800_000, on: true })
+    obey(mut d)
+    assert d.ears == [98_400_000, 97_600_000, 98_800_000]
+    assert d.spot(98_400_000).slot == 1 && d.spot(97_600_000).slot == 2 && d.spot(98_800_000).slot == 3
+    // Adding a fourth never moves the first three.
+    tell(mut d, a, .Ear { station_hz: 99_000_000, on: true })
+    obey(mut d)
+    assert d.spot(98_400_000).slot == 1 && d.spot(97_600_000).slot == 2 && d.spot(98_800_000).slot == 3 && d.spot(99_000_000).slot == 4
+    // Mute one and solo another without taking them back.
+    tell(mut d, a, .Ear { station_hz: 98_400_000, on: true, muted: .Some(true) })
+    tell(mut d, a, .Ear { station_hz: 98_800_000, on: true, solo: .Some(true) })
+    obey(mut d)
+    assert d.muted_ears == [98_400_000] && d.solo_ears == [98_800_000]
+    let state = d.state()
+    assert state.ears.len() == 4
+    assert state.ears.any({ e => e.station_hz == 98_400_000 && e.muted && !e.solo })
+    assert state.ears.any({ e => e.station_hz == 98_800_000 && e.solo && !e.muted })
+    // P once: the whole flock is suspended in sky_ears, not forgotten.
+    d.swap = false
+    tell(mut d, a, .Sky { on: true, station_hz: 0 })
+    assert d.sky && d.ears.is_empty() && d.sky_ears == [98_400_000, 97_600_000, 98_800_000, 99_000_000]
+    assert d.muted_ears.is_empty() && d.solo_ears.is_empty()
+    // P twice: the flock comes back with its slots, mute and solo intact.
+    d.swap = false
+    tell(mut d, a, .Sky { on: false, station_hz: 0 })
+    assert !d.sky && d.ears == [98_400_000, 97_600_000, 98_800_000, 99_000_000] && d.sky_ears.is_empty()
+    assert d.muted_ears == [98_400_000] && d.solo_ears == [98_800_000]
+    assert d.spot(98_400_000).slot == 1 && d.spot(97_600_000).slot == 2 && d.spot(98_800_000).slot == 3 && d.spot(99_000_000).slot == 4
+    obey(mut d)
+    let back = d.state()
+    assert back.ears.any({ e => e.station_hz == 98_400_000 && e.muted })
+    assert back.ears.any({ e => e.station_hz == 98_800_000 && e.solo })
+    // Removing one frees its slot without moving the others; a new ear takes the free slot.
+    tell(mut d, a, .Ear { station_hz: 97_600_000, on: false })
+    tell(mut d, a, .Ear { station_hz: 98_200_000, on: true })
+    assert d.spot(98_400_000).slot == 1 && d.spot(98_800_000).slot == 3 && d.spot(99_000_000).slot == 4 && d.spot(98_200_000).slot == 2
+    // Alone forgets everything.
+    tell(mut d, a, .Alone)
+    assert d.ears.is_empty() && d.muted_ears.is_empty() && d.solo_ears.is_empty() && d.spot(98_800_000).slot == 0
+}
+
+test "all eight pins have distinct positions as the main station changes" {
+    let d = Desk.new()
+    let a = visitor(mut d, "window")
+    tell(mut d, a, listen(98_000_000))
+    obey(mut d)
+    for i in 0..8u32 { tell(mut d, a, .Ear { station_hz: 98_000_000 + i * 100_000, on: true }) }
+    for hz in [98_000_000u32, 98_500_000, 98_700_000, 98_800_000] {
+        tell(mut d, a, .Tune { station_hz: hz })
+        obey(mut d)
+        let slots: Vec<u64> = [0]
+        for e in d.now.ears {
+            if e.station_hz != hz { slots.push(e.slot) }
+        }
+        slots.sort()
+        assert slots == [0, 1, 2, 3, 4, 5, 6, 7] && d.heard(hz).len() == 8
+        assert d.spot(98_200_000).slot == 2
+    }
+    assert !d.ears.contains(98_000_000)
+}
+
+test "centre mute is independent of master mute and cannot follow a stale click" {
+    let d = Desk.new()
+    let a = visitor(mut d, "window")
+    tell(mut d, a, listen(98_000_000))
+    obey(mut d)
+    tell(mut d, a, .Ear { station_hz: 98_400_000, on: true })
+    let hush = morcego.wire.Request.MuteLead { station_hz: 98_000_000, on: true }
+    tell(mut d, a, hush)
+    obey(mut d)
+    assert d.now.lead_muted && !d.now.muted && !d.now.ears[0].muted
+    tell(mut d, a, .Alone)
+    obey(mut d)
+    assert !d.now.lead_muted
+    tell(mut d, a, .Ear { station_hz: 98_400_000, on: true })
+    tell(mut d, a, hush)
+    tell(mut d, a, .Tune { station_hz: 98_100_000 })
+    tell(mut d, a, hush)
+    obey(mut d)
+    assert !d.now.lead_muted && !d.now.muted && heard(mut d, a).contains("no longer the main")
 }
 
 test "the sky takes the dongle, and any station takes it back" {
@@ -450,6 +708,22 @@ test "the sky can be the first thing asked for" {
     assert d.want.is_none()
 }
 
+test "overload crosses tell watchers once, while the middle of the hysteresis stays quiet" {
+    let d = Desk.new()
+    let a = visitor(mut d, "w")
+    tell(mut d, a, .Watch { on: true })
+    let _ = heard(mut d, a)
+    d.clipped(0.001, false)
+    assert heard(mut d, a).is_empty() && d.now.clipped == 0.001 && !d.now.overloaded
+    d.clipped(0.0025, true)
+    assert heard(mut d, a).contains(r#""overloaded":true"#)
+    for _ in 0..100u64 { d.clipped(0.001, true) }
+    assert heard(mut d, a).is_empty() && d.now.overloaded && d.now.clipped == 0.001
+    d.clipped(0.0004, false)
+    assert heard(mut d, a).contains(r#""overloaded":false"#) && heard(mut d, a).is_empty()
+    assert !d.now.overloaded
+}
+
 test "those who wait hear when a dongle is plugged in" {
     let d = Desk.new()
     let a = visitor(mut d, "a")
@@ -459,4 +733,350 @@ test "those who wait hear when a dongle is plugged in" {
     assert heard(mut d, a).contains(r#""missing":true"#)
     d.found()
     assert !d.now.missing && heard(mut d, a).contains(r#""missing":false"#)
+}
+
+test "a hunt can leave channels out, show them in state, and reset them" {
+    let d = Desk.new()
+    let a = visitor(mut d, "a")
+    tell(mut d, a, .Avoid { station_hz: 5, on: true })
+    assert heard(mut d, a).contains("Morcego hears") && d.avoided.is_empty()
+    // Remembered even while the radio is off, for the next hunt.
+    tell(mut d, a, .Avoid { station_hz: 121_500_000, on: true })
+    assert d.avoided == [121_500_000u32] && d.state().avoided == [121_500_000u32]
+    assert heard(mut d, a).contains(r#""avoided":[121500000]"#)
+    tell(mut d, a, listen(121_500_000))
+    obey(mut d)
+    let _ = heard(mut d, a)
+    tell(mut d, a, .Avoid { station_hz: 118_000_000, on: true })
+    tell(mut d, a, .Avoid { station_hz: 121_500_000, on: true })
+    obey(mut d)
+    assert d.avoided == [118_000_000, 121_500_000] && d.now.avoided == d.avoided
+    assert heard(mut d, a).contains(r#""avoided":[118000000,121500000]"#)
+    tell(mut d, a, .Avoid { station_hz: 118_000_000, on: false })
+    obey(mut d)
+    assert d.avoided == [121_500_000]
+    // Avoiding the channel the hunt landed on sends it back to sweeping at once.
+    tell(mut d, a, .Hunt { on: true })
+    obey(mut d)
+    d.caught(121_500_000)
+    obey(mut d)
+    assert d.hunt && !d.prowling && d.now.station_hz == 121_500_000 && d.now.hunting && !d.now.scanning
+    let _ = heard(mut d, a)
+    tell(mut d, a, .Avoid { station_hz: 121_500_000, on: true })
+    assert d.prowling
+    obey(mut d)
+    assert d.now.scanning && d.now.hunting && heard(mut d, a).contains(r#""avoided":[121500000]"#)
+    tell(mut d, a, .ClearAvoid)
+    obey(mut d)
+    assert d.avoided.is_empty() && d.now.avoided.is_empty() && heard(mut d, a).contains(r#""avoided":[]"#)
+    // They belong to the session, not the station: stopping keeps them until Reset.
+    tell(mut d, a, .Avoid { station_hz: 121_500_000, on: true })
+    obey(mut d)
+    d.stopped(.Some("unplugged"))
+    assert d.avoided == [121_500_000] && d.state().avoided == [121_500_000]
+    let _ = heard(mut d, a)
+    tell(mut d, a, .ClearAvoid)
+    assert d.avoided.is_empty() && d.state().avoided.is_empty()
+    assert heard(mut d, a).contains(r#""avoided":[]"#)
+}
+
+test "observe locks agents out of the tuner while status stays open" {
+    let d = Desk.new()
+    let window = visitor(mut d, "window")
+    let agent = visitor(mut d, "agent")
+    tell(mut d, window, listen(88_900_000))
+    obey(mut d)
+    let _ = heard(mut d, window)
+    tell(mut d, window, .Policy { mode: "observe" })
+    assert heard(mut d, window).contains(r#""agent_policy":"observe""#)
+    for r in [
+        listen(98_000_000), morcego.wire.Request.Scan, morcego.wire.Request.Hunt { on: true },
+        morcego.wire.Request.Sky { on: true, station_hz: 88_900_000 }, morcego.wire.Request.Mute { on: true },
+        morcego.wire.Request.Stop, morcego.wire.Request.Ear { station_hz: 97_500_000, on: true },
+        morcego.wire.Request.Turn { knob: .Gain, to: .Some(100) },
+    ] {
+        tell(mut d, agent, r)
+        assert heard(mut d, agent).contains(morcego.wire.OBSERVE_WHY) && d.want is .Some(w) && w.station_hz == 88_900_000
+    }
+    tell(mut d, agent, .Status)
+    let seen = heard(mut d, agent)
+    assert seen.contains(r#""agent_policy":"observe""#) && seen.contains(r#""station_hz":88900000"#)
+    tell(mut d, window, .Policy { mode: "copilot" })
+    assert heard(mut d, window).contains(r#""agent_policy":"copilot""#)
+    tell(mut d, agent, .Tune { station_hz: 99_100_000 })
+    assert d.want is .Some(w) && w.station_hz == 99_100_000
+}
+
+test "an agent leaves the human's station for Revert, and Take Over returns to it" {
+    let d = Desk.new()
+    let window = visitor(mut d, "window")
+    let agent = visitor(mut d, "agent")
+    let other = visitor(mut d, "other")
+    tell(mut d, window, listen(88_900_000))
+    obey(mut d)
+    let _ = heard(mut d, window)
+    tell(mut d, agent, .Tune { station_hz: 99_100_000 })
+    obey(mut d)
+    let s = d.state()
+    assert s.agent_lease_s == morcego.desk.AGENT_LEASE_S && s.prev_station_hz == 88_900_000 && s.tuned_by == "agent"
+    assert d.night.any { e => e.actor == "agent" && e.action == "tune" && e.detail.contains("99.1") }
+    let news = heard(mut d, window)
+    assert news.contains(r#""prev_station_hz":88900000"#) && news.contains(r#""agent_lease_s":600"#)
+    // Sky also keeps the human's station under the agent's lease.
+    tell(mut d, agent, .Sky { on: true, station_hz: 99_100_000 })
+    obey(mut d)
+    assert d.sky && d.state().prev_station_hz == 88_900_000 && d.state().agent_lease_s == morcego.desk.AGENT_LEASE_S
+    // A human Take Over without revert keeps the agent's station but ends the lease.
+    tell(mut d, window, .TakeOver { revert: false })
+    let quick = heard(mut d, window)
+    assert quick.contains(r#""agent_lease_s":0"#) && quick.contains(r#""tuned_by":"window""#)
+    assert d.state().prev_station_hz == 0 && d.sky && d.want is .Some(w) && w.station_hz == 99_100_000
+    // The human moves to 88.9 and another agent takes it to 100.1, then one-click Revert returns to 88.9.
+    tell(mut d, window, .Tune { station_hz: 88_900_000 })
+    obey(mut d)
+    assert !d.sky && d.state().station_hz == 88_900_000 && d.state().agent_lease_s == 0.0
+    tell(mut d, other, .Tune { station_hz: 100_100_000 })
+    obey(mut d)
+    assert d.state().prev_station_hz == 88_900_000 && d.state().agent_lease_s > 0.0
+    tell(mut d, window, .TakeOver { revert: true })
+    obey(mut d)
+    let back = d.state()
+    assert back.station_hz == 88_900_000 && back.agent_lease_s == 0.0 && back.prev_station_hz == 0 && back.tuned_by == "window"
+    assert d.want is .Some(w) && w.station_hz == 88_900_000 && !d.sky
+    assert d.night.any { e => e.actor == "window" && e.action == "take_over" && e.detail.contains("88.9") }
+}
+
+test "taking over a temporary Sky watch keeps it open past the agent's timer and disconnect" {
+    let d = Desk.new()
+    let window = visitor(mut d, "window")
+    let agent = visitor(mut d, "MCP · observer")
+    tell(mut d, window, .Watch { on: true })
+    tell(mut d, agent, .Sky { on: true, station_hz: 88_900_000 })
+    obey(mut d)
+    assert d.sky && d.state().listeners == 1
+    tell(mut d, window, .TakeOver { revert: false })
+    tell(mut d, agent, .Sky { on: false, station_hz: 88_900_000 })
+    d.leave(agent)
+    assert d.sky && d.want.is_some() && d.state().listeners == 1 && d.agent_lease_s == 0.0
+    tell(mut d, window, .Sky { on: false, station_hz: 88_900_000 })
+    assert !d.sky
+}
+
+test "a human touching the tuner ends an agent lease at once" {
+    let d = Desk.new()
+    let window = visitor(mut d, "window")
+    let agent = visitor(mut d, "agent")
+    tell(mut d, window, listen(88_900_000))
+    obey(mut d)
+    tell(mut d, agent, .Tune { station_hz: 99_100_000 })
+    obey(mut d)
+    assert d.state().agent_lease_s > 0.0
+    tell(mut d, window, .Tune { station_hz: 88_900_000 })
+    obey(mut d)
+    assert d.state().agent_lease_s == 0.0 && d.state().prev_station_hz == 0 && d.state().tuned_by == "window"
+}
+
+test "Ask binds each decision to one request and waits for the applied station" {
+    let d = Desk.new()
+    let human = visitor(mut d, "window")
+    let agent = visitor(mut d, "MCP · human")
+    let other = visitor(mut d, "MCP · visitor")
+    tell(mut d, human, .Policy { mode: "ask" })
+    tell(mut d, human, .Watch { on: true })
+    tell(mut d, agent, .Watch { on: true })
+    let _ = heard(mut d, agent)
+    tell(mut d, agent, listen(88_900_000))
+    let first = d.state().agent_request_id
+    assert first != 0 && d.want.is_none() && heard(mut d, agent).is_empty()
+    assert heard(mut d, human).contains("tune 88.9 MHz")
+    tell(mut d, other, .Decide { id: first, allow: true })
+    assert heard(mut d, other).contains("Only a person")
+    tell(mut d, other, listen(99_100_000))
+    assert heard(mut d, other).contains("awaiting approval")
+    tell(mut d, human, .Decide { id: first, allow: false })
+    assert heard(mut d, agent).contains("not approved") && d.want.is_none()
+    tell(mut d, agent, listen(99_100_000))
+    let next = d.state().agent_request_id
+    assert next > first
+    tell(mut d, human, .Decide { id: first, allow: true })
+    assert d.state().agent_request_id == next && d.want.is_none()
+    let _ = heard(mut d, agent)
+    tell(mut d, human, .Decide { id: next, allow: true })
+    assert d.state().agent_request_id == 0 && heard(mut d, agent).is_empty()
+    obey(mut d)
+    assert heard(mut d, agent).contains(r#""station_hz":99100000"#)
+    assert d.state().agent_by == "MCP · human"
+    tell(mut d, agent, .Mute { on: true })
+    assert d.state().agent_request_id > next && !d.state().muted
+    d.elapse(24.99)
+    assert d.state().agent_request_id > next
+    d.elapse(0.02)
+    assert d.state().agent_request_id == 0 && heard(mut d, agent).contains("not approved")
+    d.elapse(575.0)
+    assert d.state().agent_lease_s == 0.0 && d.state().agent_by.is_empty()
+}
+
+test "Ask cancels disconnected, preempted and policy-revoked requests" {
+    let d = Desk.new()
+    let human = visitor(mut d, "window")
+    let agent = visitor(mut d, "MCP · pilot")
+    tell(mut d, human, listen(88_900_000))
+    obey(mut d)
+    tell(mut d, human, .Policy { mode: "ask" })
+    tell(mut d, agent, .Stop)
+    tell(mut d, human, .Mute { on: true })
+    obey(mut d)
+    assert d.state().muted && d.state().agent_request_id == 0 && heard(mut d, agent).contains("not approved")
+    tell(mut d, agent, .Stop)
+    let lost = d.state().agent_request_id
+    d.leave(agent)
+    tell(mut d, human, .Decide { id: lost, allow: true })
+    assert d.state().agent_request_id == 0 && d.want.is_some()
+    let other = visitor(mut d, "MCP · window")
+    tell(mut d, other, .Tune { station_hz: 96_900_000 })
+    tell(mut d, human, .Policy { mode: "observe" })
+    assert heard(mut d, other).contains("not approved") && d.state().agent_request_id == 0
+    tell(mut d, other, .Policy { mode: "copilot" })
+    assert heard(mut d, other).contains("Only a person") && d.state().agent_policy == "observe"
+    tell(mut d, other, .Demo { on: true })
+    assert !d.demo && heard(mut d, other).contains(morcego.wire.OBSERVE_WHY)
+}
+
+test "Sky waits for the requesting listener to save every active recording" {
+    let d = Desk.new()
+    let bar = visitor(mut d, "panel")
+    let win = visitor(mut d, "window")
+    tell(mut d, bar, listen(88_900_000))
+    obey(mut d)
+    tell(mut d, bar, .Record { on: true })
+    tell(mut d, bar, .Keep { on: true })
+    let sky = morcego.wire.Request.Sky { on: true, station_hz: 88_900_000 }
+    tell(mut d, win, sky)
+    assert !d.sky && !d.tape.ending && heard(mut d, win).contains("Save the recording")
+    tell(mut d, win, .Record { on: false })
+    tell(mut d, win, sky)
+    assert !d.sky && heard(mut d, win).contains("Save the recording")
+    tell(mut d, win, .Keep { on: false })
+    tell(mut d, bar, sky)
+    assert !d.sky && heard(mut d, bar).contains("Save the recording")
+    tell(mut d, win, sky)
+    assert d.sky
+}
+
+test "agents cannot start or save recordings, even with a grant" {
+    let d = Desk.new()
+    let human = visitor(mut d, "window")
+    let agent = visitor(mut d, "MCP · pilot")
+    tell(mut d, human, listen(88_900_000))
+    obey(mut d)
+    for mode in ["copilot", "ask"] {
+        tell(mut d, human, .Policy { mode: mode.clone() })
+        for r in [morcego.wire.Request.Record { on: true }, .Keep { on: true }, .Slice { station_hz: 88_900_000, behind_from: 409_600, behind_to: 102_400, at: 0, looping: false }, .Quit] {
+            tell(mut d, agent, r)
+            assert heard(mut d, agent).contains("Only a person") && !d.quit && d.pending.is_none()
+            assert d.now.taping.is_none() && d.now.keeping.is_none() && d.slice.is_none()
+        }
+    }
+}
+
+test "ear undo keeps free stereo slots, and removing a channel leaves IQ capture alone" {
+    let d = Desk.new()
+    let human = visitor(mut d, "window")
+    let agent = visitor(mut d, "MCP · pilot")
+    tell(mut d, human, listen(88_900_000))
+    obey(mut d)
+    tell(mut d, human, .Ear { station_hz: 89_100_000, on: true, slot: 3, muted: .Some(true) })
+    tell(mut d, human, .Ear { station_hz: 89_300_000, on: true, slot: 3, solo: .Some(true) })
+    tell(mut d, human, .Ear { station_hz: 89_500_000, on: true, slot: std.u64.MAX })
+    obey(mut d)
+    assert d.spot(89_100_000).slot == 3 && d.spot(89_100_000).muted
+    assert d.spot(89_300_000).slot == 1 && d.spot(89_300_000).solo && d.spot(89_500_000).slot == 2
+    tell(mut d, human, .Keep { on: true })
+    tell(mut d, agent, .Ear { station_hz: 89_100_000, on: false })
+    assert !d.ears.contains(89_100_000) && d.now.keeping.is_some()
+}
+
+test "an agent cannot interrupt a recording by stopping, scanning or retuning" {
+    for raw in [false, true] {
+        let d = Desk.new()
+        let human = visitor(mut d, "window")
+        let agent = visitor(mut d, "MCP · pilot")
+        tell(mut d, human, listen(88_900_000))
+        obey(mut d)
+        tell(mut d, human, if raw { .Keep { on: true } } else { .Record { on: true } })
+        for r in [morcego.wire.Request.Stop, .Tune { station_hz: 96_900_000 }, .Scan, .Sky { on: true, station_hz: 98_000_000 }, .Hunt { on: true }, .Ear { station_hz: 90_400_000, on: true }, .Record { on: false }, .Keep { on: false }] {
+            tell(mut d, agent, r)
+            assert heard(mut d, agent).contains("user is recording")
+            assert d.want is .Some(w) && w.station_hz == 88_900_000 && !d.sky && !d.scan && !d.hunt
+        }
+        assert d.now.taping.is_some() != raw && d.now.keeping.is_some() == raw
+    }
+}
+
+test "demo air is shared, leaves the dongle probe running, and never switches on its own" {
+    let d = Desk.new()
+    let a = visitor(mut d, "a")
+    tell(mut d, a, .Watch { on: true })
+    tell(mut d, a, listen(98_000_000))
+    d.stopped(.Some("no dongle"), true)
+    let _ = heard(mut d, a)
+    assert !d.dongle_ready()
+    tell(mut d, a, .Demo { on: true })
+    let started = heard(mut d, a)
+    assert d.demo && d.now.demo && started.contains(r#""demo":true"#)
+    // Still missing, so the helper keeps looking for a real dongle while the demo plays.
+    assert d.now.missing && !d.dongle_ready()
+    // One is plugged in. The desk says so, but keeps Demo Air running for whoever is listening.
+    d.found()
+    let found = heard(mut d, a)
+    assert d.dongle_ready() && d.now.demo && found.contains(r#""demo":true"#) && found.contains(r#""missing":false"#)
+    tell(mut d, a, .Demo { on: false })
+    assert !d.demo && !d.now.demo && heard(mut d, a).contains(r#""demo":false"#)
+    // Asking for the state that is already true just answers.
+    tell(mut d, a, .Demo { on: false })
+    assert heard(mut d, a).contains(r#""demo":false"#)
+}
+
+test "Demo Air keeps its own knobs, excluded channels and eight seconds of audio" {
+    let d = Desk.new()
+    let a = visitor(mut d, "window")
+    tell(mut d, a, listen(98_300_000))
+    obey(mut d)
+    tell(mut d, a, .Turn { knob: .Gain, to: .Some(270) })
+    tell(mut d, a, .Avoid { station_hz: 118_700_000, on: true })
+    obey(mut d)
+    let old = d.kept.clone()
+    assert !old.is_empty()
+    d.tape.push([0.1, 0.2])
+    tell(mut d, a, .Demo { on: true })
+    obey(mut d)
+    assert d.state().station_hz == 88_900_000 && d.kept.is_empty() && d.state().avoided.is_empty()
+    d.tape.start("demo")
+    assert d.tape.fresh.is_empty()
+    d.tape.stop()
+    tell(mut d, a, .Turn { knob: .Gain, to: .Some(300) })
+    tell(mut d, a, .Avoid { station_hz: 119_100_000, on: true })
+    tell(mut d, a, .Demo { on: false })
+    obey(mut d)
+    assert !d.demo && d.kept == old && d.state().avoided == [118_700_000u32]
+    assert d.state().station_hz == 98_300_000
+}
+
+test "Live, disconnect and tuning cancel a queued loop before the audio thread picks it up" {
+    let d = Desk.new()
+    let window = visitor(mut d, "window")
+    let panel = visitor(mut d, "panel")
+    tell(mut d, window, listen(98_300_000))
+    obey(mut d)
+    let job = morcego.wire.Request.Slice { station_hz: 98_300_000, behind_from: 400_000, behind_to: 80_000, at: 500_000, looping: true }
+    tell(mut d, panel, job)
+    assert d.looping && d.echo.is_some() && d.slice.is_some()
+    tell(mut d, window, .Live)
+    assert !d.looping && d.echo.is_none() && d.slice.is_none()
+    tell(mut d, panel, job)
+    d.leave(panel)
+    assert !d.looping && d.echo.is_none() && d.slice.is_none()
+    tell(mut d, window, job)
+    tell(mut d, window, .Tune { station_hz: 98_700_000 })
+    assert !d.looping && d.echo.is_none() && d.slice.is_none()
 }

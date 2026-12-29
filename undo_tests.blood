@@ -1,0 +1,126 @@
+namespace morcego.undo
+
+priv fn ear(hz: u32) -> morcego.wire.Ear { morcego.wire.Ear { station_hz: hz } }
+
+test "the menu names the latest thing to take back" {
+    let h = History {}
+    assert h.is_empty() && h.len() == 0 && h.peek_label().is_none() && h.menu_label().is_none()
+    h.push(Action.Rename { hz: 88_900_000, old_name: "MANIA", was_knotted: false })
+    assert h.len() == 1 && !h.is_empty()
+    assert h.peek_label() == .Some("Rename 88.9") && h.menu_label() == .Some("Undo Rename 88.9")
+    h.push(Action.Knot { hz: 121_500_000, was_knotted: true })
+    assert h.peek_label() == .Some("Knot 121.5")
+    h.push(Action.Knob { knob: .Gain, old_val: .Some(300), station_hz: 88_900_000 })
+    assert h.peek_label() == .Some("Turn gain")
+    h.push(Action.RemoveEar { ear: ear(146_520_000) })
+    assert h.peek_label() == .Some("Remove ear 146.52")
+    h.push(Action.ClearEars { ears: [ear(121_500_000)] })
+    assert h.peek_label() == .Some("Clear ears")
+    h.push(Action.MoveHome { old_lat: 1.0, old_lon: 2.0, was_settled: false })
+    assert h.peek_label() == .Some("Move home") && h.menu_label() == .Some("Undo Move home")
+}
+
+test "history takes back the latest first and keeps the last 32" {
+    let h = History {}
+    assert h.pop().is_none()
+    for i in 1..=40 { h.push(Action.Knot { hz: i.to_u32() * 1_000_000, was_knotted: false }) }
+    assert h.len() == MOST_ACTIONS && MOST_ACTIONS == 32
+    // Pushing 40 drops the oldest 8, so the oldest left is 40 - 32 + 1 = 9.
+    let want: u32 = 40
+    while want >= 9 {
+        assert h.pop() == .Some(Action.Knot { hz: want * 1_000_000, was_knotted: false })
+        want -= 1
+    }
+    assert h.pop().is_none() && h.is_empty()
+}
+
+test "clearing history forgets everything" {
+    let h = History {}
+    h.push(Action.Knot { hz: 88_900_000, was_knotted: false })
+    h.push(Action.Knot { hz: 101_300_000, was_knotted: true })
+    h.clear()
+    assert h.is_empty() && h.peek_label().is_none() && h.pop().is_none()
+}
+
+test "taking back a rename restores the name and the knot exactly" {
+    let b = morcego.book.Book {}
+    let _ = b.learn(88_900_000, "MANIA FM")
+    b.call(88_900_000, "home")
+    let had = b.nickname(88_900_000)
+    let bound = b.knotted(88_900_000)
+    b.call(88_900_000, "kitchen")
+    assert b.nickname(88_900_000) == "kitchen"
+    restore_book(mut b, Action.Rename { hz: 88_900_000, old_name: had, was_knotted: bound })
+    assert b.nickname(88_900_000) == "home" && b.knotted(88_900_000)
+    // Taking back a first name removes it and leaves knots as they were before the naming.
+    restore_book(mut b, Action.Rename { hz: 88_900_000, old_name: "", was_knotted: true })
+    assert b.nickname(88_900_000) == "" && b.knotted(88_900_000) && b.name(88_900_000) == "MANIA FM"
+    restore_book(mut b, Action.Rename { hz: 88_900_000, old_name: "", was_knotted: false })
+    assert !b.knotted(88_900_000)
+}
+
+test "taking back a knot puts it back the way it was" {
+    let b = morcego.book.Book {}
+    restore_book(mut b, Action.Knot { hz: 121_500_000, was_knotted: true })
+    assert b.knotted(121_500_000)
+    restore_book(mut b, Action.Knot { hz: 121_500_000, was_knotted: true })
+    assert b.knotted(121_500_000)
+    restore_book(mut b, Action.Knot { hz: 121_500_000, was_knotted: false })
+    assert !b.knotted(121_500_000)
+    // A rename left alone by a knot action.
+    assert b.nickname(121_500_000) == ""
+}
+
+test "taking back a knob puts that band back where it was" {
+    let p = morcego.knobs.Picks { gain: .Some(350), squelch: .None, width: .Some(16_000) }
+    restore_knob(mut p, Action.Knob { knob: .Gain, old_val: .Some(300), station_hz: 88_900_000 })
+    assert p.gain == .Some(300) && p.squelch == .None && p.width == .Some(16_000)
+    restore_knob(mut p, Action.Knob { knob: .Width, old_val: .None, station_hz: 121_500_000 })
+    assert p.width == .None && p.gain == .Some(300)
+    restore_knob(mut p, Action.Knob { knob: .Squelch, old_val: .Some(12), station_hz: 121_500_000 })
+    assert p.squelch == .Some(12) && p.gain == .Some(300) && p.width == .None
+    // Other actions leave the knobs alone.
+    restore_knob(mut p, Action.Knot { hz: 88_900_000, was_knotted: false })
+    assert p.squelch == .Some(12) && p.gain == .Some(300) && p.width == .None
+}
+
+test "taking back cleared ears brings them all back without duplicates" {
+    let ears: Vec<morcego.wire.Ear> = [ear(146_520_000)]
+    restore_ears(mut ears, Action.ClearEars { ears: [ear(121_500_000), ear(146_520_000), ear(156_800_000)] })
+    assert ears == [ear(146_520_000), ear(121_500_000), ear(156_800_000)]
+    restore_ears(mut ears, Action.RemoveEar { ear: morcego.wire.Ear { station_hz: 121_500_000, muted: true } })
+    assert ears == [ear(146_520_000), ear(121_500_000), ear(156_800_000)]
+    ears.clear()
+    restore_ears(mut ears, Action.RemoveEar { ear: ear(121_500_000) })
+    assert ears == [ear(121_500_000)]
+    restore_ears(mut ears, Action.Knot { hz: 88_900_000, was_knotted: false })
+    assert ears == [ear(121_500_000)]
+}
+
+test "taking back a move home puts the bat back where he was" {
+    let c = morcego.chart.Chart.new()
+    c.home = (38.72, -9.14)
+    c.settled = false
+    c.unsaved = false
+    let action = Action.MoveHome { old_lat: c.home.0, old_lon: c.home.1, was_settled: c.settled }
+    c.home = (51.5, -0.12)
+    c.settled = true
+    restore_chart(mut c, action)
+    assert c.home == (38.72, -9.14) && !c.settled && c.unsaved
+    restore_chart(mut c, Action.Knot { hz: 88_900_000, was_knotted: false })
+    assert c.home == (38.72, -9.14)
+}
+
+test "undone says what changed back" {
+    assert Action.Rename { hz: 88_900_000, old_name: "", was_knotted: true }.undone() == "88.9 has lost its name."
+    assert Action.Rename { hz: 88_900_000, old_name: "home", was_knotted: false }.undone() == "88.9 is home."
+    assert Action.Knot { hz: 121_500_000, was_knotted: true }.undone() == "121.5 tied to the wire."
+    assert Action.Knot { hz: 121_500_000, was_knotted: false }.undone() == "121.5 untied."
+    assert Action.Knob { knob: .Gain, old_val: .None, station_hz: 88_900_000 }.undone() == "gain back to usual."
+    assert Action.Knob { knob: .Gain, old_val: .Some(300), station_hz: 88_900_000 }.undone() == "gain back to 30.0 dB."
+    assert Action.Knob { knob: .Width, old_val: .Some(16_000), station_hz: 121_500_000 }.undone() == "width back to 16 kHz."
+    assert Action.RemoveEar { ear: ear(146_520_000) }.undone() == "one ear is back on 146.52."
+    assert Action.ClearEars { ears: [ear(121_500_000)] }.undone() == "the ear is back."
+    assert Action.ClearEars { ears: [ear(121_500_000), ear(146_520_000)] }.undone() == "the ears are back."
+    assert Action.MoveHome { old_lat: 0.0, old_lon: 0.0, was_settled: true }.undone() == "the bat is back where he was."
+}

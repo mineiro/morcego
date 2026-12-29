@@ -1,0 +1,108 @@
+/// The frequency ruler, current-frequency badge and spectrum dB shelf.
+namespace morcego.screen
+
+priv const SCALE_EDGE: f32 = 6.0
+priv const SCALE_GAP: f32 = 8.0
+priv const SCALE_BADGE_H: f32 = 18.0
+
+priv fn scale_fits(taken: Vec<(f32, f32)>, left: f32, right: f32, gap: f32) -> bool {
+    taken.all({ t => right <= t.0 - gap || left >= t.1 + gap })
+}
+
+priv fn scale_tick_font() -> ui.Font {
+    ui.Font { face: ui.FACE_TABULAR_MONO, size_pt: 10.5, explicit_face: true }
+}
+
+priv fn scale_word_font() -> ui.Font {
+    ui.Font { face: ui.FACE_TABULAR_MONO, size_pt: 11.0, explicit_face: true }
+}
+
+priv fn scale_db_font() -> ui.Font {
+    ui.Font { face: ui.FACE_TABULAR_MONO, size_pt: 10.0, explicit_face: true }
+}
+
+/// Draws inside the stage stack: `ruler_y` is the top of the ruler strip, and `w` its width.
+pub fn scale(a: morcego.app.App, mut v: ui.View<morcego.app.Msg>, ruler_y: f32, w: f32) {
+    let tick_font = scale_tick_font()
+    let word_font = scale_word_font()
+    let db_font = scale_db_font()
+    let quiet = v.style(ui.Style { color: .Some(ui.Color.from_rgb(a.look.dim, 1.0)), font: tick_font })
+    let pointed_style = v.style(ui.Style { color: .Some(ui.Color.from_rgb(a.look.ink, 1.0)), font: word_font })
+    let db_style = v.style(ui.Style { bg: .Some(ui.Color.from_rgb(a.look.ground, 0.9)), color: .Some(ui.Color.from_rgb(a.look.dim, 1.0)), font: db_font })
+    let badge_fill = v.style(ui.Style { bg: .Some(ui.Color.from_rgb(a.look.accent, 1.0)), radius: 4.0 })
+    let badge_word = v.style(ui.Style { color: .Some(ui.Color.from_rgb(a.look.ground, 1.0)), font: word_font })
+
+    let taken: Vec<(f32, f32)> = []
+    let here = morcego.app.mhz(a.here_hz())
+    let badge_w = v.measure_text(here, word_font) + 12.0
+    let bat_x = (a.view.across(a.bat_hz) * w.to_f64()).to_f32()
+    let badge_left = std.f32.clamp(bat_x - badge_w / 2.0, SCALE_EDGE, std.f32.max(w - badge_w - SCALE_EDGE, SCALE_EDGE))
+    let badge_right = badge_left + badge_w
+    taken.push((badge_left, badge_right))
+
+    // The dB shelf is placed by the same geometry as the signal dots and the squelch line.
+    // On a voice band, keep any label that would run under the squelch tag out of its way.
+    let sql_at = a.has_squelch()
+    let sql_label = squelch_text(a.stands(.Squelch))
+    let sql_w = std.text.str_width(sql_label).to_f32() * 7.6 + 18.0
+    let sql_left = std.f32.max(w - sql_w - 10.0, 6.0)
+    let sql_y = morcego.paint.squelch_y(a.stands(.Squelch), a.layout)
+    let sql_top = std.f32.clamp(sql_y - 10.0, 2.0, a.layout.spec_h - 22.0)
+    let db_left = 12.0
+    let db_ceiling = std.f32.max(a.layout.spec_h - 14.0, 2.0)
+    let di: u64 = 0
+    let compact = (morcego.paint.squelch_y(10, a.layout) - morcego.paint.squelch_y(20, a.layout)) < 14.0
+    for db in [40i32, 30, 20, 10] {
+        if compact && db % 20 != 0 { continue }
+        let db_text = if db == 40 { "40 dB" } else { "$db" }
+        let tw = v.measure_text(db_text, db_font)
+        let top = std.f32.clamp(morcego.paint.squelch_y(db, a.layout) - 6.0, 2.0, db_ceiling)
+        let hits_sql = sql_at && db_left + tw + SCALE_GAP > sql_left && db_left < sql_left + sql_w + SCALE_GAP && top + 12.0 + SCALE_GAP > sql_top && top < sql_top + 20.0 + SCALE_GAP
+        if !hits_sql {
+            v.col_ix(6000 + di, ui.Box { pad: ui.Insets { left: db_left, top, right: 0.0, bottom: 0.0 } }) { mut v =>
+                v.text("db", db_text, db_style)
+            }
+        }
+        di += 1
+    }
+
+    // The pointer takes precedence over regular ticks, including fractional airband channels.
+    if a.pointed_hz is .Some(hz) {
+        let point_text = morcego.app.mhz(hz)
+        let tw = v.measure_text(point_text, word_font)
+        let x = (a.view.across(hz.to_f64()) * w.to_f64()).to_f32()
+        let left = std.f32.clamp(x - tw / 2.0, SCALE_EDGE, std.f32.max(w - tw - SCALE_EDGE, SCALE_EDGE))
+        let right = left + tw
+        if right <= badge_left - SCALE_GAP || left >= badge_right + SCALE_GAP {
+            v.col_ix(6150, ui.Box { pad: ui.Insets { left, top: ruler_y + 2.0, right: 0.0, bottom: 0.0 } }) { mut v =>
+                v.text("at", point_text, pointed_style)
+            }
+            taken.push((left, right))
+        }
+    }
+    // Thin regular ticks, measured against the badge, the pointer readout, and each other.
+    let step = morcego.band.ruler_step(a.view.span)
+    let mark = (a.view.lo / step).ceil() * step
+    let i: u64 = 0
+    while mark < a.view.lo + a.view.span {
+        let tick_text = morcego.dial.mhz(mark.round().to_u32())
+        let tw = v.measure_text(tick_text, tick_font)
+        let x = (a.view.across(mark) * w.to_f64()).to_f32()
+        let left = x - tw / 2.0
+        let right = left + tw
+        if left >= SCALE_EDGE && right <= w - SCALE_EDGE && scale_fits(taken, left, right, SCALE_GAP) {
+            v.col_ix(6050 + i, ui.Box { pad: ui.Insets { left, top: ruler_y + 3.0, right: 0.0, bottom: 0.0 } }) { mut v =>
+                v.text("at", tick_text, quiet)
+            }
+            taken.push((left, right))
+        }
+        mark += step
+        i += 1
+    }
+
+    v.col_ix(6160, ui.Box { pad: ui.Insets { left: badge_left, top: ruler_y + 1.0, right: 0.0, bottom: 0.0 } }) { mut v =>
+        v.row("badge", ui.Box { w: .Fixed(badge_w), h: .Fixed(SCALE_BADGE_H), style: badge_fill, align: .Center, justify: .Center }) { mut v =>
+            v.text("hz", here, badge_word)
+        }
+    }
+}

@@ -8,6 +8,11 @@ pub struct Options {
     pub station_hz: Option<u32>
     /// Start with the sky.
     pub sky: bool = false
+    pub demo: bool = false
+    pub inspector: bool = false
+    pub settings: bool = false
+    pub resting: bool = false
+    pub compact: bool = false
     /// Save a picture here after `after_s` seconds, then close.
     pub screenshot: Option<str>
     pub after_s: u32
@@ -15,11 +20,49 @@ pub struct Options {
 
 bundle Local = { std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Unix }
 
+/// The band map changes on a tune, zoom or scan, but usually stays still for
+/// thousands of spectrum rows. Share the same upload rule with the menu bar.
+@derive(Eq)
+priv struct MapFrame {
+    view: morcego.band.View
+    station_hz: u32
+    bat_hz: f64
+    reached_hz: Option<u32>
+    playing: bool
+    played: Option<f64>
+    look: morcego.paint.Look
+}
+
+pub struct BandMap {
+    pub pix: morcego.paint.Pix = morcego.paint.Pix.new(1, 1)
+    priv last: Option<MapFrame> = .None
+    priv book: morcego.book.Book = morcego.book.Book {}
+}
+
+pub fn BandMap.new() -> BandMap { BandMap {} }
+
+pub fn BandMap.refresh(mut m: BandMap, a: morcego.app.App, view: morcego.band.View, w: u64, h: u64) -> bool {
+    let frame = MapFrame { view, station_hz: a.station_hz, bat_hz: a.bat_hz, reached_hz: a.reached_hz, playing: a.playing_hz().is_some(), played: a.played(), look: a.look }
+    let changed = m.book != a.book
+    if m.pix.w != w || m.pix.h != h { m.pix = morcego.paint.Pix.new(w, h) }
+    else if !changed && m.last is .Some(old) && old == frame { return false }
+    if changed { m.book = a.book.clone() }
+    if frame.played is .Some(at) { morcego.paint.timeline(mut m.pix, at, frame.playing, frame.look) }
+    else { morcego.paint.map(mut m.pix, m.book, view, frame.station_hz, frame.bat_hz, frame.reached_hz, frame.playing, frame.look) }
+    m.last = .Some(frame)
+    true
+}
+
 /// The pictures on display, uploaded when they change.
 priv struct Easel {
     fall: morcego.paint.Fall
     spectrum: morcego.paint.Pix
-    map: morcego.paint.Pix
+    map: BandMap = BandMap {}
+    trace: morcego.paint.Pix = morcego.paint.Pix.new(1, 1)
+    trace_at: Option<(u64, u32)> = .None
+    stations: morcego.book.Book = morcego.book.Book {}
+    list_at: Option<(bool, u32)> = .None
+    icons_ready: bool = false
     ground: morcego.paint.Pix
     air: morcego.paint.Pix
     /// What `ground` shows: its middle, its height in km, and whether the map was there.
@@ -31,7 +74,7 @@ priv struct Easel {
 }
 
 priv fn Easel.new(look: morcego.paint.Look) -> Easel {
-    Easel { fall: morcego.paint.Fall.new(look), spectrum: morcego.paint.Pix.new(1, 1), map: morcego.paint.Pix.new(1, 1), ground: morcego.paint.Pix.new(1, 1), air: morcego.paint.Pix.new(1, 1), ground_of: ((0.0, 0.0), 0.0, false), bat: morcego.paint.Pix.new(morcego.paint.BAT_W * 2, morcego.paint.BAT_H * 2), pose: .None, number: "", look }
+    Easel { fall: morcego.paint.Fall.new(look), spectrum: morcego.paint.Pix.new(1, 1), ground: morcego.paint.Pix.new(1, 1), air: morcego.paint.Pix.new(1, 1), ground_of: ((0.0, 0.0), 0.0, false), bat: morcego.paint.Pix.new(1, 1), pose: .None, number: "", look }
 }
 
 priv fn theme(k: morcego.paint.Look) -> ui.tokens.Theme { if k.day { .Light } else { .Dark } }
@@ -44,10 +87,22 @@ priv fn Easel.paint(mut e: Easel, mut p: morcego.screen.Pane, mut sh: ui.Window,
         e.fall = morcego.paint.Fall.new(look)
         e.pose = .None
         e.number = ""
+        e.trace_at = .None
+        e.icons_ready = false
         e.ground_of = ((0.0, 0.0), 0.0, false)
     }
+    if !e.icons_ready { p.art.icons.upload(mut sh, look); e.icons_ready = true }
+    if p.app.drawer && morcego.screen.sidebar_fits(p.app, size.w) { p.app.drawer = false }
+    if p.app.drawer || morcego.screen.sidebar_width(p.app, size.w) > 0.0 {
+        let key = (p.app.pinned_only, p.app.station_hz)
+        if e.list_at != .Some(key) || e.stations != p.app.book {
+            e.stations = p.app.book.clone()
+            e.list_at = .Some(key)
+            p.rows = morcego.stations.list(p.app, p.app.pinned_only)
+        }
+    }
     e.digits(mut p, mut sh)
-    let w = std.f32.max(size.w, 64.0).to_u64()
+    let w = morcego.screen.stage_width(p.app, size.w).to_u64()
     if p.app.state.sky {
         let h = std.f32.max(size.h - morcego.screen.HEAD_H - morcego.screen.FOOT_H, 60.0).to_u64()
         p.art.sky_h = h.to_f32()
@@ -66,24 +121,44 @@ priv fn Easel.paint(mut e: Easel, mut p: morcego.screen.Pane, mut sh: ui.Window,
         p.art.air = sh.replace_image(p.art.air, e.air.px, e.air.w, e.air.h)
         return
     }
-    p.art.fall_h = std.f32.max(size.h - morcego.screen.HEAD_H - morcego.screen.FOOT_H - morcego.screen.RULER_H - morcego.screen.BAND_H - morcego.paint.SPECTRUM_H.to_f32(), 60.0)
-    p.app.fall_lines = std.num.min(p.art.fall_h.to_u64(), morcego.band.LINES)
-    e.fall.draw(p.app.heard, p.app.view, w, p.app.fall_lines, 1)
-    p.art.fall = sh.replace_image(p.art.fall, e.fall.pix.px, e.fall.pix.w, e.fall.pix.h)
+    let trace_w = morcego.screen.trace_width(w.to_f32()).to_u64() * 2
+    let trace_at = (p.app.heard.count, p.app.here_hz())
+    if e.trace.w != trace_w || e.trace_at != .Some(trace_at) {
+        if e.trace.w != trace_w { e.trace = morcego.paint.Pix.new(trace_w, 60) }
+        morcego.trace.draw(mut e.trace, p.app.heard, trace_at.1, look)
+        p.art.trace = sh.replace_image(p.art.trace, e.trace.px, e.trace.w, e.trace.h)
+        e.trace_at = .Some(trace_at)
+    }
+    let available = size.h - (if p.app.perched() { morcego.screen.STRIP_H } else { 0.0 })
+    let lay = morcego.screen.layout(available)
+    p.app.layout = lay
+    p.art.fall_h = std.f32.max(morcego.screen.budget(available) - lay.spec_h, 60.0)
+    let (px_h, every) = morcego.paint.fall_shape(p.art.fall_h)
+    p.app.fall_lines = px_h * every
+    // 8.0 seconds in every window: compact ones blend more lines a row, tall ones stretch them.
+    if e.fall.live(p.app.paused_fall, p.app.heard, p.app.view, w * 2, px_h, every) {
+        p.art.fall = sh.replace_image(p.art.fall, e.fall.pix.px, e.fall.pix.w, e.fall.pix.h)
+    }
 
-    if e.spectrum.w != w * 2 { e.spectrum = morcego.paint.Pix.new(w * 2, morcego.paint.SPECTRUM_H * 2) }
-    let marks = morcego.paint.Marks { playing_hz: p.app.playing_hz(), half_hz: p.app.half_channel(), wanted_hz: p.app.wanted_hz, pointed_hz: p.app.pointed_hz, ears: p.app.others(), flock: p.app.flock.clone() }
-    morcego.paint.spectrum(mut e.spectrum, p.app.heard, p.app.view, marks, look)
+    let spec_h = (lay.spec_h * 2.0).round().to_u64()
+    if e.spectrum.w != w * 2 || e.spectrum.h != spec_h { e.spectrum = morcego.paint.Pix.new(w * 2, spec_h) }
+    let marks = morcego.paint.Marks { playing_hz: p.app.playing_hz(), half_hz: p.app.half_channel(), wanted_hz: p.app.wanted_hz, pointed_hz: p.app.pointed_hz, centre_hz: p.app.state.centre_hz, ears: p.app.others(), rail: p.app.grip(), rails_hz: p.app.rails_hz(), squelch_db: if p.app.has_squelch() { .Some(p.app.stands(.Squelch)) } else { .None }, flock: p.app.flock.clone() }
+    morcego.paint.spectrum(mut e.spectrum, p.app.heard, p.app.view, marks, look, lay)
     if p.app.state.scanning && !p.app.calm { morcego.paint.calls(mut e.spectrum, p.app.view.across(p.app.bat_hz) * e.spectrum.w.to_f64(), p.app.calling, look) }
     p.art.spectrum = sh.replace_image(p.art.spectrum, e.spectrum.px, e.spectrum.w, e.spectrum.h)
 
-    if e.map.w != w * 2 { e.map = morcego.paint.Pix.new(w * 2, morcego.screen.BAND_H.to_u64() * 2) }
-    if p.app.played() is .Some(at) { morcego.paint.timeline(mut e.map, at, p.app.playing_hz().is_some(), look) } else { morcego.paint.map(mut e.map, p.app.book, p.app.view, p.app.station_hz, p.app.bat_hz, p.app.reached_hz, p.app.playing_hz().is_some(), look) }
-    p.art.map = sh.replace_image(p.art.map, e.map.px, e.map.w, e.map.h)
+    if e.map.refresh(p.app, p.app.view, w * 2, morcego.screen.BAND_H.to_u64() * 2) {
+        p.art.map = sh.replace_image(p.art.map, e.map.pix.px, e.map.pix.w, e.map.pix.h)
+    }
 
+    let (bw, bh) = morcego.paint.bat_size(lay.bat_cell)
+    if e.bat.w != bw || e.bat.h != bh {
+        e.bat = morcego.paint.Pix.new(bw, bh)
+        e.pose = .None
+    }
     let pose = p.app.pose()
     if e.pose != .Some(pose) {
-        morcego.paint.bat(mut e.bat, pose, look)
+        morcego.paint.bat_with(mut e.bat, pose, look, lay.bat_cell)
         p.art.bat = sh.replace_image(p.art.bat, e.bat.px, e.bat.w, e.bat.h)
         e.pose = .Some(pose)
     }
@@ -101,9 +176,32 @@ priv fn Easel.digits(mut e: Easel, mut p: morcego.screen.Pane, mut sh: ui.Window
     }
 }
 
+/// Closes the signal voice's speaker queue, if it has one.
+pub fn hush(move out: Option<morcego.speaker.Output>) needs { morcego.speaker.Speaker } {
+    if move out is .Some(o) { morcego.speaker.Speaker.close(move o) }
+}
+
+/// Moves the signal voice on: closes what has finished, or starts a fresh sweep of the band.
+pub fn voice(move out: Option<morcego.speaker.Output>, start: bool, now: u64, until: u64, heard: morcego.band.Heard, lo: f64, span: f64) -> Option<morcego.speaker.Output> needs { morcego.speaker.Speaker } {
+    let free = until != 0 && now >= until
+    if !start && !free { return move out }
+    hush(move out)
+    if !start { return .None }
+    let sound = morcego.sweep.render(heard, lo, span)
+    let opened: Option<morcego.speaker.Output> = try morcego.speaker.Speaker.open(morcego.sweep.RATE, 4_800)
+    if move opened is .Some(o) {
+        let _ = morcego.speaker.Speaker.write(o, sound)
+        return .Some(move o)
+    }
+    .None
+}
+
 /// Puts the bat in the menu bar, with its panel closed.
-priv fn to_bar(mut app: morcego.app.App) needs { std.sys.Process } {
-    try { morcego.dock.launch(["bar", "--quiet"])? } catch {
+priv fn to_bar(mut app: morcego.app.App, resting: bool = false) needs { std.sys.Process } {
+    try {
+        if resting { morcego.dock.launch(["bar", "--quiet", "--resting"])? }
+        else { morcego.dock.launch(["bar", "--quiet"])? }
+    } catch {
         std.sys.IoError { kind, .. } => {
             app.trouble = "could not get into the menu bar: ${kind.message()}"
             app.dirty = true
@@ -111,20 +209,87 @@ priv fn to_bar(mut app: morcego.app.App) needs { std.sys.Process } {
     }
 }
 
-pub fn run(place: morcego.helper.Place, o: Options) needs { Local, morcego.earth.EarthSys, morcego.dock.DockSys, morcego.keys.KeysSys, morcego.login.LoginSys, morcego.comfort.ComfortSys, ui.WindowHost } fails { Error, std.sys.IoError } {
-    let p = morcego.screen.Pane { app: morcego.seat.open(place, morcego.screen.NAME, o.station_hz) }
-    if o.sky {
-        p.app.outbox.clear()
-        p.app.radio = .Off
-        let _ = p.app.act(.Sky)
+priv fn menu(a: morcego.app.App, width: f32) -> morcego.dock.MenuState {
+    morcego.dock.MenuState {
+        band: morcego.dial.of(a.station_hz), sky: a.state.sky, muted: a.state.silenced(),
+        asleep: !a.state.playing, taping: a.state.taping.is_some(), keeping: a.state.keeping.is_some(),
+        paused: a.paused_fall, inspector: a.inspector, demo: a.state.demo,
+        sidebar: a.drawer || morcego.screen.sidebar_width(a, width) > 0.0,
+        can_undo: !a.undo.is_empty(), theme: a.theme,
+        raw: a.state.showing.is_some(), hunting: a.state.hunting, scanning: a.state.scanning,
+        replaying: a.echo_latched || (a.echo.is_none() && a.state.echo.is_some()),
     }
+}
+
+priv fn band(a: morcego.app.App, b: morcego.dial.Band) -> morcego.app.Msg {
+    .Tune { hz: (a.last_in(b) ?? b.home()).to_f64() }
+}
+
+priv fn action(a: morcego.app.App, c: morcego.dock.Cmd, width: f32) -> morcego.app.Msg {
+    match c {
+        .ToggleSidebar => .Sidebar { compact: !morcego.screen.sidebar_fits(a, width) },
+        .Settings => .Settings, .OpenLibrary => .Browse, .PlayDemo => .Demo,
+        .RecordWav => .Tape, .RecordAll => .Keep, .CloseWindow => .Quit,
+        .Undo => .Undo, .RenameStation => .Name, .CommandJump => .Jump,
+        .ToggleInspector => .Inspect, .ToggleKnobs => .Knobs, .TogglePause => .PauseFall,
+        .ZoomIn => .Zoom { x: 0.5, w: 1.0, by: -60.0 },
+        .ZoomOut => .Zoom { x: 0.5, w: 1.0, by: 60.0 },
+        .ActualSpan => .Zoom { x: 0.5, w: 1.0, by: 2500.0 },
+        .ThemeSystem => .Preference { key: "system" },
+        .ThemeDark => .Preference { key: "dark" },
+        .ThemeLight => .Preference { key: "light" },
+        .Mute => .Mute, .Sleep => .Doze, .Find | .RefitAircraft => .Find,
+        .Knot => .Knot, .Replay => .LatchReplay, .EchoSweep => .Echo,
+        .BandFm => band(a, .Fm), .BandAir => band(a, .Air), .BandHam => band(a, .Ham),
+        .BandSea => band(a, .Sea), .BandHamHigh => band(a, .HamHigh), .BandWalkie => band(a, .Walkie),
+        .BandPmr => band(a, .Pmr),
+        .WatchSky => .Sky, .SetHome => .Perch, .KeyboardShortcuts => .More,
+        .RevealRecordings | .CopyStation => .Forget,
+    }
+}
+
+/// The lock is acquired before the first window connects. Give it a moment
+/// to subscribe, then let it handle the launch on its own listener connection.
+priv fn forward(place: morcego.helper.Place, o: Options) needs { Local } fails { Error, std.sys.IoError, morcego.client.Error } {
+    let launch = morcego.wire.Launch { station_hz: o.station_hz, sky: o.sky, demo: o.demo, inspector: o.inspector, settings: o.settings }
+    if launch == (morcego.wire.Launch {}) { return }
+    let until = std.sys.Clock.now() + 2_000_000_000
+    while std.sys.Clock.now() < until {
+        if move morcego.client.connect(place, "morcego launch", false)? is .Some(line) {
+            defer morcego.client.Line.close(move line)
+            let ok: Option<morcego.wire.State> = try line.ask(.Raise { launch })
+            if ok.is_some() { return }
+        }
+        std.sys.Clock.sleep(std.time.millis(40))
+    }
+    fail .NoWindow
+}
+
+pub fn run(place: morcego.helper.Place, o: Options) needs { Local, morcego.speaker.Speaker, morcego.earth.EarthSys, morcego.dock.DockSys, morcego.bar.BarSys, morcego.keys.KeysSys, morcego.login.LoginSys, morcego.comfort.ComfortSys, morcego.raw.DiskSys, morcego.library.LibrarySys, ui.WindowHost } fails { Error, std.sys.IoError, morcego.client.Error } {
+    std.sys.Fs.make_dir_all(place.dir)?
+    let lock: Option<std.sys.Fs.Lock> = if o.screenshot.is_none() { morcego.dock.claim_window(place) } else { .None }
+    defer { if move lock is .Some(l) { std.sys.Fs.Lock.release(move l) } }
+    if o.screenshot.is_none() && lock.is_none() {
+        forward(place, o)?
+        let _ = morcego.dock.activate()
+        return
+    }
+    morcego.seat.regional_defaults(place)?
+    let p = morcego.screen.Pane { app: morcego.seat.open(place, morcego.screen.NAME, o.station_hz) }
+    p.app.inspector = o.inspector
+    if o.demo || o.sky || (!o.resting && o.station_hz.is_some()) {
+        p.app.watch_then(morcego.wire.Launch { demo: o.demo, sky: o.sky, station_hz: o.station_hz, settings: o.settings })
+    } else if o.resting { p.app.rest() }
+    p.app.settings = o.settings
     p.app.dress(morcego.comfort.day(), morcego.comfort.accent())
-    let sh = ui.Window.open(1180.0, 760.0, "Morcego", theme(p.app.look), ui.SurfaceMode.Standard { unified_toolbar: true, min_w_pt: 760.0, min_h_pt: 560.0 })
+    let (wide, tall) = if o.compact { (640.0f32, 480.0f32) } else { (1180.0f32, 760.0f32) }
+    morcego.dock.DockSys.prepare()
+    let sh = ui.Window.open(wide, tall, "Morcego", theme(p.app.look), ui.SurfaceMode.Standard { unified_toolbar: true, min_w_pt: 640.0, min_h_pt: 480.0 })
     if !sh.is_open() { fail .NoWindow }
     defer sh.close()
     morcego.dock.DockSys.open()
-    if o.screenshot.is_none() && morcego.dock.in_bar(place) { to_bar(mut p.app) }
-    let w = ui.Scene.open<morcego.app.Msg>(256, 1180.0, 760.0)
+    if o.screenshot.is_none() && morcego.dock.in_bar(place) { to_bar(mut p.app, o.resting || o.demo || o.sky || o.station_hz.is_some()) }
+    let w = ui.Scene.open<morcego.app.Msg>(256, wide, tall)
     let easel = Easel.new(p.app.look)
     let events: buf<ui.engine.HostEvent> = std.buf.filled<ui.engine.HostEvent>(16, ui.engine.HostEvent { kind: 0u32, mods: 0u32, a: 0, b: 0, t_ns: 0u64 })
     let line: Option<morcego.client.Line> = .None
@@ -133,19 +298,33 @@ pub fn run(place: morcego.helper.Place, o: Options) needs { Local, morcego.earth
     let keys: Option<std.sys.Fs.Lock> = .None
     defer { if move keys is .Some(l) { std.sys.Fs.Lock.release(move l) } }
     let shown_card: Option<morcego.keys.Card> = .None
+    // The signal voice's own short speaker queue, while it sweeps the band.
+    let sweep_out: Option<morcego.speaker.Output> = .None
+    let sweep_until: u64 = 0
+    defer { hush(move sweep_out) }
 
     let start = std.sys.Clock.now()
     let before = start
     let size = ui.Size { w: 0.0, h: 0.0 }
-    let said: u32 = 0
+    let announcer = morcego.a11y.Announcer.new()
     let comfort_at: u64 = 0
+    let menus: Option<morcego.dock.MenuState> = .None
+    let undo_title = "Undo"
     let open = true
+    let cursor = ui.PointerCursor.Default
     while open {
         let now = std.sys.Clock.now()
         let seconds = std.f64.min((now - before).to_f64() / 1.0e9, 0.05)
         before = now
+        let want_cursor = if p.app.resizes() { ui.PointerCursor.ResizeEW } else { morcego.screen.cursor(p.app) }
+        if want_cursor != cursor {
+            cursor = want_cursor
+            let _ = sh.set_cursor(cursor)
+        }
         if now >= comfort_at {
             p.app.calm = morcego.comfort.calm()
+            p.app.high_contrast = morcego.comfort.stronger_edges()
+            p.app.clock = morcego.journal.now_clock()
             p.app.dress(morcego.comfort.day(), morcego.comfort.accent())
             comfort_at = now + 1_000_000_000
             if o.screenshot.is_none() { keys = morcego.keys.grab(move keys, place) }
@@ -163,11 +342,63 @@ pub fn run(place: morcego.helper.Place, o: Options) needs { Local, morcego.earth
             to_bar(mut p.app)
             comfort_at = now
         }
-        morcego.dock.show(if p.app.state.sky { .Steady } else if p.app.playing_hz().is_none() { .Out } else if p.app.calm { .Steady } else { .Pulsing })
+        let document = morcego.dock.document()
+        if !document.is_empty() {
+            try {
+                let reel = morcego.raw.look(document)?
+                if line.is_none() { p.app.rest() }
+                p.app.open_reel(reel)
+            } catch { morcego.raw.Unplayable { why } => p.app.tell(why) }
+        }
+        while morcego.dock.command() is .Some(c) {
+            if c is .CloseWindow { open = false; break }
+            if p.app.confirm.is_some() || p.app.naming.is_some() || (p.omni.open && !(c is .CommandJump)) { continue }
+            if c is .CopyStation {
+                let _ = sh.clipboard_write("${morcego.app.mhz(p.app.here_hz())} MHz ${p.app.here_name()}".trim())
+            } else if c is .RevealRecordings {
+                try {
+                    std.sys.Fs.make_dir_all(place.recordings())?
+                    p.app.reveal = place.recordings()
+                } catch { std.sys.IoError { kind, .. } => p.app.tell("Could not create the recordings folder: ${kind.message()}") }
+            } else {
+                let msg = action(p.app, c, size.w)
+                p.focus = w.focused()
+                ui.dispatch_with(mut w, mut p, move msg, morcego.screen.draw, morcego.screen.on)
+            }
+        }
+        let path = p.app.take_reveal()
+        if !path.is_empty() {
+            let ok: Option<()> = try morcego.dock.reveal(path)
+            if ok.is_none() { p.app.tell("Could not show the recording in Finder.") }
+        }
+        if p.app.mini_requested {
+            p.app.mini_requested = false
+            try { morcego.dock.open_mini(place)? } catch {
+                std.sys.IoError { kind, .. } => p.app.tell("Could not open the mini player: ${kind.message()}")
+            }
+            comfort_at = now
+        }
+        let next = menu(p.app, size.w)
+        if menus != .Some(next) { morcego.dock.sync(next); menus = .Some(next) }
+        let title = p.app.undo.menu_label() ?? "Undo"
+        if title != undo_title { morcego.dock.undo(title); undo_title = move title }
 
         // The first frame goes up before the radio wakes, which takes a moment.
+        let request = p.app.state.agent_request_id
         if size.w > 0.0 { line = morcego.seat.keep_in_touch(move line, place, mut p.app) }
+        if o.screenshot.is_none() && p.app.state.agent_request_id != 0 && request != p.app.state.agent_request_id {
+            morcego.dock.DockSys.attention()
+        }
         p.app.advance(seconds)
+        let began = p.app.take_sweep()
+        sweep_out = voice(move sweep_out, began, now, sweep_until, p.app.heard, p.app.view.lo, p.app.view.span)
+        if began {
+            // The queue holds 1.36 s; close it a moment after the 1.2 s sweep has played out.
+            sweep_until = now + 1_300_000_000
+            if !(sweep_out is .Some) { p.app.tell("could not play the signal voice.") }
+        } else if sweep_until != 0 && now >= sweep_until {
+            sweep_until = 0
+        }
 
         let vp = ui.Size { w: w.slab.v.vw, h: w.slab.v.vh }
         if vp.w != size.w || vp.h != size.h {
@@ -176,14 +407,14 @@ pub fn run(place: morcego.helper.Place, o: Options) needs { Local, morcego.earth
         }
         if p.app.dirty {
             p.app.dirty = false
+            if p.omni.open { p.refresh_palette() }
             easel.paint(mut p, mut sh, size)
             w.invalidate()
             let kind = w.step_host_with(p, mut sh, morcego.screen.draw)
             let _ = sh.present(mut w, kind, true)
         }
-        if p.app.playing_hz() is .Some(hz) && hz != said {
-            let _ = sh.a11y_announce("${morcego.app.mhz(hz)} megahertz", true)
-            said = hz
+        if morcego.a11y.Announcer.poll(mut announcer, now, p.app.playing_hz()) is .Some(said) {
+            let _ = sh.a11y_announce(said.text, said.polite)
         }
         if !p.app.speak.is_empty() { let _ = sh.a11y_announce(std.mem.take(mut p.app.speak), true) }
         if keys.is_some() { morcego.keys.tend(mut shown_card, mut p.app) }
@@ -202,9 +433,12 @@ pub fn run(place: morcego.helper.Place, o: Options) needs { Local, morcego.earth
             // Quitting ends the whole app, but closing the window leaves the menu bar.
             if e.kind == ui.engine.EV_QUIT && e.mods & ui.QUIT_APP != 0 { morcego.dock.DockSys.quit_others() }
             // Another app gets the key's release if the window loses the keyboard first.
+            if e.kind == ui.engine.EV_BLUR { p.app.seeking = false }
             if (e.kind == ui.engine.EV_KEY_UP && (e.a == 'r' || e.a == 'R')) || e.kind == ui.engine.EV_BLUR { p.app.let_go() }
+            p.focus = w.focused()
             if open { open = sh.route_event_with(e, mut w, mut p, morcego.screen.draw, morcego.screen.on) }
         }
+        if p.app.take_pulse() && p.app.prefs.haptics && !p.app.calm { let _ = sh.haptic(ui.HAPTIC_ALIGNMENT) }
         if w.quit { open = false }
     }
     morcego.seat.leave(place, p.app)?

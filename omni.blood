@@ -1,0 +1,566 @@
+/// The `⌘K` palette: one field for a frequency, a station, a band or a command.
+///
+/// `search` is pure and can be tested without a window. The overlay is drawn by `draw` inside a
+/// `View.scope("omni", ...)` under the `root` column; `on` keeps the state and focus in step, and
+/// `take` hands the chosen `Hit` to the host to carry out.
+namespace morcego.omni
+
+/// Only changes to these controls affect search while the radio is running.
+@derive(Copy, Eq)
+pub struct Context {
+    pub sky: bool = false
+    pub demo: bool = false
+    pub asleep: bool = false
+    pub paused: bool = false
+    pub inspector: bool = false
+    pub voice: bool = false
+    pub hunting: bool = false
+    pub scanning: bool = false
+    pub raw: bool = false
+    pub fine_air: bool = false
+}
+
+/// What the palette can do.
+@derive(Copy, Eq, Show)
+pub enum Command {
+    /// Watch the sky, or go back to the radio.
+    WatchSky
+    /// Find stations in the band in view, or hunt for voices.
+    FindStations
+    /// Open the recordings library.
+    OpenLibrary
+    /// Open the settings.
+    Settings
+    /// Freeze the waterfall.
+    PauseWaterfall
+    /// Stop the sound and let go of the dongle.
+    Sleep
+    /// Switch between live and simulated reception.
+    DemoAir
+    /// Show or hide the inspector.
+    Inspector
+    /// Hear the spectrum as a stereo sweep.
+    EchoSweep
+}
+
+/// The commands in the order they show with nothing typed.
+pub const COMMANDS: [Command; 9] = [
+    Command.WatchSky,
+    Command.FindStations,
+    Command.OpenLibrary,
+    Command.Settings,
+    Command.PauseWaterfall,
+    Command.Sleep,
+    Command.DemoAir,
+    Command.Inspector,
+    Command.EchoSweep,
+]
+
+/// What a command is called on a button and in the palette.
+pub fn Command.label(c: Command, ctx: Context = Context {}) -> str {
+    match c {
+        .WatchSky => if ctx.sky { "Return to Radio" } else { "Watch Sky" },
+        .FindStations => if ctx.sky { "Refit All Aircraft" } else if ctx.hunting { "Stop Hunting" } else if ctx.voice { "Hunt Voices" } else { "Find Stations" },
+        .OpenLibrary => "Open Library",
+        .Settings => "Settings",
+        .PauseWaterfall => if ctx.paused { "Resume Waterfall" } else { "Pause Waterfall" },
+        .Sleep => if ctx.asleep { "Wake Radio" } else { "Sleep & Release Dongle" },
+        .DemoAir => if ctx.demo { "Exit Demo Air" } else { "Play Demo Air" },
+        .Inspector => if ctx.inspector { "Hide Inspector" } else { "Show Inspector" },
+        .EchoSweep => "Echo Sweep",
+    }
+}
+
+priv fn Command.available(c: Command, ctx: Context) -> bool {
+    match c {
+        .PauseWaterfall | .EchoSweep => !ctx.sky && !ctx.asleep,
+        .FindStations => ctx.sky || (!ctx.asleep && !ctx.raw && (!ctx.scanning || ctx.hunting)),
+        _ => true,
+    }
+}
+
+/// One thing the palette offers.
+@derive(Eq, Show)
+pub enum Hit {
+    /// A frequency the query reads as. Always first.
+    Tune { hz: u32, label: str }
+    /// A station remembered in the book.
+    Station { hz: u32, label: str }
+    /// A whole band, to its home channel.
+    Band { home: u32, label: str }
+    /// A core command.
+    Command { command: Command, label: str }
+}
+
+/// The words of a hit, as they show in the list and are read aloud.
+pub fn Hit.label(h: Hit) -> str {
+    match h {
+        .Tune { label, .. } => label.clone(),
+        .Station { label, .. } => label.clone(),
+        .Band { label, .. } => label.clone(),
+        .Command { label, .. } => label.clone(),
+    }
+}
+
+/// What a hit is, for the quiet tag on the right of its row.
+pub fn Hit.kind(h: Hit) -> str {
+    match h {
+        .Tune { .. } => "tune",
+        .Station { .. } => "station",
+        .Band { .. } => "band",
+        .Command { .. } => "command",
+    }
+}
+
+/// The frequency a hit goes to, if it tunes.
+pub fn Hit.hz(h: Hit) -> Option<u32> {
+    match h {
+        .Tune { hz, .. } => .Some(hz),
+        .Station { hz, .. } => .Some(hz),
+        .Band { home, .. } => .Some(home),
+        .Command { .. } => .None,
+    }
+}
+
+/// The command a hit runs, if it is one.
+pub fn Hit.command(h: Hit) -> Option<Command> {
+    match h {
+        .Command { command, .. } => .Some(command),
+        _ => .None,
+    }
+}
+
+priv struct Found {
+    hit: Hit,
+    rank: u8,
+    group: u8,
+    order: u64,
+}
+
+priv fn tune_label(hz: u32) -> str {
+    let band = morcego.dial.of(hz)
+    "Tune ${morcego.dial.mhz(hz)} MHz · ${band.name()}"
+}
+
+priv fn station_label(hz: u32, name: str) -> str {
+    let band = morcego.dial.of(hz)
+    if name.is_empty() {
+        "${morcego.dial.mhz(hz)} MHz · ${band.name()}"
+    } else {
+        "$name · ${morcego.dial.mhz(hz)} MHz · ${band.name()}"
+    }
+}
+
+priv fn match_rank(text: str, needle: str) -> Option<u8> {
+    let lower = text.lower()
+    if lower.starts_with(needle) {
+        .Some(0)
+    } else if lower.contains(needle) {
+        .Some(1)
+    } else {
+        .None
+    }
+}
+
+/// Every station worth jumping to, once each: the user's names first, then what stations call
+/// themselves, then knots, then what was heard.
+priv fn stations(book: morcego.book.Book) -> Vec<(u32, str)> {
+    let out: Vec<(u32, str)> = []
+    let seen: Vec<u32> = []
+    for n in book.called {
+        let at = n.hz
+        if !seen.any({ h => h == at }) {
+            seen.push(at)
+            out.push((at, n.name.clone()))
+        }
+    }
+    for n in book.names {
+        let at = n.hz
+        if !seen.any({ h => h == at }) {
+            seen.push(at)
+            out.push((at, n.name.clone()))
+        }
+    }
+    for k in book.knots {
+        if !seen.any({ h => h == k }) {
+            seen.push(k)
+            out.push((k, book.name(k)))
+        }
+    }
+    for f in book.found {
+        let at = f.hz
+        if !seen.any({ h => h == at }) {
+            seen.push(at)
+            out.push((at, book.name(at)))
+        }
+    }
+    for v in book.voices {
+        let at = v.hz
+        if !seen.any({ h => h == at }) {
+            seen.push(at)
+            out.push((at, book.name(at)))
+        }
+    }
+    out
+}
+
+priv fn add_stations(mut found: Vec<Found>, book: morcego.book.Book, needle: str) {
+    let order: u64 = 0
+    for (hz, name) in stations(book) {
+        let freq = morcego.dial.mhz(hz)
+        let by_name = match_rank(name, needle)
+        let by_freq = match_rank(freq, needle)
+        let rank: Option<u8> = if by_name is .Some(a) {
+            if by_freq is .Some(b) { .Some(if a < b { a } else { b }) } else { .Some(a) }
+        } else {
+            by_freq
+        }
+        if rank is .Some(r) {
+            found.push(Found { hit: Hit.Station { hz, label: station_label(hz, name) }, rank: r, group: 0, order })
+            order += 1
+        }
+    }
+}
+
+priv fn add_bands(mut found: Vec<Found>, needle: str) {
+    let order: u64 = 0
+    for b in morcego.dial.BANDS {
+        let name = if b == .Pmr { "PMR446" } else { b.name() }
+        if match_rank(name, needle) is .Some(r) {
+            let home = b.home()
+            found.push(Found { hit: Hit.Band { home, label: "Band ${name} · ${morcego.dial.mhz(home)} MHz" }, rank: r, group: 1, order })
+            order += 1
+        }
+    }
+}
+
+priv fn add_commands(mut found: Vec<Found>, needle: str, ctx: Context) {
+    let i: u64 = 0
+    for c in COMMANDS {
+        if !c.available(ctx) { continue }
+        let label = c.label(ctx)
+        // Keep familiar queries like "sky" and "pause" working in either state.
+        let rank = match_rank(label, needle)
+        if rank.is_none() { rank = match_rank(c.label(), needle) }
+        if rank is .Some(r) {
+            found.push(Found { hit: Hit.Command { command: c, label }, rank: r, group: 2, order: i })
+        }
+        i += 1
+    }
+}
+
+/// Everything the palette offers for `query`: a frequency first, then the book, the bands and the
+/// commands, prefix matches before substring matches, case-insensitive. A leading `>` looks only
+/// at commands. Nothing typed shows every command.
+pub fn search(query: str, book: morcego.book.Book, ctx: Context = Context {}) -> Vec<Hit> {
+    let q = query.trim()
+    let only_commands = q.starts_with(">")
+    let text = if only_commands { q[1..q.len()].trim() } else { q }
+    let needle = text.lower()
+    let out: Vec<Hit> = []
+    if !only_commands && !needle.is_empty() {
+        if morcego.dial.read(query) is .Some(raw) {
+            let hz = morcego.dial.of(raw).snap_air(raw.to_f64(), ctx.fine_air)
+            out.push(Hit.Tune { hz, label: tune_label(hz) })
+        }
+    }
+    let found: Vec<Found> = []
+    if !only_commands && !needle.is_empty() {
+        add_stations(mut found, book, needle)
+        add_bands(mut found, needle)
+    }
+    add_commands(mut found, needle, ctx)
+    found.sort_by { a, b =>
+        if a.rank != b.rank {
+            if a.rank < b.rank { .Less } else { .Greater }
+        } else if a.group != b.group {
+            if a.group < b.group { .Less } else { .Greater }
+        } else if a.order < b.order {
+            .Less
+        } else if a.order > b.order {
+            .Greater
+        } else {
+            .Equal
+        }
+    }
+    for c in found { out.push(c.hit.clone()) }
+    out
+}
+
+/// The palette's state.
+pub struct Omni {
+    pub open: bool = false
+    pub context: Context = Context {}
+    pub query: str = ""
+    pub picked: u64 = 0
+    pub hits: Vec<Hit> = []
+    /// Where focus goes when the palette closes.
+    pub return_to: ui.Id = ui.NO_KEY
+    priv chosen: Option<Hit> = .None
+}
+
+pub fn Omni.new() -> Omni { Omni {} }
+
+/// What the overlay says.
+@derive(Eq)
+pub enum Msg {
+    /// Show the palette, remembering `from` as the focus to restore.
+    Open { from: ui.Id }
+    /// Hide it and restore focus.
+    Close
+    /// The field changed.
+    Query { text: str }
+    /// Move the selection by one place, wrapping at the ends.
+    Move { by: i64 }
+    /// Click a row: choose it at once.
+    Pick { ix: u64 }
+    /// Run the selected hit.
+    Choose
+}
+
+/// The identity of the palette's text field when the palette is drawn in a scope named `omni`
+/// under the window frame. Focus it with `cmds.focus(morcego.omni.field_id())`.
+pub fn field_id() -> ui.Id {
+    ui.key("frame").child("omni").child("palette").child("center").child("middle").child("panel").child("search").child("query")
+}
+
+pub fn Omni.show(mut o: Omni, from: ui.Id, book: morcego.book.Book) {
+    o.open = true
+    o.query = ""
+    o.picked = 0
+    o.return_to = from
+    o.chosen = .None
+    o.hits = search("", book, o.context)
+}
+
+pub fn Omni.hide(mut o: Omni) {
+    o.open = false
+    o.query = ""
+    o.picked = 0
+    o.hits = []
+}
+
+/// Recompute the hits for the query and the book as it is now.
+pub fn Omni.sync(mut o: Omni, book: morcego.book.Book) {
+    if !o.open { return }
+    o.hits = search(o.query, book, o.context)
+    if o.hits.is_empty() {
+        o.picked = 0
+    } else if o.picked >= o.hits.len() {
+        o.picked = o.hits.len() - 1
+    }
+}
+
+pub fn Omni.nudge(mut o: Omni, by: i64) {
+    let n = o.hits.len()
+    if n == 0 {
+        o.picked = 0
+    } else if by < 0 {
+        o.picked = if o.picked == 0 { n - 1 } else { o.picked - 1 }
+    } else if by > 0 {
+        o.picked = if o.picked + 1 >= n { 0 } else { o.picked + 1 }
+    }
+}
+
+pub fn Omni.choose(mut o: Omni) -> bool {
+    if !o.open || o.hits.is_empty() || o.picked >= o.hits.len() { return false }
+    o.chosen = .Some(o.hits[o.picked].clone())
+    o.hide()
+    true
+}
+
+/// The hit chosen since this was last called, if any. The host carries it out.
+pub fn Omni.take(mut o: Omni) -> Option<Hit> {
+    std.mem.take(mut o.chosen)
+}
+
+/// Keep the palette in step with its messages, and put focus in the field or back where it was.
+pub fn Omni.on<Host>(
+    mut o: Omni,
+    move m: Msg,
+    book: morcego.book.Book,
+    mut cmds: ui.Cmds<Host>,
+) {
+    match m {
+        .Open { from } => {
+            o.show(from, book)
+            cmds.focus(field_id())
+        }
+        .Close => if o.open {
+            let back = o.return_to
+            o.hide()
+            cmds.focus(back)
+        }
+        .Query { text } => if o.open {
+            o.query = text
+            o.picked = 0
+            o.sync(book)
+        }
+        .Move { by } => if o.open { o.nudge(by) }
+        .Pick { ix } => if o.open && ix < o.hits.len() {
+            o.picked = ix
+            if o.choose() {
+                let back = o.return_to
+                cmds.focus(back)
+            }
+        }
+        .Choose => if o.open {
+            let back = o.return_to
+            if o.choose() { cmds.focus(back) }
+        }
+    }
+}
+
+/// How many rows show at once; the selection scrolls the window when there are more.
+pub const ROWS: u64 = 8
+
+/// The visible slice `[first, last)` of `count` hits that keeps `picked` on screen.
+priv fn palette_window(picked: u64, count: u64) -> (u64, u64) {
+    if count == 0 { return (0, 0) }
+    let at = if picked >= count { count - 1 } else { picked }
+    let first = if at >= ROWS { at + 1 - ROWS } else { 0 }
+    let last = if first + ROWS < count { first + ROWS } else { count }
+    (first, last)
+}
+
+/// Cuts `text` on a UTF-8 boundary until it fits `width`, with an ellipsis if anything was lost.
+priv fn fitted<Msg>(mut v: ui.View<Msg>, text: str, font: ui.Font, width: f32) -> str {
+    if width <= 0.0 { return "" }
+    if v.measure_text(text, font) <= width { return text.clone() }
+    if v.measure_text("…", font) > width { return "" }
+    let cut = text.len()
+    while cut > 0 {
+        let head = text[0..cut].clone()
+        if v.measure_text("${head}…", font) <= width { return "${head}…" }
+        cut -= 1
+        while cut > 0 && (text.byte(cut) & 0xC0) == 0x80 { cut -= 1 }
+    }
+    "…"
+}
+
+/// Draw the centered modal palette over the content already in `v`. Call it inside
+/// `v.scope("omni", ...)` while the palette is open; it draws nothing when `o.open` is false.
+pub fn draw(mut v: ui.View<Msg>, o: Omni, look: morcego.paint.Look) {
+    if !o.open { return }
+    let ink = ui.Color.from_rgb(look.ink, 1.0)
+    let dim = ui.Color.from_rgb(look.dim, 1.0)
+    let accent = ui.Color.from_rgb(look.accent_text, 1.0)
+    let lift = if look.high_contrast { 0.16 } else { 0.09 }
+    let soft = if look.high_contrast { 0.20 } else { 0.055 }
+    let card_bg = ui.Color.from_rgb(look.surface, 0.97)
+    let rim = ui.Color.from_rgb(look.border, if look.high_contrast { 0.9 } else { 0.48 })
+    let hairline = ui.Color.from_rgb(look.border, if look.high_contrast { 0.6 } else { 0.22 })
+    let raised = ui.Color.from_rgb(morcego.paint.mix(look.surface, look.ink, lift), 1.0)
+    let hover = ui.Color.from_rgb(morcego.paint.mix(look.surface, look.ink, soft), 1.0)
+    let key_bg = ui.Color.from_rgb(morcego.paint.mix(look.surface, look.ink, 0.07), 1.0)
+    let key_rim = ui.Color.from_rgb(look.border, if look.high_contrast { 0.7 } else { 0.32 })
+    let scrim = v.style(ui.Style { overlay: true, blocks_input: true, bg: .Some(ui.Color.from_rgb(look.ground, 0.58)) })
+    let clear = v.style(ui.Style { bg: .Some(ui.Color.clear()) })
+    let card = v.style(ui.Style {
+        overlay: true
+        blocks_input: true
+        frost: 0.6
+        bg: .Some(card_bg)
+        border_w: 1.0
+        border: .Some(rim)
+        radius: 14.0
+        shadow_blur: 34.0
+        shadow_dy: 12.0
+        shadow_alpha: if look.day { 0.18 } else { 0.34 }
+        clip_children: true
+    })
+    let body = ui.Font { face: ui.FACE_REGULAR, size_pt: 15.0, explicit_face: true }
+    let row_font = ui.Font { face: ui.FACE_REGULAR, size_pt: 13.0, explicit_face: true }
+    let tag_font = ui.Font { face: ui.FACE_REGULAR, size_pt: 11.5, tabular_digits: true, explicit_face: true }
+    let hint_font = ui.Font { face: ui.FACE_REGULAR, size_pt: 11.5, explicit_face: true }
+    let key_font = ui.Font { face: ui.FACE_MEDIUM, size_pt: 10.5, align: .Center, explicit_face: true }
+    let dismiss_font = ui.Font { face: ui.FACE_REGULAR, size_pt: 16.0, align: .Center, explicit_face: true }
+    let field = v.style(ui.Style { bg: .Some(ui.Color.clear()), color: .Some(ink), caret_ink: .Some(accent), radius: 0.0, border_w: 0.0, font: body })
+    let quiet = v.style(ui.Style { color: .Some(dim), font: hint_font })
+    let keycap = v.style(ui.Style { bg: .Some(key_bg), border_w: 1.0, border: .Some(key_rim), radius: 5.0, color: .Some(dim), font: key_font })
+    let key_ink = v.style(ui.Style { color: .Some(dim), font: key_font })
+    let close_btn = v.style(ui.Style { hover_bg: .Some(hover), radius: 6.0 })
+    let close_mark = v.style(ui.Style { color: .Some(dim), font: dismiss_font })
+    let picked_row = v.style(ui.Style { bg: .Some(raised), hover_bg: .Some(raised), color: .Some(ink), radius: 7.0, font: row_font })
+    let picked_tag = v.style(ui.Style { color: .Some(ui.Color.from_rgb(morcego.paint.mix(look.dim, look.ink, 0.5), 1.0)), font: tag_font })
+    let plain_row = v.style(ui.Style { hover_bg: .Some(hover), color: .Some(ink), radius: 7.0, font: row_font })
+    let plain_tag = v.style(ui.Style { color: .Some(dim), font: tag_font })
+    let none = ui.Mods {}
+    let width = std.f32.min(520.0, std.f32.max(v.vp().w - 32.0, 280.0))
+    let count = o.hits.len()
+    let (first, last) = palette_window(o.picked, count)
+    v.stack("palette", ui.Box { w: .Fill, h: .Fill, style: scrim }, |mut v| {
+        v.rect("backdrop", ui.Box { w: .Fill, h: .Fill, style: clear })
+        v.on_click(.Close)
+        v.decorative()
+        v.col("center", ui.Box.fill(), |mut v| {
+            v.spacer("top", .Fixed(0.0), .Fill)
+            v.row("middle", ui.Box { w: .Fill, h: .Hug }, |mut v| {
+                v.spacer("left", .Fill, .Fixed(0.0))
+                v.col("panel", ui.Box { w: .Fixed(width), h: .Hug, gap: 0.0, style: card }, |mut v| {
+                    v.describe(0, morcego.a11y.dialog_speech(.Omni, ""))
+                    v.describe_dialog()
+                    v.key(.Escape, none, .Close)
+                    v.key(.Enter, none, .Choose)
+                    v.key(.Up, none, .Move { by: -1 })
+                    v.key(.Down, none, .Move { by: 1 })
+                    v.row("search", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets { left: 15.0, top: 7.0, right: 7.0, bottom: 7.0 }, gap: 8.0, align: .Center }, |mut v| {
+                        // The field keeps focus while the arrows move the list; override the ones it claims.
+                        v.field("query", "Station, frequency, band or command…", o.query, ui.FieldSpec { w: .Fill, h: .Fixed(28.0), style: field }, { move text => .Query { text } })
+                        v.on_key(.Up, none, .Move { by: -1 })
+                        v.on_key(.Down, none, .Move { by: 1 })
+                        v.on_key(.Enter, none, .Choose)
+                        v.on_key(.Escape, none, .Close)
+                        v.row("dismiss", ui.Box { w: .Fixed(24.0), h: .Fixed(24.0), align: .Center, justify: .Center, style: close_btn }, |mut v| {
+                            v.on_click(.Close)
+                            v.describe(0, "Close search")
+                            v.text("mark", "×", close_mark)
+                        })
+                    })
+                    v.rect("rule_top", ui.Box { w: .Fill, h: .Fixed(1.0), style: v.style(ui.Style { bg: .Some(hairline) }) })
+                    if count == 0 {
+                        v.col("empty", ui.Box { w: .Fill, h: .Fixed(88.0), align: .Center, justify: .Center }, |mut v| {
+                            v.text("none", if o.query.trim().is_empty() { "type to jump" } else { "no matches" }, quiet)
+                        })
+                    } else {
+                        v.col("hits", ui.Box { w: .Fill, h: .Hug, gap: 2.0, pad: ui.Insets.all(6.0) }, |mut v| {
+                            for ix in first..last {
+                                let hit = o.hits[ix].clone()
+                                let on = ix == o.picked
+                                let tag = hit.kind()
+                                let room = width - 12.0 - 22.0 - 10.0 - v.measure_text(tag, tag_font)
+                                v.row_ix(ix, ui.Box { w: .Fill, h: .Fixed(34.0), pad: ui.Insets.xy(11.0, 0.0), gap: 10.0, align: .Center, style: if on { picked_row } else { plain_row } }, |mut v| {
+                                    v.on_click(.Pick { ix })
+                                    v.describe(if on { ui.SELECTED } else { 0u8 }, hit.label())
+                                    v.text("label", fitted(mut v, hit.label(), row_font, room), if on { picked_row } else { plain_row })
+                                    v.spacer("push", .Fill, .Fixed(0.0))
+                                    v.text("kind", tag, if on { picked_tag } else { plain_tag })
+                                })
+                            }
+                        })
+                    }
+                    v.rect("rule_bottom", ui.Box { w: .Fill, h: .Fixed(1.0), style: v.style(ui.Style { bg: .Some(hairline) }) })
+                    v.row("foot", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets.xy(12.0, 8.0), gap: 10.0, align: .Center }, |mut v| {
+                        if width >= 420.0 {
+                            for (key_label, word) in [("↑ ↓", "Navigate"), ("↵", "Select"), ("esc", "Close")] {
+                                v.row(key_label, ui.Box { w: .Hug, h: .Hug, gap: 5.0, align: .Center }, |mut v| {
+                                    v.row("cap", ui.Box { w: .Hug, h: .Fixed(18.0), pad: ui.Insets.xy(5.0, 0.0), style: keycap, align: .Center, justify: .Center }, |mut v| {
+                                        v.text("k", key_label, key_ink)
+                                    })
+                                    v.text("word", word, quiet)
+                                })
+                            }
+                        } else {
+                            v.text("hints", "↑↓ · ↵ · esc", quiet)
+                        }
+                        v.spacer("push", .Fill, .Fixed(0.0))
+                        v.text("count", if count == 1 { "1 result" } else { "${count} results" }, quiet)
+                        v.describe_live_polite()
+                    })
+                })
+                v.spacer("right", .Fill, .Fixed(0.0))
+            })
+            v.spacer("bottom", .Fixed(0.0), .Fill)
+        })
+    })
+}

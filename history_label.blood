@@ -1,0 +1,30 @@
+/// Spoken label for the live RF strength history graph and its replay transport.
+namespace morcego.a11y
+
+priv const SPAN_S: f64 = 8.0
+
+/// What VoiceOver reads for the RF history graph: its replay span, scrub action, Live for the
+/// newest moment, the replay position when replaying, and whether a paused waterfall is separate.
+pub fn history_label(a: morcego.app.App) -> str {
+    if a.radio is .Off { return "RF history graph unavailable: radio off." }
+    if a.state.showing is .Some(_) { return "RF history graph unavailable: raw recording." }
+    if a.state.sky { return "RF history graph unavailable: watching aircraft in the sky." }
+    if a.state.scanning || a.state.hunting { return "RF history graph unavailable while scanning or hunting." }
+    if !a.state.playing { return "RF history graph unavailable: radio not playing." }
+    if a.station_hz == 0 { return "RF history graph unavailable: no station." }
+    if a.wanted_hz.is_some() { return "Audio and signal history unavailable while tuning." }
+    if a.slicing { return "Audio and signal history unavailable while saving a slice." }
+    // A second window can replay the helper's full buffer before it has drawn eight seconds.
+    let short = if a.received < morcego.past.LONGEST {
+        let seconds = std.f64.min(a.received.to_f64() / morcego.play.RATE.to_f64(), SPAN_S - 0.1)
+        "; short history, only ${std.text.fmt_f64_fixed(seconds, 1)} seconds so far"
+    } else { "" }
+    let pos = std.f32.clamp(a.history_position(), 0.0, 1.0)
+    let replay = if pos < 1.0 {
+        let ago = (1.0 - pos.to_f64()) * SPAN_S
+        let percent = std.f32.clamp(pos, 0.0, 1.0) * 100.0
+        " Replaying ${std.text.fmt_f64_fixed(ago, 1)} seconds ago; last position ${std.text.fmt_f32_fixed(percent, 0)} percent."
+    } else { "" }
+    let paused = if a.paused_fall { " A paused waterfall is independent; history continues." } else { "" }
+    "Audio and signal history: 8 seconds of replay and scrub$short.$replay Choose Live for newest.$paused"
+}

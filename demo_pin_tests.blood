@@ -1,0 +1,75 @@
+namespace morcego.app
+
+priv fn demo_state(hz: u32, on: bool) -> morcego.wire.State {
+    morcego.wire.State { playing: true, demo: on, station_hz: hz, centre_hz: hz - morcego.play.OFFSET_HZ }
+}
+
+test "demo air pins and unpins the current station" {
+    let a = App.new("test", .Some(98_300_000))
+    let _ = a.book.knot(88_900_000)
+    a.hear(.State { state: demo_state(88_900_000, true) })
+    a.undo.clear()
+    assert !a.book.knotted(88_900_000)
+    assert a.act(.Knot)
+    assert a.book.knotted(88_900_000)
+    assert a.notice.contains("demo") && a.speak == a.notice
+    assert !a.unsaved && a.undo.is_empty() && a.journal.entries.is_empty()
+    assert a.act(.Knot)
+    assert !a.book.knotted(88_900_000)
+    assert a.notice.contains("demo")
+    assert !a.unsaved && a.undo.is_empty() && a.journal.entries.is_empty()
+}
+
+test "leaving demo air drops demo pins and keeps the receiver book" {
+    let a = App.new("test", .Some(98_300_000))
+    let _ = a.book.knot(88_900_000)
+    a.book.call(98_300_000, "Home")
+    let original = a.book.clone()
+    a.hear(.State { state: demo_state(88_900_000, true) })
+    let _ = a.act(.Knot)
+    let _ = a.act(.Tune { hz: 89_300_000.0 })
+    a.hear(.State { state: demo_state(89_300_000, true) })
+    let _ = a.act(.Knot)
+    assert a.book.knotted(88_900_000) && a.book.knotted(89_300_000)
+    a.hear(.State { state: demo_state(98_300_000, false) })
+    assert a.book == original
+    assert a.book.knotted(88_900_000) && !a.book.knotted(89_300_000)
+    a.hear(.State { state: demo_state(88_900_000, true) })
+    assert !a.book.knotted(88_900_000) && !a.book.knotted(89_300_000)
+}
+
+test "a demo replay names and pins the channel in the waterfall" {
+    let a = App.new("test", .Some(98_300_000))
+    let s = demo_state(88_900_000, true)
+    s.card = morcego.wire.Card { name: "DEMO FM", message: "AO VIVO" }
+    s.echo = .Some(morcego.wire.Echo { station_hz: 89_300_000, behind: 2_048_000 })
+    a.hear(.State { state: s })
+    assert a.identity() == "RADIO 89" && a.number() == "89.3"
+    assert a.act(.Knot) && a.book.knotted(89_300_000) && !a.book.knotted(88_900_000)
+    assert !a.unsaved && a.undo.is_empty()
+}
+
+test "demo pins never reach the stations file" {
+    provide { std.sys.Host, morcego.raw.DiskSys, morcego.library.LibrarySys } {
+        let place = morcego.helper.Place { dir: "/tmp/morcego-demo-pin-${std.sys.Process.pid()}" }
+        std.sys.Fs.make_dir_all(place.dir)?
+        defer std.sys.Fs.remove_tree(place.dir)?
+        let app = morcego.seat.open(place, "window", .Some(98_300_000))
+        app.book.call(98_300_000, "Home")
+        app.unsaved = true
+        morcego.seat.save(place, mut app)
+        let original = app.book.clone()
+        app.hear(.State { state: demo_state(88_900_000, true) })
+        assert app.act(.Knot) && app.book.knotted(88_900_000)
+        app.shelf_age = 2.0
+        morcego.seat.save(place, mut app)
+        morcego.seat.leave(place, app)?
+        let other = morcego.seat.open(place, "panel", .None)
+        assert other.book == original && !other.book.knotted(88_900_000)
+        assert original.knotted(98_300_000)
+        app.hear(.State { state: demo_state(98_300_000, false) })
+        assert app.book == original
+        morcego.seat.save(place, mut app)
+        assert morcego.seat.open(place, "other", .None).book == original
+    }
+}

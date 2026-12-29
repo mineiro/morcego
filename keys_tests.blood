@@ -1,0 +1,54 @@
+/// The media keys and the card yield when there is nothing to hear, and say when the air is a demo.
+namespace morcego.keys
+
+priv fn heard(muted: bool, demo: bool) -> morcego.app.App {
+    let app = morcego.app.App.new("test", .Some(98_300_000))
+    app.hear(.State { state: morcego.wire.State { playing: true, demo, station_hz: 98_300_000, centre_hz: 98_000_000, muted, card: morcego.wire.Card { name: "MANIA FM", message: "a song" } } })
+    app
+}
+
+test "a mute keeps the card for fifteen seconds, then lets go of the Mac's keys" {
+    let app = heard(true, false)
+    assert app.muted_since == 0.0
+    assert app.card() == .Some(Card { title: "MANIA FM, 98.3 MHz", by: "a song", playing: false })
+    app.advance(15.0)
+    assert app.muted_since == 15.0
+    assert app.card() == .Some(Card { title: "MANIA FM, 98.3 MHz", by: "a song", playing: false })
+    app.advance(0.01)
+    assert app.card().is_none()
+    // Unmuting gives the card and the keys back straight away.
+    app.hear(.State { state: morcego.wire.State { playing: true, station_hz: 98_300_000, centre_hz: 98_000_000, muted: false, card: morcego.wire.Card { name: "MANIA FM", message: "a song" } } })
+    assert app.muted_since == 0.0
+    assert app.card() == .Some(Card { title: "MANIA FM, 98.3 MHz", by: "a song", playing: true })
+}
+
+test "asleep, sky, shy and dongle-less radios have no card to hold the keys" {
+    let asleep = morcego.app.App.new("test", .Some(98_300_000))
+    asleep.hear(.State { state: morcego.wire.State { station_hz: 98_300_000, centre_hz: 98_000_000 } })
+    assert asleep.card().is_none()
+    // Even if the radio was playing when it went to sleep.
+    asleep.state.playing = true
+    asleep.rest()
+    assert asleep.card().is_none()
+    let sky = heard(false, false)
+    sky.hear(.State { state: morcego.wire.State { playing: true, sky: true, station_hz: 98_300_000, centre_hz: 98_000_000 } })
+    assert sky.card().is_none()
+    let shy = morcego.app.App.new("test", .None)
+    shy.hear(.State { state: morcego.wire.State { playing: true, station_hz: 98_300_000, centre_hz: 98_000_000, muted: true } })
+    assert shy.card().is_none()
+    shy.advance(30.0)
+    assert shy.muted_since == 0.0 && shy.card().is_none()
+    let gone = heard(true, false)
+    gone.advance(16.0)
+    gone.lose("no RTL-SDR dongle found")
+    assert gone.card().is_none() && gone.muted_since == 0.0
+}
+
+test "demo air cards say they are a demo" {
+    let app = heard(false, true)
+    assert app.card() == .Some(Card { title: "Demo · MANIA FM, 98.3 MHz", by: "a song", playing: true })
+    app.hear(.State { state: morcego.wire.State { playing: true, demo: true, station_hz: 98_300_000, centre_hz: 98_000_000, scanning: true, hunting: true } })
+    assert app.card() == .Some(Card { title: "Demo · Hunting for voices", by: "Morcego", playing: true })
+    app.state.demo = false
+    assert app.card() == .Some(Card { title: "Hunting for voices", by: "Morcego", playing: true })
+}

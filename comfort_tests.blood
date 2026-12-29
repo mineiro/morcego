@@ -1,0 +1,28 @@
+namespace morcego.comfort
+
+test "deemphasis follows the country" {
+    provide { ComfortSys } {
+        for code in ["US", "CA", "MX", "BR", "CO", "KR", "AR", "CL"] {
+            assert deemphasis_for_country(code) == 75
+        }
+        for code in ["GB", "DE", "FR", "JP", "AU", "NZ", "ZA", "IN", "XX", ""] {
+            assert deemphasis_for_country(code) == 50
+        }
+        let here = default_deemphasis()
+        assert here == 50 || here == 75
+    }
+}
+
+test "comfort preferences are booleans" {
+    provide { ComfortSys } {
+        assert increase_contrast() == (ComfortSys.increase_contrast() != 0)
+        assert differentiate_without_color() == (ComfortSys.differentiate_without_color() != 0)
+        assert reduce_transparency() == (ComfortSys.reduce_transparency() != 0)
+    }
+}
+
+test "a tactile alignment request is consumed only once" {
+    let a = morcego.app.App.new("window", .None)
+    a.pulse = true
+    assert a.take_pulse() && !a.take_pulse()
+}

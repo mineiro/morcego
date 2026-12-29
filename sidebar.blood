@@ -1,0 +1,149 @@
+/// The window navigation, station list and source switch.
+namespace morcego.screen
+
+priv fn shell_color(a: morcego.app.App) -> ui.Color {
+    ui.Color.from_rgb(if a.look.day { 0xEFEFF1 } else { 0x090909 }, 1.0)
+}
+
+priv fn line_style(a: morcego.app.App, mut v: ui.View<morcego.app.Msg>) -> ui.StyleId {
+    v.style(ui.Style { bg: .Some(if a.look.high_contrast { ui.Color.from_rgb(a.look.border, 1.0) } else { lift(a, 0.11) }) })
+}
+
+priv fn action_style(a: morcego.app.App, mut v: ui.View<morcego.app.Msg>, active: bool) -> ui.StyleId {
+    v.style(ui.Style {
+        bg: if active { .Some(lift(a, 0.08)) } else { .None },
+        hover_bg: .Some(lift(a, 0.12)), pressed_bg: .Some(lift(a, 0.20)),
+        radius: 7.0,
+    })
+}
+
+priv fn symbol(mut v: ui.View<morcego.app.Msg>, icon: ui.ImageId, side: f32) {
+    v.image("icon", ui.Size { w: side, h: side }, icon)
+    v.decorative()
+}
+
+/// One hit rectangle, including the glyph, caption, and space between them.
+priv fn tool(a: morcego.app.App, mut v: ui.View<morcego.app.Msg>, key: str, icon: ui.ImageId, caption: str, label: str, width: f32, style: ui.StyleId, move msg: morcego.app.Msg) {
+    let text = v.style(ui.Style { color: .Some(ui.Color.from_rgb(a.look.ink, 1.0)), font: font(12.5, ui.FACE_MEDIUM) })
+    v.row(key, ui.Box { w: .Fixed(width), h: .Fixed(32.0), style, align: .Center, justify: .Center, gap: 5.0 }) { mut v =>
+        v.on_click(move msg)
+        v.describe(0, label)
+        v.describe_click_label(label)
+        symbol(mut v, icon, 20.0)
+        if !caption.is_empty() { v.text("label", caption, text) }
+    }
+}
+
+priv fn nav(a: morcego.app.App, mut v: ui.View<morcego.app.Msg>, key: str, icon: ui.ImageId, caption: str, hint: str, active: bool, move msg: morcego.app.Msg) {
+    let style = action_style(a, mut v, active)
+    let text = v.style(ui.Style { color: .Some(ui.Color.from_rgb(a.look.ink, 1.0)), font: font(13.5, if active { ui.FACE_SEMIBOLD } else { ui.FACE_REGULAR }) })
+    let dim = v.style(ui.Style { color: .Some(ui.Color.from_rgb(a.look.dim, 1.0)), font: text_at(11.0) })
+    v.row(key, ui.Box { h: .Fixed(34.0), style, align: .Center, gap: 9.0, pad: ui.Insets.xy(9.0, 0.0) }) { mut v =>
+        v.on_click(move msg)
+        v.describe(0, if active { "$caption, selected" } else { caption })
+        v.describe_click_label(caption)
+        symbol(mut v, icon, 20.0)
+        v.text("label", caption, text)
+        if !hint.is_empty() {
+            v.spacer("gap", .Fill, .Hug)
+            v.text("key", hint, dim)
+        }
+    }
+}
+
+priv fn station_rows(p: Pane, mut v: ui.View<morcego.app.Msg>, w: f32) {
+    let a = p.app
+    let g = p.art.icons
+    let base = action_style(a, mut v, false)
+    let current = v.style(ui.Style {
+        bg: .Some(ui.Color.from_rgb(morcego.paint.mix(a.look.ground, a.look.accent, 0.11), 1.0)),
+        hover_bg: .Some(lift(a, 0.13)), radius: 6.0,
+    })
+    let face = font(13.0, ui.FACE_REGULAR)
+    let accent = ui.Color.from_rgb(a.look.accent_text, 1.0)
+    let name = v.style(ui.Style { color: .Some(ui.Color.from_rgb(a.look.ink, 1.0)), font: face })
+    let tuned = v.style(ui.Style { color: .Some(accent), font: face })
+    let number = v.style(ui.Style { color: .Some(ui.Color.from_rgb(a.look.dim, 1.0)), font: text_at(11.0) })
+    let here = v.style(ui.Style { color: .Some(accent), font: text_at(11.0) })
+    v.scroll(if a.pinned_only { "pins" } else { "stations" }, ui.Box { h: .Fill, gap: 1.0 }) { mut v =>
+        if a.pinned_only && a.book.knots.is_empty() {
+            v.col("empty", ui.Box { pad: ui.Insets.all(10.0), gap: 6.0 }) { mut v =>
+                v.text("title", "No pinned stations", name)
+                v.text("hint", "Use the star to pin a station.", number)
+            }
+            return
+        }
+        for r in p.rows {
+            let active = !a.state.sky && r.hz == a.here_hz()
+            let hz = morcego.app.mhz(r.hz)
+            let title = if r.name.is_empty() { morcego.dial.of(r.hz).name() } else { r.name.clone() }
+            let room = w - 64.0 - v.measure_text(hz, text_at(11.0))
+            v.row("station-${r.hz}", ui.Box { h: .Fixed(32.0), style: if active { current } else { base }, align: .Center, gap: 6.0, pad: ui.Insets.xy(8.0, 0.0) }) { mut v =>
+                v.on_click(.Tune { hz: r.hz.to_f64() })
+                v.describe(0, "$title, $hz megahertz${if r.pinned { ", pinned" } else { "" }}${if active { ", tuned" } else { "" }}")
+                v.describe_click_label("Tune to $title")
+                symbol(mut v, if active { g.tuned } else if r.pinned { g.pinned } else { g.radio }, 16.0)
+                v.text("name", fitted(mut v, title, face, room), if active { tuned } else { name })
+                v.spacer("space", .Fill, .Hug)
+                v.text("hz", hz, if active { here } else { number })
+            }
+        }
+    }
+}
+
+priv fn sidebar(p: Pane, mut v: ui.View<morcego.app.Msg>, w: f32) {
+    let a = p.app
+    let g = p.art.icons
+    let base = v.style(ui.Style { bg: .Some(shell_color(a)), blocks_input: true })
+    let normal = action_style(a, mut v, false)
+    let search = v.style(ui.Style { bg: .Some(lift(a, 0.015)), border: .Some(lift(a, 0.13)), border_w: 1.0, radius: 7.0, hover_bg: .Some(lift(a, 0.08)) })
+    let text = v.style(ui.Style { color: .Some(ui.Color.from_rgb(a.look.ink, 1.0)), font: font(13.0, ui.FACE_MEDIUM) })
+    let dim = v.style(ui.Style { color: .Some(ui.Color.from_rgb(a.look.dim, 1.0)), font: font(12.0, ui.FACE_REGULAR) })
+    let log = a.inspector && a.tab == 1
+    v.col("sidebar", ui.Box { w: .Fixed(w), h: .Fill, pad: ui.Insets.xy(9.0, 0.0), gap: 2.0, style: base }) { mut v =>
+        v.describe_pane_title("Navigation and stations")
+        v.row("top", ui.Box { h: .Fixed(46.0), align: .Center, justify: .End }) { mut v =>
+            tool(a, mut v, "fold", g.sidebar, "", "Hide Sidebar, Command B", 32.0, normal, .Sidebar { compact: !sidebar_fits(a, v.vp().w) })
+        }
+        v.row("search", ui.Box { h: .Fixed(31.0), style: search, align: .Center, gap: 6.0, pad: ui.Insets.xy(9.0, 0.0) }) { mut v =>
+            v.on_click(.Jump)
+            v.describe(0, "Search stations and commands, Command K")
+            symbol(mut v, g.search, 17.0)
+            v.text("label", "Search", dim)
+            v.spacer("gap", .Fill, .Hug)
+            v.text("key", "⌘K", dim)
+        }
+        v.spacer("space", .Hug, .Fixed(7.0))
+        nav(a, mut v, "radio", if a.state.sky { g.radio } else { g.tuned }, "Receiver", "", !a.state.sky && !log, .Receiver)
+        nav(a, mut v, "sky", g.plane, "Sky", if a.state.sky { "${a.chart.blips.len()}" } else { "" }, a.state.sky && !log, if a.state.sky { .Tab { tab: 0 } } else { .Sky })
+        nav(a, mut v, "recordings", g.library, "Recordings", "", a.library.is_some(), .Browse)
+        nav(a, mut v, "log", g.log, "Night Log", "", log, .NightLog)
+        v.spacer("section", .Hug, .Fixed(if v.vp().h < 560.0 { 2.0 } else { 16.0 }))
+        v.row("filter", ui.Box { h: .Fixed(32.0), align: .Center }) { mut v =>
+            v.row("pick", ui.Box { w: .Fill, h: .Fill, style: normal, align: .Center, pad: ui.Insets.xy(10.0, 0.0) }) { mut v =>
+                v.on_click(.Stations)
+                v.describe(0, if a.pinned_only { "Pinned. Show band stations" } else { "Band stations. Show pinned" })
+                v.text("label", if a.pinned_only { "Pinned  ⌄" } else { "Stations  ⌄" }, dim)
+            }
+            if !a.state.sky {
+                let pinned = a.book.knotted(a.here_hz())
+                tool(a, mut v, "pin", if pinned { g.pinned } else { g.star }, "", if pinned { "Unpin current station" } else { "Pin current station" }, 32.0, normal, .Knot)
+            }
+        }
+        station_rows(p, mut v, w)
+        nav(a, mut v, "settings", g.gear, "Settings", "⌘,", a.settings, .Settings)
+        v.spacer("ruleSpace", .Hug, .Fixed(6.0))
+        v.rect("rule", ui.Box { h: .Fixed(1.0), style: line_style(a, mut v) })
+        v.row("source", ui.Box { h: .Fixed(58.0), gap: 9.0, align: .Center, pad: ui.Insets.xy(6.0, 0.0) }) { mut v =>
+            let tile = v.style(ui.Style { bg: .Some(lift(a, 0.12)), radius: 7.0 })
+            let on = a.state.playing
+            v.row("tile", ui.Box { w: .Fixed(32.0), h: .Fixed(32.0), align: .Center, justify: .Center, style: tile }) { mut v => symbol(mut v, if on { g.bat } else { g.sleeping }, 26.0) }
+            v.col("label", ui.Box { w: .Fill, gap: 2.0 }) { mut v =>
+                v.text("app", "Morcego", text)
+                v.text("device", if a.state.demo { "Demo Air" } else if a.state.showing.is_some() { "Recording" } else if a.deaf() { "No device" } else if a.state.playing { "RTL-SDR" } else { "Asleep" }, dim)
+            }
+            tool(a, mut v, "power", if on { g.power } else { g.power_off }, "", if on { "Sleep receiver" } else { "Wake receiver" }, 32.0, normal, .Doze)
+            v.describe_switch(on)
+        }
+    }
+}

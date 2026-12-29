@@ -1,0 +1,114 @@
+/// Native inspector and Night Log navigation, filtering and rendered rows.
+namespace morcego.screen
+
+priv struct LogRig {
+    pane: Pane
+    scene: ui.Scene<morcego.app.Msg>
+    shell: ui.FakeShell
+}
+
+priv fn log_rig() -> LogRig {
+    let r = LogRig {
+        pane: Pane { app: morcego.app.App.new(NAME, .Some(98_300_000)) },
+        scene: ui.Scene.open<morcego.app.Msg>(256, 1400.0, 900.0),
+        shell: ui.FakeShell {},
+    }
+    r.pane.art.fall_h = 330.0
+    r.pane.app.fall_lines = morcego.paint.FALL_TARGET_LINES
+    r.pane.app.hear(.State { state: morcego.wire.State { playing: true, station_hz: 98_300_000, centre_hz: 98_000_000, muted: false, listeners: 1, tuned_by: NAME } })
+    r.settle()
+    r.pane.app.outbox.clear()
+    r
+}
+
+pub fn LogRig.settle(mut r: LogRig) {
+    r.scene.invalidate()
+    let _ = r.scene.step_with(r.pane, mut r.shell, ui.OutlineText {}, draw)
+}
+
+pub fn LogRig.input(mut r: LogRig, i: ui.Input) {
+    r.scene.input_with(mut r.pane, i, draw, on)
+    r.settle()
+}
+
+pub fn LogRig.type_in(mut r: LogRig, text: str) {
+    for c in text.chars() { r.input(.Key { key: .Char { ch: c } }) }
+}
+
+pub fn LogRig.click(mut r: LogRig, at: ui.Id) {
+    let .Some(rc) = r.scene.rect_of(at) else { assert false; return }
+    let x = rc.x + rc.w / 2.0
+    let y = rc.y + rc.h / 2.0
+    r.input(.Move { x, y })
+    r.input(.Down { x, y })
+    r.input(.Up { x, y })
+}
+
+priv fn log_row(id: u64) -> ui.Id {
+    ui.key("frame").child("side").child("inspector").child("scroll").child("body").index(id)
+}
+
+test "inspector opens from the header, navigates tabs, filters rendered rows and clears" {
+    let r = log_rig()
+    assert !r.pane.app.inspector && r.pane.app.tab == 0
+    assert(r.pane.app.journal.rds("20:00:00", 98_300_000, "MANIA FM", "First song"))
+    assert(r.pane.app.journal.saved("20:00:05", 98_300_000, "Saved WAV", "0:12", "/tmp/clip.wav"))
+    assert(r.pane.app.journal.agent("20:00:10", 98_300_000, "Claude", "Tuned to 88.9", .Some(88_900_000)))
+    r.settle()
+    let pill = ui.key("frame").child("root").child("toolbar").child("inspector")
+    assert r.scene.rect_of(pill).is_some()
+    r.click(pill)
+    assert r.pane.app.inspector
+    let side = ui.key("frame").child("side").child("inspector")
+    let .Some(panel) = r.scene.rect_of(side) else { assert false; return }
+    assert panel.h > 500.0
+    let body = side.child("scroll").child("body")
+    assert r.scene.rect_of(body.child("station")).is_some()
+    assert r.scene.rect_of(log_row(1)).is_none()
+    r.click(side.child("tabs").child("log"))
+    assert r.pane.app.tab == 1 && r.scene.rect_of(side.child("filter").child("query")).is_some()
+    let .Some(r3) = r.scene.rect_of(log_row(3)) else { assert false; return }
+    let .Some(r2) = r.scene.rect_of(log_row(2)) else { assert false; return }
+    let .Some(r1) = r.scene.rect_of(log_row(1)) else { assert false; return }
+    assert r3.y < r2.y && r2.y < r1.y
+    assert r3.x >= panel.x && r3.x + r3.w <= panel.x + panel.w + 0.5
+    r.click(side.child("filter").child("query"))
+    r.type_in("song")
+    assert r.pane.app.log_query == "song" && r.pane.app.tab == 1 && r.pane.app.journal.len() == 3
+    assert r.scene.rect_of(log_row(1)).is_some()
+    assert r.scene.rect_of(log_row(2)).is_none() && r.scene.rect_of(log_row(3)).is_none()
+    assert r.scene.rect_of(side.child("caption").child("scope")).is_some()
+    assert r.scene.rect_of(side.child("caption").child("count")).is_some()
+    assert r.scene.rect_of(side.child("filter").child("clear")).is_none()
+    r.click(side.child("filter").child("reset"))
+    assert r.pane.app.journal.len() == 3 && r.pane.app.log_query.is_empty()
+    assert r.scene.rect_of(log_row(3)).is_some()
+    r.click(side.child("filter").child("clear"))
+    assert r.pane.app.journal.is_empty() && r.pane.app.log_query == ""
+    assert r.scene.rect_of(log_row(1)).is_none()
+    assert r.scene.rect_of(body.child("empty")).is_some()
+    r.click(side.child("tabs").child("radio"))
+    assert r.pane.app.tab == 0 && r.pane.app.inspector && r.scene.rect_of(body.child("station")).is_some()
+    r.click(side.child("tabs").child("close"))
+    assert !r.pane.app.inspector && r.scene.rect_of(side).is_none()
+}
+
+test "clicking rendered Night Log rows tunes, reveals and replays their targets" {
+    let r = log_rig()
+    r.pane.app.received = 3_000_000
+    assert(r.pane.app.journal.saved("20:00:20", 98_300_000, "Saved WAV", "0:12", "/tmp/clip.wav"))
+    assert(r.pane.app.journal.rds("20:00:10", 101_300_000, "GLOBO", "News"))
+    assert(r.pane.app.journal.voice("20:00:00", 121_500_000, "Tower", "Mayday", .Some(1_000_000)))
+    r.pane.app.inspector = true
+    r.pane.app.tab = 1
+    r.settle()
+    r.click(log_row(1))
+    assert r.pane.app.reveal == "/tmp/clip.wav" && r.pane.app.outbox.is_empty()
+    r.click(log_row(2))
+    assert r.pane.app.wanted_hz == .Some(101_300_000u32)
+    assert r.pane.app.outbox == [morcego.wire.Request.Tune { station_hz: 101_300_000 }]
+    r.click(log_row(3))
+    assert r.pane.app.echo == .Some(morcego.wire.Echo { station_hz: 121_500_000, behind: 2_000_000 })
+    assert r.pane.app.echo_latched && r.pane.app.outbox.len() == 2
+    assert r.pane.app.outbox[1] == morcego.wire.Request.Replay { station_hz: 121_500_000, behind: 2_000_000 }
+}

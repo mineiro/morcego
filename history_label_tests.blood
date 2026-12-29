@@ -1,0 +1,121 @@
+namespace morcego.a11y
+
+priv fn listening() -> morcego.app.App {
+    let a = morcego.app.App.new("test", .Some(98_300_000))
+    a.hear(.State { state: morcego.wire.State { playing: true, station_hz: 98_300_000, centre_hz: 98_000_000, listeners: 1, tuned_by: "test" } })
+    a.outbox.clear()
+    a
+}
+
+priv fn fill(mut a: morcego.app.App, count: u64) {
+    let db = morcego.band.scenery(98_000_000, 98_300_000, 30.0)
+    for i in 1..=count { a.heard.push(98_000_000, 98_300_000, false, db, i * 32_768) }
+    a.received = count * 32_768
+}
+
+test "history label describes the eight-second graph, scrubbing and Live for newest" {
+    let a = listening()
+    fill(mut a, morcego.paint.FALL_TARGET_LINES)
+    let label = history_label(a)
+    assert label.contains("Audio and signal history")
+    assert label.contains("8 seconds of replay and scrub")
+    assert label.contains("Live for newest")
+    assert !label.contains("short history")
+    assert !label.contains("Replaying")
+    assert !label.contains("paused waterfall")
+}
+
+test "history label reports the last replay position and seconds ago" {
+    let a = listening()
+    fill(mut a, morcego.paint.FALL_TARGET_LINES)
+    a.seek_history(0.25)
+    let label = history_label(a)
+    assert label.contains("Replaying 6.0 seconds ago")
+    assert label.contains("last position 25 percent")
+    assert label.contains("Live for newest")
+    assert !label.contains("short history")
+    // Going live clears the replay position.
+    a.go_live()
+    assert !history_label(a).contains("Replaying")
+    assert history_label(a).contains("Live for newest")
+    // A confirmed remote replay moves the label too.
+    a.outbox.clear()
+    a.state.echo = .Some(morcego.wire.Echo { station_hz: 98_300_000, behind: morcego.past.LONGEST / 2 })
+    let remote = history_label(a)
+    assert remote.contains("Replaying 4.0 seconds ago")
+    assert remote.contains("last position 50 percent")
+}
+
+test "history label calls out short history without losing the full span or Live" {
+    let partial = listening()
+    fill(mut partial, 100)
+    let short = history_label(partial)
+    assert short.contains("short history")
+    assert short.contains("only 1.6 seconds so far")
+    assert short.contains("8 seconds of replay and scrub")
+    assert short.contains("Live for newest")
+    // A fresh clock with no lines yet is also short, and names what it has.
+    let fresh = listening()
+    fresh.received = morcego.play.RATE.to_u64() * 2
+    let early = history_label(fresh)
+    assert early.contains("short history") && early.contains("only 2.0 seconds so far")
+    // A client that only knows the sample clock can still have a full buffer.
+    fresh.received = morcego.past.LONGEST
+    assert !history_label(fresh).contains("short history")
+}
+
+test "history label says a paused waterfall is independent of replay history" {
+    let a = listening()
+    fill(mut a, 300)
+    a.paused_fall = true
+    let label = history_label(a)
+    assert label.contains("paused waterfall is independent")
+    assert label.contains("history continues")
+    assert label.contains("8 seconds of replay and scrub")
+    assert label.contains("Live for newest")
+    a.seek_history(0.5)
+    let replay = history_label(a)
+    assert replay.contains("Replaying 4.0 seconds ago")
+    assert replay.contains("last position 50 percent")
+    assert replay.contains("paused waterfall is independent")
+}
+
+test "history label guards off, unavailable and no-station states" {
+    let off = listening()
+    off.rest()
+    let quiet = history_label(off)
+    assert quiet.contains("unavailable") && quiet.contains("radio off")
+
+    let stopped = listening()
+    let s = stopped.state.clone()
+    s.playing = false
+    stopped.state = s
+    assert history_label(stopped).contains("unavailable") && history_label(stopped).contains("radio not playing")
+
+    let sky = listening()
+    let s = sky.state.clone()
+    s.sky = true
+    sky.state = s
+    assert history_label(sky).contains("unavailable") && history_label(sky).contains("sky")
+
+    let scanning = listening()
+    let s = scanning.state.clone()
+    s.scanning = true
+    scanning.state = s
+    assert history_label(scanning).contains("unavailable") && history_label(scanning).contains("scanning")
+
+    let hunting = listening()
+    let s = hunting.state.clone()
+    s.hunting = true
+    hunting.state = s
+    assert history_label(hunting).contains("unavailable") && history_label(hunting).contains("hunting")
+
+    let raw = listening()
+    let reel = morcego.raw.Reel { path: "air.sigmf-data", centre_hz: 98_000_000, station_hz: 98_300_000, bytes: 0 }
+    raw.state.showing = .Some(morcego.wire.Showing { reel, seconds: 0.0 })
+    assert history_label(raw).contains("unavailable") && history_label(raw).contains("raw recording")
+
+    let untuned = listening()
+    untuned.station_hz = 0
+    assert history_label(untuned).contains("unavailable") && history_label(untuned).contains("no station")
+}

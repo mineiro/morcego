@@ -1,0 +1,68 @@
+/// The last eight seconds of measured audio at the tuned frequency, as a scrub background.
+namespace morcego.trace
+
+/// Distance between bar centres, in twice-point pixels.
+priv const PITCH: u64 = 6
+/// Width of one bar, in twice-point pixels.
+priv const BAR_W: u64 = 2
+/// A quiet mark, behind the transport controls.
+priv const LIGHT: f32 = 0.75
+
+/// The width of one `band.Heard` bin in Hz.
+priv fn bin_hz() -> f64 { morcego.band.WIDEST_HZ / morcego.play.BINS.to_f64() }
+
+/// Use the demodulated channel when available. For a frequency that was in the recorded
+/// band but not tuned at that moment, show its measured RF strength. Leave gaps blank.
+pub fn draw(mut pix: morcego.paint.Pix, heard: morcego.band.Heard, hz: u32, look: morcego.paint.Look) {
+    pix.clear()
+    if pix.w == 0 || pix.h < 2 || hz == 0 { return }
+    let slots = std.num.max(pix.w / PITCH, 1)
+    // -1 means no line in this slot measured `hz`.
+    let peak: Vec<i32> = Vec.filled(slots, -1)
+    let total = morcego.paint.FALL_TARGET_LINES
+    let kept = std.num.min(heard.count, total)
+    let half = bin_hz()
+    let edge = morcego.band.WIDEST_HZ / 2.0
+    let at = hz.to_f64()
+    let .Some(newest) = heard.line(0) else { return }
+    let span = morcego.past.LONGEST
+    let previous = newest.end
+    for age in 0..kept {
+        let .Some(l) = heard.line(age) else { continue }
+        // Scans, retunes and dropped rows leave holes in the sample clock. Keep those
+        // gaps in their original places so the pointer and playback agree.
+        if l.end > previous { break }
+        previous = l.end
+        let behind = if newest.end == 0 { age * span / total } else { newest.end - l.end }
+        if behind >= span { break }
+        // A line remembers only what its own band covered.
+        let centre = l.centre_hz.to_f64()
+        let low = centre - edge
+        let high = centre + edge - 2.0 * half
+        if at < low || at >= high { continue }
+        let from = std.f64.max(at - half, low)
+        let to = std.f64.min(at + half, high)
+        let level = heard.audio_at(l, hz)
+        let .Some(shade) = (if level.is_some() { level } else { heard.shade(l, from, to) }) else { continue }
+        let slot = slots - 1 - behind * slots / span
+        if shade.to_i32() > peak[slot] { peak[slot] = shade.to_i32() }
+    }
+    let mid = pix.h / 2
+    // Tallest bar is about 4/11 of the height to each side, leaving a margin above and below.
+    let most = std.num.min(std.num.max(pix.h * 4 / 11, 1), mid)
+    for k in 0..slots {
+        let shade = peak[k]
+        if shade < 0 { continue }
+        let tall = 1 + ((shade.to_f32() / 255.0) * (most - 1).to_f32()).round().to_u64()
+        let left = k * pix.w / slots
+        let right = (k + 1) * pix.w / slots
+        let width = std.num.min(BAR_W, right - left)
+        let x = left + (right - left - width) / 2
+        for dy in 0..tall {
+            for dx in 0..width {
+                pix.dot((x + dx).to_i64(), (mid - 1 - dy).to_i64(), 1, look.dim, LIGHT)
+                pix.dot((x + dx).to_i64(), (mid + dy).to_i64(), 1, look.dim, LIGHT)
+            }
+        }
+    }
+}

@@ -1,0 +1,52 @@
+namespace morcego.seat
+
+test "old prefs.json without hide_sidebar keeps every other field" {
+    provide { std.sys.Host, morcego.raw.DiskSys, morcego.library.LibrarySys } {
+        let place = morcego.helper.Place { dir: "/tmp/morcego-seat-sidebar-old-${std.sys.Process.pid()}" }
+        std.sys.Fs.make_dir_all(place.dir)?
+        defer std.sys.Fs.remove_tree(place.dir)?
+        std.sys.write_text(prefs_path(place), "{\"theme\":\"dark\",\"bare_keys\":false,\"haptics\":false,\"bar_title\":true,\"fine_air\":true,\"deemphasis_us\":50,\"bar_freq\":105500000,\"in_bar\":true}\n")?
+        let old = prefs_read(place)
+        assert !old.hide_sidebar
+        assert old.theme is .Dark && !old.bare_keys && !old.haptics && old.bar_title && old.fine_air
+        assert old.deemphasis_us == 50 && old.bar_freq == 105_500_000 && old.in_bar
+    }
+}
+
+test "hide_sidebar is saved by the window, read by the bar and survives reopen" {
+    provide { std.sys.Host, morcego.raw.DiskSys, morcego.library.LibrarySys } {
+        let place = morcego.helper.Place { dir: "/tmp/morcego-seat-sidebar-save-${std.sys.Process.pid()}" }
+        std.sys.Fs.make_dir_all(place.dir)?
+        defer std.sys.Fs.remove_tree(place.dir)?
+        let win = open(place, "window", .Some(98_000_000))
+        let bar = open(place, "bar", .Some(98_000_000))
+        win.set_prefs(morcego.app.Prefs { hide_sidebar: true, ..win.prefs })
+        save(place, mut win)
+        assert prefs_read(place).hide_sidebar
+        assert open(place, "window", .None).prefs.hide_sidebar
+        bar.prefs_at = 0
+        save(place, mut bar)
+        assert bar.prefs.hide_sidebar
+        bar.set_prefs(morcego.app.Prefs { hide_sidebar: false, ..bar.prefs })
+        save(place, mut bar)
+        assert !prefs_read(place).hide_sidebar
+        assert !open(place, "window", .None).prefs.hide_sidebar
+    }
+}
+
+test "window and bar changing hide_sidebar and other fields concurrently keep both" {
+    provide { std.sys.Host, morcego.raw.DiskSys, morcego.library.LibrarySys } {
+        let place = morcego.helper.Place { dir: "/tmp/morcego-seat-sidebar-merge-${std.sys.Process.pid()}" }
+        std.sys.Fs.make_dir_all(place.dir)?
+        defer std.sys.Fs.remove_tree(place.dir)?
+        let win = open(place, "window", .Some(98_000_000))
+        let bar = open(place, "bar", .Some(98_000_000))
+        bar.set_prefs(morcego.app.Prefs { hide_sidebar: true, ..bar.prefs })
+        save(place, mut bar)
+        // The window has not looked yet, so its stale bare_keys change must not erase hide_sidebar.
+        win.set_prefs(morcego.app.Prefs { bare_keys: false, ..win.prefs })
+        save(place, mut win)
+        let both = prefs_read(place)
+        assert both.hide_sidebar && !both.bare_keys
+    }
+}

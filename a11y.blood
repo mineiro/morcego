@@ -1,0 +1,338 @@
+/// What VoiceOver is told, without needing a window: control labels, polite announcements, and
+/// the stations and aircraft that can be stepped through in the band wire, inspector and sky.
+namespace morcego.a11y
+
+/// How long a retune waits for the dial to stop moving before it is spoken aloud, in nanoseconds.
+pub const RETUNE_HOLD_NS: u64 = 300_000_000
+
+/// What the header's frequency button says when activated.
+pub const HEADER_CLICK: str = "Edit or jump to frequency"
+
+/// One accessible row: a short name, what it is doing, and what activating it does.
+@derive(Eq, Show)
+pub struct Node {
+    pub key: str
+    /// The station's frequency in Hz, or the aircraft's ICAO address.
+    pub id: u32
+    pub label: str
+    pub value: str
+    pub click: str
+}
+
+/// The whole label VoiceOver reads for a row: `label, value`.
+pub fn Node.speech(n: Node) -> str { if n.value.is_empty() { n.label.clone() } else { "${n.label}, ${n.value}" } }
+
+/// A sentence handed to `Window.a11y_announce`.
+@derive(Eq, Show)
+pub struct Announcement { pub text: str, pub polite: bool }
+
+/// Debounces retune announcements so stepping across channels speaks once, after the dial rests,
+/// and never cuts itself off or the radio audio.
+@derive(Copy)
+pub struct Announcer {
+    /// The last frequency announced, or 0 before the first.
+    pub said_hz: u32 = 0
+    /// The frequency waiting for the dial to rest, or 0.
+    pub pending_hz: u32 = 0
+    /// When `pending_hz` may be spoken, in `Clock.now()` nanoseconds.
+    pub announce_due_ns: u64 = 0
+}
+
+pub fn Announcer.new() -> Announcer { Announcer {} }
+
+/// Feeds the currently playing frequency at `now_ns`. Returns a polite announcement only once the
+/// same frequency has held for `RETUNE_HOLD_NS`; stepping through channels resets the timer.
+pub fn Announcer.poll(mut an: Announcer, now_ns: u64, hz: Option<u32>) -> Option<Announcement> {
+    let .Some(now_hz) = hz else {
+        // Silence, muting or the sky: nothing to announce and nothing pending.
+        an.pending_hz = 0
+        an.announce_due_ns = 0
+        return .None
+    }
+    if now_hz == an.said_hz {
+        // Tuned back to what was last spoken, or still there: no announcement.
+        an.pending_hz = 0
+        an.announce_due_ns = 0
+        return .None
+    }
+    if an.pending_hz != now_hz {
+        an.pending_hz = now_hz
+        an.announce_due_ns = now_ns + RETUNE_HOLD_NS
+        return .None
+    }
+    if now_ns < an.announce_due_ns { return .None }
+    an.said_hz = now_hz
+    an.pending_hz = 0
+    an.announce_due_ns = 0
+    .Some(Announcement { text: "${morcego.app.mhz(now_hz)} megahertz", polite: true })
+}
+
+/// The header VFO's accessible name.
+pub fn header_label(a: morcego.app.App) -> str {
+    let unit = if a.unit() == "MHz" { "megahertz" } else { a.unit() }
+    if a.state.sky { return "${a.number()} aircraft" }
+    let name = a.here_name()
+    if name.is_empty() { "${a.number()} $unit" } else { "${a.number()} $unit, $name" }
+}
+
+/// Toggle chips the header can show.
+@derive(Copy, Eq, Show)
+pub enum Chip { Mute, PauseWaterfall, Sky, Inspector, DemoAir }
+
+/// The visible names of the toggle chips.
+pub fn Chip.label(c: Chip) -> str {
+    match c {
+        .Mute => "Mute",
+        .PauseWaterfall => "Pause Waterfall",
+        .Sky => "Sky",
+        .Inspector => "Inspector",
+        .DemoAir => "Demo Air",
+    }
+}
+
+/// What activating each chip does, for `describe_click_label`.
+pub fn Chip.action(c: Chip) -> str {
+    match c {
+        .Mute => "silence or listen to the radio",
+        .PauseWaterfall => "freeze or resume the waterfall",
+        .Sky => "watch aircraft around, or go back to the radio",
+        .Inspector => "show or hide the inspector",
+        .DemoAir => "turn demo air on or off",
+    }
+}
+
+/// The states the chips show as their `describe_switch(checked)` value.
+@derive(Copy, Eq, Show)
+pub struct ChipState {
+    pub muted: bool = false
+    pub paused: bool = false
+    pub sky: bool = false
+    pub inspector: bool = false
+    pub demo: bool = false
+}
+
+/// What the chips show now.
+pub fn ChipState.from(a: morcego.app.App) -> ChipState {
+    ChipState { muted: a.state.silenced(), sky: a.state.sky, paused: a.paused_fall, inspector: a.inspector, demo: a.state.demo }
+}
+
+/// Whether chip `c` is on.
+pub fn Chip.checked(c: Chip, s: ChipState) -> bool {
+    match c {
+        .Mute => s.muted,
+        .PauseWaterfall => s.paused,
+        .Sky => s.sky,
+        .Inspector => s.inspector,
+        .DemoAir => s.demo,
+    }
+}
+
+/// The knob plate's accessible name, including its current readable value.
+pub fn knob_label(a: morcego.app.App, k: morcego.knobs.Knob) -> str {
+    let at = a.stands(k)
+    let text = morcego.knobs.Knob.text(k, at)
+    match k {
+        .Gain => "Gain, $text",
+        .Squelch => "Squelch, $text",
+        .Width => "Width, $text",
+    }
+}
+
+/// The `(current, min, max)` values for `describe_range(current, min, max, true, true)`.
+/// Gain is in dB (0..60; automatic reads as 0 with its label saying "auto"), squelch in dB (0..30),
+/// and width in kHz (6..25 for voices, 100..200 for FM).
+pub fn knob_range(a: morcego.app.App, k: morcego.knobs.Knob) -> (f32, f32, f32) {
+    match k {
+        .Gain => {
+            let at = a.stands(.Gain)
+            (if at == morcego.knobs.AUTO { 0.0 } else { at.to_f32() / 10.0 }, 0.0, 60.0)
+        },
+        .Squelch => (a.stands(.Squelch).to_f32(), 0.0, 30.0),
+        .Width => {
+            let at = a.stands(.Width).to_f32() / 1000.0
+            if morcego.dial.of(a.station_hz).speaks() { (at, 6.0, 25.0) } else { (at, 100.0, 200.0) }
+        },
+    }
+}
+
+/// The modal overlays that trap VoiceOver focus and announce themselves as dialogs.
+@derive(Copy, Eq, Show)
+pub enum Dialog { Omni, Library, Settings, Confirm }
+
+pub fn Dialog.title(d: Dialog) -> str {
+    match d {
+        .Omni => "Jump to frequency or station",
+        .Library => "Library",
+        .Settings => "Settings",
+        .Confirm => "Confirm",
+    }
+}
+
+pub fn Dialog.hint(d: Dialog) -> str {
+    match d {
+        .Omni => "type a frequency, station name, band or command. Return to go, Escape to close.",
+        .Library => "browse recordings. Escape to close.",
+        .Settings => "change themes, audio and accessibility. Escape to close.",
+        .Confirm => "Return to confirm, Escape to cancel.",
+    }
+}
+
+/// The dialog container's accessible name; an empty `title` uses the dialog's default.
+pub fn dialog_speech(d: Dialog, title: str) -> str {
+    let name = if title.is_empty() { Dialog.title(d) } else { title.clone() }
+    "$name dialog. ${Dialog.hint(d)}"
+}
+
+/// How many channels are being heard at once: the main station plus every ear that stays.
+pub fn ear_count(a: morcego.app.App) -> u64 {
+    if !a.state.playing || a.state.sky { return 0 }
+    a.others().len() + 1
+}
+
+/// The full status spoken by `I` and by `Radio > Speak Status`: frequency, band, name, state,
+/// SNR, stereo and ear count, or a short sentence when not playing or watching the sky.
+pub fn status_speech(a: morcego.app.App) -> str {
+    let source = if a.state.demo { "Demo Air. " } else { "" }
+    let owner = a.ownership()
+    let intro = if owner.is_empty() { source } else { "$source$owner. " }
+    if a.state.sky {
+        let n = a.chart.blips.len()
+        if n == 0 { return "${intro}watching the sky. no aircraft yet." }
+        if n == 1 { return "${intro}watching the sky. 1 aircraft." }
+        return "${intro}watching the sky. $n aircraft."
+    }
+    let hz = a.here_hz()
+    let band = morcego.dial.of(hz)
+    let name = a.here_name()
+    let label = if name.is_empty() { "unnamed" } else { move name }
+    let head = "$intro${morcego.app.mhz(hz)} megahertz, ${band.name()}, $label"
+    if !a.state.playing {
+        if a.radio is .Waking { return "$head. waking up." }
+        if a.deaf() { return "$head. no dongle." }
+        if a.radio is .Off { return if a.trouble.is_empty() { "$head. asleep." } else { "$head. ${a.trouble}." } }
+        return "$head. not playing."
+    }
+    if a.state.echo is .Some(e) && hz != a.station_hz { return "$head. replaying ${morcego.app.ago(e)}." }
+    let db = std.text.fmt_f32_fixed(std.f32.max(a.strength, 0.0), 0)
+    let ears = ear_count(a)
+    let ear_word = if ears == 1 { "1 ear" } else { "$ears ears" }
+    let stereo = if a.state.card.stereo { "stereo" } else { "mono" }
+    let activity = if a.state.silenced() { "muted" }
+        else if a.state.scanning { if a.state.hunting { "hunting" } else { "scanning" } }
+        else if a.state.echo is .Some(e) { "replaying ${morcego.app.ago(e)}" }
+        else { "playing" }
+    "$head. $activity, $db dB above the noise, $stereo, $ear_word."
+}
+
+/// The signal strength known for `hz`, in dB above the noise, if any.
+pub fn station_db(a: morcego.app.App, hz: u32) -> Option<f32> {
+    if hz == a.station_hz && a.state.playing && a.strength > 0.0 { return .Some(a.strength) }
+    for f in a.book.found { if f.hz == hz { return .Some(f.db) } }
+    for f in a.book.voices { if f.hz == hz { return .Some(f.db) } }
+    let half = morcego.dial.of(hz).half_channel()
+    if a.heard.centre_hz != 0 && (hz.to_f64() - a.heard.centre_hz.to_f64()).abs() <= 1_024_000.0 {
+        let level = a.heard.level_between(hz.to_f64() - half, hz.to_f64() + half)
+        if level > 0.0 { return .Some(level) }
+    }
+    .None
+}
+
+/// One discovered station as VoiceOver reads it: frequency, name, band, strength, knot, ear.
+pub fn station_node(a: morcego.app.App, hz: u32) -> Node {
+    let band = morcego.dial.of(hz)
+    let mhz = morcego.dial.mhz(hz)
+    let name = a.book.name(hz)
+    let label = if name.is_empty() { "$mhz megahertz" } else { "$mhz megahertz, $name" }
+    let bits: Vec<str> = [band.name()]
+    if station_db(a, hz) is .Some(db) { bits.push("${std.text.fmt_f32_fixed(std.f32.max(db, 0.0), 0)} dB above the noise") }
+    if hz == a.station_hz { bits.push("current station") }
+    if a.stays(hz) { bits.push("staying") }
+    if a.book.knotted(hz) { bits.push("tied to the wire") }
+    let value = ""
+    for bit in bits {
+        if !value.is_empty() { value.push(", ") }
+        value.push(bit)
+    }
+    let click = if hz == a.station_hz { "already tuned to $mhz megahertz" } else { "tune to $mhz megahertz" }
+    Node { key: "station-$hz", id: hz, label, value, click }
+}
+
+/// Every station known in the current band, plus the current station, lowest first.
+pub fn stations(a: morcego.app.App) -> Vec<Node> {
+    let band = morcego.dial.of(a.station_hz)
+    let list = a.book.all(band)
+    if !list.any({ hz => hz == a.station_hz }) { list.push(a.station_hz) }
+    list.sort()
+    let out: Vec<Node> = []
+    for hz in list { out.push(station_node(a, hz)) }
+    out
+}
+
+priv fn kind_word(kind: morcego.adsb.Kind) -> str {
+    match kind {
+        .Unknown => "",
+        .Light => "small plane",
+        .Jet => "airliner",
+        .Heavy => "heavy",
+        .Fast => "fast jet",
+        .Helicopter => "helicopter",
+        .Glider => "glider",
+        .Balloon => "balloon",
+        .Drone => "drone",
+        .Vehicle => "on wheels",
+    }
+}
+
+/// One tracked aircraft as VoiceOver reads it: callsign, emergency, kind/country, altitude, speed,
+/// direction, distance, and whether it is the followed one.
+pub fn aircraft_node(a: morcego.app.App, b: morcego.chart.Blip) -> Node {
+    let p = b.plane
+    let label = morcego.fleet.named(morcego.fleet.name(p))
+    let bits: Vec<str> = []
+    if p.alarm || p.squawk == "7700" {
+        bits.push(if p.squawk.is_empty() { "emergency" } else { "emergency, squawk ${p.squawk}" })
+    }
+    let what = kind_word(p.kind)
+    let from = morcego.fleet.country(p.icao)
+    let who = if what.is_empty() { from } else if from.is_empty() { what } else { "$what, $from" }
+    if !who.is_empty() { bits.push(who) }
+    if p.alt_ft is .Some(ft) {
+        let way = if (p.climb ?? 0) > 250 { ", climbing" } else if (p.climb ?? 0) < -250 { ", coming down" } else { "" }
+        bits.push("${morcego.fleet.thousands(ft)} ft$way")
+    }
+    if p.knots is .Some(k) {
+        bits.push("${std.text.fmt_f64_fixed(k * 1.852, 0)} km/h${if p.track is .Some(t) { ", going ${morcego.fleet.wind(t)}" } else { "" }}")
+    }
+    if b.now() is .Some(at) {
+        bits.push("${morcego.chart.distance(morcego.sky.km(a.chart.home, at))} away")
+    } else {
+        bits.push("hasn't said where it is")
+    }
+    if a.chart.chosen == .Some(p.icao) { bits.push("followed") }
+    let value = ""
+    for bit in bits {
+        if !value.is_empty() { value.push(", ") }
+        value.push(bit)
+    }
+    Node { key: "aircraft-${p.icao}", id: p.icao, label, value, click: "follow $label" }
+}
+
+/// Every tracked aircraft, nearest first, with ones that have no position last.
+pub fn aircraft(a: morcego.app.App) -> Vec<Node> {
+    let order: Vec<(f64, u32)> = []
+    for b in a.chart.blips { order.push((a.chart.far(b) ?? 1.0e9, b.plane.icao)) }
+    order.sort_by { x, y =>
+        if x.0 < y.0 { .Less } else if x.0 > y.0 { .Greater }
+        else if x.1 < y.1 { .Less } else if x.1 > y.1 { .Greater } else { .Equal }
+    }
+    let out: Vec<Node> = []
+    for (_, icao) in order {
+        for b in a.chart.blips { if b.plane.icao == icao { out.push(aircraft_node(a, b)) } }
+    }
+    out
+}
+
+/// The band wire's summary when nothing was found yet.
+pub fn band_summary(a: morcego.app.App) -> str {
+    "the whole band, ${a.book.heard(morcego.dial.of(a.station_hz)).len()} stations found"
+}

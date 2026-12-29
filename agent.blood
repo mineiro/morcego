@@ -106,11 +106,13 @@ pub fn Aircraft.line(a: Aircraft) -> str {
 
 /// What the sky holds after watching it for a while.
 @derive(Eq, Show, std.Json)
-pub struct Traffic { pub watched_s: f64, pub aircraft: Vec<Aircraft> }
+pub struct Traffic { pub demo: bool, pub watched_s: f64, pub aircraft: Vec<Aircraft> }
 
 @derive(Eq, Show, std.Json)
 pub struct Report {
     pub playing: bool
+    /// Synthetic stations and aircraft from Demo Air.
+    pub demo: bool = false
     @std.Json(omit_empty: true)
     pub mhz: Option<f64> = .None
     /// How well the station comes in: strong, fair, faint or nothing.
@@ -157,10 +159,16 @@ pub struct Report {
     pub voices: Vec<Station> = []
     /// What the user marked as favourites, with the user's own names for them.
     pub favourites: Vec<Favourite> = []
+    /// `copilot` lets agents steer, `ask` needs permission per request, `observe` locks the tuner.
+    pub agent_policy: str = "copilot"
+    /// Seconds left in the active agent lease, or 0 when the human is in control.
+    pub agent_lease_s: f64 = 0.0
+    /// The station before an agent took over, for one-click Revert; 0 if none.
+    pub prev_station_hz: u32 = 0
 }
 
 @derive(Eq, Show, std.Json)
-pub struct Finds { pub stations: Vec<Station> }
+pub struct Finds { pub demo: bool, pub stations: Vec<Station> }
 
 @derive(Copy, std.Json)
 @std.Json(deny_unknown_fields)
@@ -204,7 +212,7 @@ priv fn tool(s: Sign) -> mcp.Tool fails { mcp.Error } {
         .with_annotations(mcp.Tool.Annotations { read_only_hint: .Some(s.reads), destructive_hint: .Some(false), idempotent_hint: .Some(true), open_world_hint: .Some(false) })
 }
 
-priv const MHZ: str = "{\"type\":\"number\",\"minimum\":64,\"maximum\":468,\"description\":\"Frequency in MHz: FM stations from 64 to 108, like 88.9, aircraft from 118 to 136.975, amateurs from 144 to 148 and 430 to 440, boats from 156 to 163, or walkie-talkies from 462.55 to 467.725\"}"
+priv const MHZ: str = "{\"type\":\"number\",\"minimum\":64,\"maximum\":468,\"description\":\"Frequency in MHz: FM stations from 64 to 108, like 88.9, aircraft from 118 to 136.975, amateurs from 144 to 148 and 430 to 440, boats from 156 to 163, PMR446 from 446.00625 to 446.19375, or walkie-talkies from 462.55 to 467.725\"}"
 
 pub fn catalog() -> mcp.Catalog fails { mcp.Error } {
     mcp.Catalog.new(mcp.Catalog.Spec { tools: [
@@ -213,24 +221,24 @@ pub fn catalog() -> mcp.Catalog fails { mcp.Error } {
         tool(Sign { name: "play", title: "Play a station", about: "Tune to a station. If the radio is off, this opens Morcego's window, which plays it until the user closes it. The answer says how well the station comes in.", properties: "\"mhz\":$MHZ", required: "\"mhz\"" })?,
         tool(Sign { name: "replay", title: "Hear again", about: "Play again what was on the air up to 8 seconds ago, for the user to hear, then return to live. `mhz` can be another station within about 1 MHz of the one playing. Answers when the replay is over.", properties: "\"seconds_ago\":{\"type\":\"number\",\"exclusiveMinimum\":0,\"maximum\":8},\"seconds\":{\"type\":\"number\",\"exclusiveMinimum\":0,\"maximum\":30,\"description\":\"How long to replay; as long as seconds_ago if left out\"},\"mhz\":$MHZ", required: "\"seconds_ago\"" })?,
         tool(Sign { name: "mute", title: "Mute", about: "Silence the radio, or bring the sound back, without changing the station.", properties: "\"on\":{\"type\":\"boolean\",\"description\":\"true for silence\"}", required: "\"on\"" })?,
-        tool(Sign { name: "hunt", title: "Hunt for voices", about: "Sweep a band, `aircraft` unless you name another, until someone speaks, stay until they are done, and go on. It starts in the background: ask `status` later what it found. Playing a station also ends it.", properties: "\"on\":{\"type\":\"boolean\",\"description\":\"false to stop hunting\"},\"band\":{\"type\":\"string\",\"enum\":[\"aircraft\",\"ham\",\"marine\",\"ham UHF\",\"walkies\"]}", required: "\"on\"" })?,
+        tool(Sign { name: "hunt", title: "Hunt for voices", about: "Sweep a band, `aircraft` unless you name another, until someone speaks, stay until they are done, and go on. It starts in the background: ask `status` later what it found. Playing a station also ends it.", properties: "\"on\":{\"type\":\"boolean\",\"description\":\"false to stop hunting\"},\"band\":{\"type\":\"string\",\"enum\":[\"aircraft\",\"ham\",\"marine\",\"ham UHF\",\"walkies\",\"pmr446\"]}", required: "\"on\"" })?,
         tool(Sign { name: "adjust", title: "Turn a knob", about: "Change how the band of the current station is received, from now on. `gain`: \"auto\", or 0 to 60 dB; more hears farther, but too much smears strong stations. `squelch`, for voices only: how many dB above the noise a voice must be, up to 30, or \"open\". `width` of the channel in kHz: 6 to 25 for voices, 100 to 200 for FM stations. \"usual\" undoes it.", properties: "\"knob\":{\"type\":\"string\",\"enum\":[\"gain\",\"squelch\",\"width\"]},\"to\":{\"type\":\"string\",\"description\":\"A number, like \\\"12.5\\\", or \\\"usual\\\"\"}", required: "\"knob\",\"to\"" })?,
-        tool(Sign { name: "also", title: "Hear another station too", about: "Keep an ear on another station while the main one plays, up to 8 in all, or take it back. They must be within 1.8 MHz of each other. The lowest comes from the left and the highest from the right. Mostly for voices, where only one speaks at a time; two FM stations at once is a lot of noise. `play` changes the main station and leaves these, if they are still in reach.", properties: "\"mhz\":$MHZ,\"on\":{\"type\":\"boolean\",\"description\":\"false to stop hearing it\"}", required: "\"mhz\",\"on\"" })?,
+        tool(Sign { name: "also", title: "Hear another station too", about: "Add or remove a station alongside the main one, up to 8 in all within 1.8 MHz. The main station stays in the centre and each secondary station keeps its stereo position. `play` changes the main station and keeps the others in reach.", properties: "\"mhz\":$MHZ,\"on\":{\"type\":\"boolean\",\"description\":\"false to stop hearing it\"}", required: "\"mhz\",\"on\"" })?,
         tool(Sign { name: "planes", title: "See the aircraft around", about: "Listen to what aircraft say about themselves, and list them: flight, airline, position, altitude, speed, and how far and in which direction from the user. The dongle can't play at the same time, so the sound pauses for as long as this takes, and then comes back. Longer finds more: in a quiet sky the first one can take a minute.", properties: "\"seconds\":{\"type\":\"number\",\"minimum\":1,\"maximum\":60,\"description\":\"How long to listen; 20 if left out\"}" })?,
         tool(Sign { name: "stop", title: "Stop the radio", about: "Turn the radio off for everyone listening. To be quiet for a while, mute instead." })?,
     ] })?
 }
 
-priv fn to_mhz(hz: u32) -> f64 { (hz.to_f64() / 1.0e2).round() / 10_000.0 }
+priv fn to_mhz(hz: u32) -> f64 { hz.to_f64() / 1.0e6 }
 priv fn tenth(x: f32) -> f64 { (x.to_f64() * 10.0).round() / 10.0 }
 
 /// The station's frequency in Hz.
-priv fn to_hz(mhz: f64) -> u32 fails { morcego.client.Error } {
-    let hz = if mhz > 0.0 && mhz < 1000.0 { (mhz * 1.0e4).round().to_u32() * 100 } else { 0 }
+priv fn to_hz(place: morcego.helper.Place, mhz: f64) -> u32 needs { std.sys.Fs } fails { morcego.client.Error } {
+    let hz = if mhz > 0.0 && mhz < 1000.0 { (mhz * 1.0e6).round().to_u32() } else { 0 }
     if !morcego.dial.covers(hz) { fail morcego.client.Error.Refused { why: morcego.dial.WHERE.clone() } }
     // Callers may round the channels.
     let band = morcego.dial.of(hz)
-    if band.speaks() { band.snap(hz.to_f64()) } else { hz }
+    if band.speaks() { band.snap_air(hz.to_f64(), band == .Air && morcego.seat.prefs_read(place).fine_air) } else { hz }
 }
 
 priv fn some(s: str) -> Option<str> { if s.is_empty() { .None } else { .Some(s.clone()) } }
@@ -241,15 +249,25 @@ priv fn list(book: morcego.book.Book, found: Vec<morcego.find.Found>) -> Vec<Sta
     out
 }
 
-/// Describes the radio, measuring the signal if there is one.
-priv fn report(place: morcego.helper.Place, name: str) -> Report needs { Local } fails { morcego.client.Error, std.sys.IoError } {
-    let book = morcego.book.load(place)
+priv fn from_book(book: morcego.book.Book) -> Report {
     let favourites: Vec<Favourite> = []
     for k in book.knots { favourites.push(Favourite { mhz: to_mhz(k), name: some(book.name(k)) }) }
-    let out = Report { playing: false, stations: list(book, book.found), voices: list(book, book.voices), favourites }
-    let .Some(line) = morcego.client.connect(place, name, false)? else { return out }
+    Report { playing: false, stations: list(book, book.found), voices: list(book, book.voices), favourites }
+}
+
+/// Describes the radio, measuring the signal if there is one.
+priv fn report(place: morcego.helper.Place, name: str) -> Report needs { Local } fails { morcego.client.Error, std.sys.IoError } {
+    let .Some(line) = morcego.client.connect(place, name, false)? else {
+        return Report { agent_policy: place.policy(), ..from_book(morcego.book.load(place)) }
+    }
     defer morcego.client.Line.close(move line)
     let s = line.ask(.Status)?
+    let book = if s.demo { morcego.demo.stations() } else { morcego.book.load(place) }
+    let out = from_book(book)
+    out.demo = s.demo
+    out.agent_policy = s.agent_policy.clone()
+    out.agent_lease_s = s.agent_lease_s
+    out.prev_station_hz = s.prev_station_hz
     if !s.playing { return out }
     out.playing = true
     out.mhz = .Some(to_mhz(s.station_hz))
@@ -268,7 +286,7 @@ priv fn report(place: morcego.helper.Place, name: str) -> Report needs { Local }
     out.gain = .Some(morcego.knobs.Knob.Gain.text(s.at(.Gain)))
     if morcego.dial.of(s.station_hz).speaks() { out.squelch = .Some(morcego.knobs.Knob.Squelch.text(s.at(.Squelch))) }
     out.width = .Some(morcego.knobs.Knob.Width.text(s.at(.Width)))
-    out.chosen_by = .Some(s.tuned_by.clone())
+    out.chosen_by = .Some(if s.tuned_by.starts_with("MCP · ") { s.tuned_by["MCP · ".len()..].clone() } else { s.tuned_by.clone() })
     out.listeners = s.listeners
     if !s.scanning && !s.sky && line.measure()? is .Some(db) {
         out.signal = .Some(morcego.find.word(db))
@@ -286,23 +304,26 @@ priv fn reach(place: morcego.helper.Place, name: str) -> morcego.client.Line nee
 }
 
 priv fn play(place: morcego.helper.Place, name: str, station_hz: u32) -> Report needs { Local } fails { morcego.client.Error, std.sys.IoError } {
-    if morcego.client.connect(place, name, false)? is .Some(line) {
-        defer morcego.client.Line.close(move line)
-        if line.ask(.Status)?.playing {
-            let s = line.ask(.Tune { station_hz })?
-            // Asked for by name, so it should be heard.
-            if s.muted { let _ = line.ask(.Mute { on: false })? }
-            return report(place, name)?
-        }
+    let .Some(line) = morcego.client.connect(place, name, true)? else { fail morcego.client.Error.Gone }
+    defer morcego.client.Line.close(move line)
+    let before = line.ask(.Status)?
+    if before.agent_policy == morcego.wire.OBSERVE { fail .Refused { why: morcego.wire.OBSERVE_WHY.clone() } }
+    if before.playing {
+        let s = line.ask(.Tune { station_hz })?
+        if s.muted { let _ = line.ask(.Mute { on: false })? }
+        return report(place, name)?
     }
-    morcego.dock.launch(["window", "--tune", "$station_hz"])?
+    // The window only watches. Tuning goes through the same policy check as a warm start.
+    if before.agent_policy != morcego.wire.ASK && !morcego.dock.window_open(place) { morcego.dock.launch(["window", "--resting"])? }
+    let started = line.ask(.Play { station_hz, gain_tenths: .None, deemphasis_us: .None, device: .None, muted: .Some(false) })?
+    if !started.playing { fail .Refused { why: started.trouble ?? "the radio did not start" } }
     let until = std.sys.Clock.now() + START_NS
     while std.sys.Clock.now() < until {
         std.sys.Clock.sleep(std.time.millis(200))
         let now = report(place, name)?
-        if now.playing { return now }
+        if now.playing && now.listeners > 1 { return now }
     }
-    fail morcego.client.Error.Refused { why: "the window was opened, but the radio did not start; the window says why" }
+    fail morcego.client.Error.Refused { why: "the window did not join the receiver" }
 }
 
 priv fn replay(place: morcego.helper.Place, name: str, a: ReplayArgs) -> Report needs { Local } fails { morcego.client.Error, std.sys.IoError } {
@@ -315,7 +336,7 @@ priv fn replay(place: morcego.helper.Place, name: str, a: ReplayArgs) -> Report 
         // Hanging up ends the replay, whatever happens.
         defer morcego.client.Line.close(move line)
         let s = line.ask(.Status)?
-        let station_hz = if a.mhz is .Some(m) { to_hz(m)? } else { s.station_hz }
+        let station_hz = if a.mhz is .Some(m) { to_hz(place, m)? } else { s.station_hz }
         let half: i64 = morcego.play.RATE.to_i64() / 2 - 100_000
         if s.playing && (station_hz.to_i64() - s.centre_hz.to_i64()).abs() > half {
             fail morcego.client.Error.Refused { why: "${to_mhz(station_hz)} MHz was out of reach; the radio heard about ${to_mhz(s.centre_hz - half.to_u32())} to ${to_mhz(s.centre_hz + half.to_u32())} MHz" }
@@ -339,7 +360,7 @@ priv fn traffic(place: morcego.helper.Place, name: str, seconds: f64) -> Traffic
     let _ = line.ask(.Watch { on: true })?
     let _ = line.ask(.Sky { on: true, station_hz: morcego.dial.Band.Fm.home() })?
     let home = morcego.earth.home(place)
-    let out = Traffic { watched_s: 0.0, aircraft: [] }
+    let out = Traffic { demo: was.demo, watched_s: 0.0, aircraft: [] }
     let least = seconds
     let until = std.sys.Clock.now() + ((seconds + 5.0) * 1.0e9).to_u64()
     let taken = false
@@ -365,9 +386,32 @@ priv fn traffic(place: morcego.helper.Place, name: str, seconds: f64) -> Traffic
     out
 }
 
+/// A running helper is authoritative. With the radio off the persisted policy still applies.
+priv fn policy(place: morcego.helper.Place, name: str) -> str needs { Local } fails { morcego.client.Error, std.sys.IoError } {
+    let .Some(line) = morcego.client.connect(place, name, false)? else { return place.policy() }
+    defer morcego.client.Line.close(move line)
+    let s = line.ask(.Status)?
+    s.agent_policy.clone()
+}
+
+/// Tools that change what the radio does; `status` is not one of them.
+priv fn changes(name: str) -> bool {
+    match name {
+        "play" | "replay" | "mute" | "also" | "hunt" | "adjust" | "planes" | "scan" | "stop" => true,
+        _ => false,
+    }
+}
+
 /// Does what a tool call asks. `name` is the agent's, for others to see.
-pub fn answer(place: morcego.helper.Place, name: str, call: mcp.Tool.Call) -> mcp.Tool.Result needs { Local } {
+pub fn answer(place: morcego.helper.Place, client: str, call: mcp.Tool.Call) -> mcp.Tool.Result needs { Local } {
+    let name = "MCP · $client"
     try {
+        if changes(call.name) {
+            let mode = policy(place, name)?
+            if mode == morcego.wire.OBSERVE { return mcp.Tool.Result.error(morcego.wire.OBSERVE_WHY.clone()) }
+            // Ask needs a surface to answer even when only the menu bar or CLI was running.
+            if mode == morcego.wire.ASK && !morcego.dock.window_open(place) { morcego.dock.launch(["window", "--resting"])? }
+        }
         match call.name {
             "status" => {
                 let _ = call.decode<Nothing>()?
@@ -375,11 +419,13 @@ pub fn answer(place: morcego.helper.Place, name: str, call: mcp.Tool.Call) -> mc
             },
             "scan" => {
                 let _ = call.decode<Nothing>()?
-                mcp.Tool.Result.structured(Finds { stations: list(morcego.book.load(place), morcego.client.scan(place, name)?) })?
+                let (stations, demo) = morcego.client.scan(place, name)?
+                let book = if demo { morcego.demo.stations() } else { morcego.book.load(place) }
+                mcp.Tool.Result.structured(Finds { demo, stations: list(book, stations) })?
             },
             "play" => {
                 let a = call.decode<PlayArgs>()?
-                mcp.Tool.Result.structured(play(place, name, to_hz(a.mhz)?)?)?
+                mcp.Tool.Result.structured(play(place, name, to_hz(place, a.mhz)?)?)?
             },
             "replay" => mcp.Tool.Result.structured(replay(place, name, call.decode<ReplayArgs>()?)?)?,
             "mute" => {
@@ -396,7 +442,7 @@ pub fn answer(place: morcego.helper.Place, name: str, call: mcp.Tool.Call) -> mc
                 {
                     let line = reach(place, name)?
                     defer morcego.client.Line.close(move line)
-                    let _ = line.ask(.Ear { station_hz: to_hz(a.mhz)?, on: a.on })?
+                    let _ = line.ask(.Ear { station_hz: to_hz(place, a.mhz)?, on: a.on })?
                 }
                 mcp.Tool.Result.structured(report(place, name)?)?
             },
@@ -408,7 +454,7 @@ pub fn answer(place: morcego.helper.Place, name: str, call: mcp.Tool.Call) -> mc
                     defer morcego.client.Line.close(move line)
                     let now = line.ask(.Status)?
                     if a.on && band is .Some(b) && morcego.dial.of(now.station_hz) != b && now.playing { let _ = line.ask(.Tune { station_hz: b.home() })? }
-                    let s = line.ask(.Hunt { on: a.on })?
+                    let s = line.ask(.Hunt { on: a.on, fine_air: morcego.seat.prefs_read(place).fine_air })?
                     if a.on && s.muted { let _ = line.ask(.Mute { on: false })? }
                 }
                 mcp.Tool.Result.structured(report(place, name)?)?
@@ -447,8 +493,8 @@ pub fn answer(place: morcego.helper.Place, name: str, call: mcp.Tool.Call) -> mc
 }
 
 /// Serves one agent until it hangs up.
-pub fn run(place: morcego.helper.Place) needs { Local, std.sys.Stdio } fails { mcp.Error, mcp.stdio.Error } {
-    let session = mcp.Session.new(mcp.Session.Config { instructions: .Some(GUIDE), ..mcp.Session.Config.new("morcego", "0.1.0") }, catalog()?)?
+pub fn run(place: morcego.helper.Place, version: str) needs { Local, std.sys.Stdio } fails { mcp.Error, mcp.stdio.Error } {
+    let session = mcp.Session.new(mcp.Session.Config { instructions: .Some(GUIDE), ..mcp.Session.Config.new("morcego", version.clone()) }, catalog()?)?
     let runner = mcp.stdio.Runner.new()
     let name = "an agent"
     while runner.next(mut session)? is .Some(event) {

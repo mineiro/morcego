@@ -40,6 +40,13 @@ priv fn Place.crystal(p: Place) -> str { std.path.join(p.dir, "dongle-ppm") }
 /// Where someone left the knobs.
 priv fn Place.knobs(p: Place) -> str { std.path.join(p.dir, "knobs.json") }
 pub fn Place.log(p: Place) -> str { std.path.join(p.dir, "helper.log") }
+pub fn Place.night(p: Place) -> str { morcego.nightlog.path(p.dir) }
+
+pub fn Place.policy(p: Place) -> str needs { std.sys.Fs } {
+    let mode: Option<str> = try std.sys.Fs.read_text(std.path.join(p.dir, "agent-policy"))
+    if mode is .Some(m) && (m.trim() == morcego.wire.OBSERVE || m.trim() == morcego.wire.ASK) { return m.trim() }
+    morcego.wire.COPILOT.clone()
+}
 
 priv linear struct Link { id: u64, fd: std.os.Fd, sent: u64 = 0 }
 
@@ -63,6 +70,10 @@ priv linear struct Hub {
     /// The same for the knobs.
     drawer: str
     kept: Vec<morcego.knobs.Kept>
+    /// Last time the helper advanced agent leases and approvals.
+    tick: u64 = 0
+    probe_at: u64 = 0
+    policy: str
 }
 
 priv fn token(raw: u64) -> std.sys.Token { std.sys.Token { raw } }
@@ -75,7 +86,7 @@ priv fn Hub.open(place: Place, desk: morcego.desk.Desk) -> Hub needs { std.sys.U
     let poller = std.sys.Poll.open()?
     std.sys.Poll.register_fd(mut poller, listener.borrow(), token(LISTENER), std.sys.Interest.of(.Readable))?
     let signals = std.sys.Signals.open([.Int, .Term])?
-    Hub { listener, signals, poller, links: Vec.new_linear<Link>(), events: [], reel: morcego.tape.Reel {}, canner: morcego.raw.Canner {}, recordings: place.recordings(), place: place.clone(), memory: place.crystal(), ppm: desk.ppm, drawer: place.knobs(), kept: desk.kept.clone() }
+    Hub { listener, signals, poller, links: Vec.new_linear<Link>(), events: [], reel: morcego.tape.Reel {}, canner: morcego.raw.Canner {}, recordings: place.recordings(), place: place.clone(), memory: place.crystal(), ppm: desk.ppm, drawer: place.knobs(), kept: desk.kept.clone(), policy: desk.agent_policy.clone() }
 }
 
 priv fn Hub.close(move h: Hub) needs { std.sys.Net, std.sys.Poll, std.sys.Signals } fails { std.sys.IoError } {
@@ -160,30 +171,67 @@ priv fn Hub.flush(mut h: Hub, mut desk: morcego.desk.Desk) needs { std.sys.Net, 
 }
 
 /// Writes what was recorded and learned.
-priv fn Hub.wind(mut h: Hub, mut desk: morcego.desk.Desk) needs { morcego.raw.DiskSys, std.sys.Clock, std.sys.Fs } {
-    let folder = h.recordings.clone()
-    if h.reel.wind(mut desk.tape, folder) is .Some(saved) { desk.filed(saved) }
-    if h.canner.wind(mut desk.can, folder, { path => morcego.raw.room(path) }) is .Some(saved) { desk.canned(saved) }
-    if desk.ppm != h.ppm {
+priv fn Hub.wind(mut h: Hub, mut desk: morcego.desk.Desk) needs { morcego.radio.RtlSys, morcego.raw.DiskSys, std.sys.Clock, std.sys.Fs, std.sys.Process } {
+    let now = std.sys.Clock.now()
+    if h.tick != 0 && now > h.tick { desk.elapse((now - h.tick).to_f64() / 1.0e9) }
+    h.tick = now
+    if desk.demo && now >= h.probe_at {
+        h.probe_at = now + SEEK_NS
+        desk.probe(morcego.radio.plugged_in())
+    }
+    if h.policy != desk.agent_policy {
+        h.policy = desk.agent_policy.clone()
+        std.sys.Fs.write_atomic(std.path.join(h.place.dir, "agent-policy"), std.bytes.of_str(h.policy)) catch {
+            std.sys.IoError { kind, .. } => desk.warn("Agent policy applies only this session: ${kind.message()}"),
+        }
+    }
+    if h.reel.wind(mut desk.tape, h.recordings) is .Some(saved) { desk.filed(saved) }
+    if h.canner.wind(mut desk.can, h.recordings, { path => morcego.raw.room(path) }) is .Some(saved) { desk.canned(saved) }
+    desk.writing(h.reel.path, h.canner.path)
+    if std.mem.take(mut desk.sliced) is .Some(audio) {
+        let saved = if audio.trouble.is_empty() && !audio.sound.is_empty() {
+            morcego.tape.save(audio.sound, "${morcego.dial.mhz(audio.station_hz)} MHz slice", h.recordings)
+        } else {
+            morcego.wire.Saved { path: "", seconds: 0.0, trouble: if audio.trouble.is_empty() { "there was nothing to hear" } else { audio.trouble.clone() } }
+        }
+        desk.sliced_saved(saved)
+    }
+    if desk.reveal is .Some(path) {
+        let show = path.clone()
+        desk.reveal = .None
+        // Only files in the recordings folder are shown.
+        let within = "${h.recordings}/"
+        if show.starts_with(within) && !show.contains("..") {
+            let _shown: Option<()> = try morcego.dock.reveal(show)
+        }
+    }
+    if !desk.demo && desk.ppm != h.ppm {
         h.ppm = desk.ppm
         let memory = h.memory.clone()
         // If this fails, it is measured again next time.
         let _kept: Option<()> = try std.sys.write_text(memory, "${desk.ppm}\n")
     }
-    if desk.kept != h.kept {
+    if !desk.demo && desk.kept != h.kept {
         h.kept = desk.kept.clone()
         let drawer = h.drawer.clone()
         let _kept: Option<()> = try std.sys.write_text(drawer, "${std.json.encode(desk.kept)}\n")
     }
+    if !desk.night.is_empty() {
+        // The Night Log is best effort; a full disk must not stop the radio.
+        morcego.nightlog.save(h.place.dir, std.mem.take(mut desk.night)) catch {
+            std.sys.IoError { kind, .. } => desk.warn("Could not save the agent log: ${kind.message()}"),
+        }
+    }
 }
 
 /// Moves messages both ways, first waiting up to `wait_ns` for something to happen.
-priv fn Hub.pump(mut h: Hub, mut desk: morcego.desk.Desk, wait_ns: u64) needs { morcego.raw.DiskSys, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Unix, std.sys.Poll, std.sys.Signals } fails { std.sys.IoError } {
+priv fn Hub.pump(mut h: Hub, mut desk: morcego.desk.Desk, wait_ns: u64) needs { morcego.radio.RtlSys, morcego.raw.DiskSys, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Unix, std.sys.Poll, std.sys.Signals, std.sys.Process } fails { std.sys.IoError } {
     h.wind(mut desk)
     h.flush(mut desk)?
     let behind = desk.clients.any { c => !c.output.is_empty() }
     h.events.clear()
-    let _ = std.sys.Poll.wait(mut h.poller, mut h.events, .Some(if behind { std.num.min(wait_ns, RETRY_NS) } else { wait_ns }))?
+    let wait = if desk.agent_policy == "ask" || desk.agent_lease_s > 0.0 { std.num.min(wait_ns, SEEK_NS) } else { wait_ns }
+    let _ = std.sys.Poll.wait(mut h.poller, mut h.events, .Some(if behind { std.num.min(wait, RETRY_NS) } else { wait }))?
     if std.sys.Signals.try_recv(h.signals)? is .Some(_) {
         desk.want = .None
         desk.quit = true
@@ -199,9 +247,19 @@ priv fn Hub.pump(mut h: Hub, mut desk: morcego.desk.Desk, wait_ns: u64) needs { 
 
 /// Plays until the desk wants silence. Returns what went wrong, if anything did.
 priv fn session(mut h: Hub, mut desk: morcego.desk.Desk, want: morcego.desk.Want) -> Option<str>
-needs { morcego.radio.Radio, morcego.raw.DiskSys, morcego.speaker.Speaker, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Unix, std.sys.Poll, std.sys.Signals } fails { std.sys.IoError } {
+needs { morcego.radio.RtlSys, morcego.radio.Radio, morcego.raw.DiskSys, morcego.speaker.Speaker, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Unix, std.sys.Poll, std.sys.Signals, std.sys.Process } fails { std.sys.IoError } {
     try {
-        if desk.sky { morcego.sky.watch(mut desk, want, morcego.earth.home(h.place)) { mut d => h.pump(mut d, 0)? }? } else if desk.reel is .Some(r) {
+        if desk.demo {
+            if desk.sky {
+                let home = morcego.earth.home(h.place) ?? morcego.earth.guess()
+                morcego.demo.watch_sky(mut desk, home) { mut d => h.pump(mut d, 16_000_000)? }?
+            } else {
+                let air = morcego.demo.Demo.new()
+                provide { morcego.radio.Radio.Demo(air) } {
+                    morcego.play.play(mut desk, want) { mut d => h.pump(mut d, 0)? }?
+                }
+            }
+        } else if desk.sky { morcego.sky.watch(mut desk, want, morcego.earth.home(h.place)) { mut d => h.pump(mut d, 0)? }? } else if desk.reel is .Some(r) {
             let reel = r.clone()
             let spool = morcego.raw.Spool.new()
             provide { morcego.radio.Radio.Canned(reel, spool) } { morcego.play.play(mut desk, want) { mut d => h.pump(mut d, 0)? }? }
@@ -219,7 +277,7 @@ needs { morcego.radio.Radio, morcego.raw.DiskSys, morcego.speaker.Speaker, std.s
 /// Runs the helper until it is asked to quit or nobody has been connected for a while. Returns at
 /// once if another one is already running.
 pub fn run(place: Place, linger_ns: u64 = LINGER_NS)
-needs { morcego.radio.Radio, morcego.raw.DiskSys, morcego.speaker.Speaker, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Unix, std.sys.Poll, std.sys.Signals } fails { std.sys.IoError } {
+needs { morcego.radio.RtlSys, morcego.radio.Radio, morcego.raw.DiskSys, morcego.speaker.Speaker, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Unix, std.sys.Poll, std.sys.Signals, std.sys.Process } fails { std.sys.IoError } {
     std.sys.Fs.make_dir_all(place.dir)?
     // The system frees the lock even after a crash, so holding it proves any socket file is stale.
     let lock = std.sys.Fs.lock_path_within(place.socket(), TAKEOVER) catch {
@@ -232,6 +290,8 @@ needs { morcego.radio.Radio, morcego.raw.DiskSys, morcego.speaker.Speaker, std.s
     let parsed: Option<i64> = try std.num.parse_i64((known ?? "").trim())
     let ppm = std.num.clamp(parsed ?? 0, -200, 200).to_i32()
     let desk = morcego.desk.Desk.new()
+    desk.agent_policy = place.policy()
+    desk.deemphasis_us = morcego.seat.prefs_read(place).deemphasis_us
     desk.ppm = ppm
     let left: Option<str> = try std.sys.Fs.read_text(place.knobs())
     desk.kept = try { std.json.decode<Vec<morcego.knobs.Kept>>(left ?? "[]")? } catch { std.json.Bad { .. } => [] }
@@ -246,7 +306,7 @@ needs { morcego.radio.Radio, morcego.raw.DiskSys, morcego.speaker.Speaker, std.s
         if desk.want is .Some(want) {
             let trouble = session(mut hub, mut desk, want)?
             // Before the next radio starts telling its own story.
-            if desk.swap { hub.wind(mut desk) }
+            if desk.swap || desk.sliced.is_some() { hub.wind(mut desk) }
             // It may have been asked for again while stopping.
             if trouble.is_some() || desk.want.is_none() { desk.stopped(trouble, trouble.is_some() && morcego.radio.Radio.list().is_empty()) }
             alone_since = std.sys.Clock.now()

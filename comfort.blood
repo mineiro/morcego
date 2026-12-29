@@ -5,6 +5,11 @@ pub extern service ComfortSys {
     priv fn reduce_motion() -> i32 = "morcego_reduce_motion";
     priv fn accent() -> i32 = "morcego_accent";
     priv fn dark() -> i32 = "morcego_dark";
+    priv fn increase_contrast() -> i32 = "morcego_increase_contrast";
+    priv fn differentiate_without_color() -> i32 = "morcego_differentiate_without_color";
+    priv fn reduce_transparency() -> i32 = "morcego_reduce_transparency";
+    priv fn country() -> std.ffi.CStr = "morcego_region";
+    priv fn deemphasis_for_country(country: [u8]) -> i32 = "morcego_deemphasis_for_country";
 }
 
 /// The accent colour, or `None` to let each app use its own.
@@ -18,3 +23,28 @@ pub fn day() -> bool needs { ComfortSys } { ComfortSys.dark() == 0 }
 
 /// Whether to keep still.
 pub fn calm() -> bool needs { ComfortSys } { ComfortSys.reduce_motion() != 0 }
+
+/// Whether the system asks for stronger contrast.
+pub fn increase_contrast() -> bool needs { ComfortSys } { ComfortSys.increase_contrast() != 0 }
+
+/// Whether the system asks to tell things apart without relying on colour alone.
+pub fn differentiate_without_color() -> bool needs { ComfortSys } { ComfortSys.differentiate_without_color() != 0 }
+
+/// Whether the system asks for solid backgrounds instead of translucent ones.
+pub fn reduce_transparency() -> bool needs { ComfortSys } { ComfortSys.reduce_transparency() != 0 }
+
+/// The FM de-emphasis for this Mac's region: 75 microseconds in the Americas and South Korea,
+/// 50 elsewhere.
+pub fn default_deemphasis() -> u32 needs { ComfortSys } {
+    deemphasis_for_country(ComfortSys.country().to_str() ?? "")
+}
+
+/// The FM de-emphasis for a two-letter country code, or 50 if it is unknown.
+pub fn deemphasis_for_country(country: str) -> u32 needs { ComfortSys } {
+    if ComfortSys.deemphasis_for_country(std.bytes.of_str(country)) == 75 { 75 } else { 50 }
+}
+
+/// Prefer higher-contrast boundaries for controls when colours are hard to distinguish.
+pub fn stronger_edges() -> bool needs { ComfortSys } {
+    increase_contrast() || differentiate_without_color() || reduce_transparency()
+}

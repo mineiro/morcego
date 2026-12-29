@@ -8,7 +8,7 @@ Package {
         symbols: ["rtlsdr_*", "morcego_*"]
         common: Link { libs: ["rtlsdr"], c_sources: ["native/stream.c", "native/disk.c", "native/earth.c"] }
         macos: Link {
-            c_sources: ["native/speaker_macos.c", "native/comfort_macos.c", "native/bar_macos.m", "native/dock_macos.m", "native/keys_macos.m", "native/login_macos.m"]
+            c_sources: ["native/speaker_macos.c", "native/comfort_macos.c", "native/bar_macos.m", "native/dock_macos.m", "native/about_macos.m", "native/keys_macos.m", "native/login_macos.m", "native/library_macos.m"]
             c_flags: ["-I/opt/homebrew/include", "-fobjc-arc"]
             frameworks: ["AppKit", "AudioToolbox", "CoreFoundation", "MediaPlayer", "ServiceManagement"]
             // `build/link` is only there while app.sh builds the app.

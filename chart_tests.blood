@@ -13,6 +13,15 @@ priv fn chart() -> Chart {
 
 priv fn Chart.wait(mut c: Chart, seconds: f64) { for _ in 0..(seconds * 60.0).to_u64() { let _ = c.advance(1.0 / 60.0) } }
 
+test "a stationary map redraws at the echo cadence and only twice a second with Reduce Motion" {
+    let c = chart()
+    assert !c.advance(0.01) && c.advance(0.031)
+    c.calm = true
+    assert !c.advance(0.49) && c.advance(0.011)
+    c.zoom(0.0, 0.0, 0.5)
+    assert c.advance(0.001) && (c.km - 250.0).abs() < 0.001
+}
+
 test "places on the screen and on the earth agree, across the date line too" {
     for home in [HOME, (40.0, 179.9)] {
         let c = chart()
@@ -102,9 +111,42 @@ test "without a home, it is among the aircraft" {
     assert morcego.sky.km(c.home, (-19.5, -46.5)) < 0.1 && !c.settled
     c.point(0.1, 0.1)
     let there = c.on_earth(0.1, 0.1)
-    c.perch()
+    c.place()
+    c.grab(0.1, 0.1)
+    c.drop()
     c.hear([jet(1, (-10.0, -47.0))], 1.0, 2)
     assert c.home == there && c.settled && c.unsaved
+}
+
+test "placing a home waits for a click and never takes a stray pointer" {
+    let c = chart()
+    let before = c.home
+    // The pointer wandering over the map says nothing.
+    c.point(0.3, -0.2)
+    c.place()
+    assert c.placing_home && c.home == before
+    // Moving the map is not a click either.
+    c.grab(0.0, 0.0)
+    c.point(0.2, 0.0)
+    c.drop()
+    assert c.placing_home && c.home == before
+    c.refit()
+    c.cancel_place()
+    assert !c.placing_home && c.home == before
+    // A click on the map moves the bat, remembers where it was, and leaves the mode.
+    let want = c.on_earth(0.25, 0.2)
+    c.place()
+    c.grab(0.25, 0.2)
+    c.drop()
+    assert !c.placing_home && c.settled && c.unsaved
+    assert morcego.sky.km(c.home, want) < 0.001
+    let placed = c.home
+    // A click without the mode still chooses aircraft, not home.
+    c.hear([jet(1, (-19.8, -43.94))], 1.0, 1)
+    let (x, y) = c.on_screen((-19.8, -43.94))
+    c.grab(x, y)
+    c.drop()
+    assert c.chosen == .Some(1) && c.home == placed
 }
 
 test "names never cover each other" {
@@ -141,4 +183,266 @@ test "the map only draws what is in view" {
         c.km = 500.0
         assert c.tags(1180.0, 600.0, 7.8, 16.0, 20.0).any({ t => t.text == "Belo Horizonte" })
     }
+}
+
+test "labels keep emergency, chosen, nearest, then the rest by distance" {
+    let c = chart()
+    let alarm = jet(1, (-18.6, -43.94), "EMG1")
+    alarm.alarm = true
+    let picked = jet(2, (-19.1, -43.94), "PICK2")
+    let close = jet(3, (-19.7, -43.94), "NEAR3")
+    let middle = jet(4, (-19.4, -43.6), "MID4")
+    let far = jet(5, (-20.5, -43.94), "FAR5")
+    c.hear([far, middle, close, picked, alarm], 1.0, 5)
+    c.chosen = .Some(2)
+    let tags = c.tags(1400.0, 900.0, 7.8, 16.0, 20.0, false).filter { t => !(t.strength is .Quiet) }
+    assert tags.len() == 5
+    assert tags[0].text == "⚠ EMG1" && tags[1].text == "PICK2" && tags[2].text == "NEAR3" && tags[3].text == "MID4" && tags[4].text == "FAR5"
+    c.chosen = .None
+    c.over = .Some(4)
+    let tags = c.tags(1400.0, 900.0, 7.8, 16.0, 20.0, false).filter { t => !(t.strength is .Quiet) }
+    assert tags.len() == 5
+    assert tags[0].text == "⚠ EMG1" && tags[1].text == "MID4" && tags[2].text == "NEAR3" && tags[3].text == "PICK2" && tags[4].text == "FAR5"
+}
+
+test "altitude tags show climb and descent, and speed reads in knots and km/h" {
+    let cases: [(i32, str); 5] = [(1_200, "36,000 ft ▲"), (-1_100, "36,000 ft ▼"), (250, "36,000 ft"), (-250, "36,000 ft"), (0, "36,000 ft")]
+    for (climb, label) in cases {
+        let c = chart()
+        let p = jet(1, (-20.3, -43.94), "GLO1702")
+        p.climb = .Some(climb)
+        p.knots = .Some(462.0)
+        c.hear([p], 1.0, 1)
+        let tags = c.tags(1180.0, 600.0, 7.8, 16.0, 20.0)
+        assert tags.any({ t => t.text == label })
+        assert tags.any({ t => t.text == "GLO1702" })
+        c.chosen = .Some(1)
+        let card = c.card()
+        let way = if climb > 250 { ", climbing" } else if climb < -250 { ", coming down" } else { "" }
+        assert card.any({ l => l == "462 kt (856 km/h)" }) && card.any({ l => l == "36,000 ft$way" })
+    }
+}
+
+priv fn rings(dots: Vec<Dot>) -> Vec<(i64, i64)> {
+    let out: Vec<(i64, i64)> = []
+    for d in dots { if d.alarm && !d.body { out.push((d.x, d.y)) } }
+    out
+}
+
+priv fn reticle(dots: Vec<Dot>, cx: f64, cy: f64) -> Vec<(i64, i64)> {
+    let out: Vec<(i64, i64)> = []
+    for d in dots { if d.hot && !d.body && !d.alarm {
+        let (dx, dy) = (d.x.to_f64() - cx, d.y.to_f64() - cy)
+        if dx * dx + dy * dy > 400.0 { out.push((d.x, d.y)) }
+    } }
+    out
+}
+
+priv fn brightness(rgb: u32) -> f32 {
+    0.2126 * ((rgb >> 16) & 255).to_f32() + 0.7152 * ((rgb >> 8) & 255).to_f32() + 0.0722 * (rgb & 255).to_f32()
+}
+
+test "an emergency carries its squawk onto the card and the map" {
+    let c = chart()
+    let p = jet(1, (-19.9, -43.94), "AZU4108")
+    p.squawk = "7700"
+    p.alarm = true
+    c.hear([p], 1.0, 1)
+    assert c.emergency() is .Some(b) && b.plane.icao == 1
+    c.chosen = .Some(1)
+    let card = c.card()
+    assert card.any({ l => l == "SQUAWK 7700 · GENERAL EMERGENCY" })
+    let tags = c.tags(1180.0, 600.0, 7.8, 16.0, 20.0)
+    assert tags.any({ t => t.text == "⚠ AZU4108 7700" && (t.strength is .Alarm) })
+    assert squawk_meaning("7600") == "RADIO FAILURE" && squawk_meaning("7500") == "UNLAWFUL INTERFERENCE"
+    // Without an alarm there is no emergency, and no alarm tag.
+    let q = chart()
+    q.hear([jet(2, HOME, "GLO1000")], 1.0, 1)
+    assert q.emergency().is_none()
+    assert !q.tags(1180.0, 600.0, 7.8, 16.0, 20.0).any({ t => t.strength is .Alarm })
+}
+
+test "the alert banner names the squawk, flight, altitude and trend" {
+    let p = jet(1, (-19.9, -43.94), "AZU4108")
+    p.squawk = "7700"
+    p.alarm = true
+    p.alt_ft = .Some(12_400)
+    p.climb = .Some(-600)
+    let b = Blip { plane: p.clone() }
+    assert alarm_line(b) == "⚠ SQUAWK 7700 · AZU4108 · 12,400 ft ▼"
+    assert alarm_banner(b) == "⚠ SQUAWK 7700 · AZU4108 · 12,400 ft ▼  [Focus]"
+    p.climb = .Some(600)
+    let up = Blip { plane: p.clone() }
+    assert alarm_line(up) == "⚠ SQUAWK 7700 · AZU4108 · 12,400 ft ▲"
+    // No altitude yet, and no code yet, still say something useful.
+    let bare = jet(2, HOME, "GLO1000")
+    bare.alarm = true
+    bare.alt_ft = .None
+    let anon = Blip { plane: bare }
+    assert alarm_line(anon) == "⚠ SQUAWK ---- · GLO1000"
+}
+
+test "an emergency wears two pulsing danger rings, steady under Reduce Motion" {
+    let c = chart()
+    let p = jet(1, HOME, "AZU4108")
+    p.squawk = "7700"
+    p.alarm = true
+    c.hear([p], 1.0, 1)
+    let dots = c.air(800.0, 500.0, 9.0, 5.0)
+    let ring = rings(dots)
+    assert ring.len() > 20
+    let near = false
+    let far = false
+    for (x, y) in ring {
+        let (dx, dy) = (x.to_f64() - 400.0, y.to_f64() - 250.0)
+        let dist = (dx * dx + dy * dy).sqrt()
+        if (dist - 67.25).abs() < 3.0 { near = true }
+        if (dist - 79.75).abs() < 3.0 { far = true }
+    }
+    assert near && far
+    // With Reduce Motion the two rings stay put.
+    c.calm = true
+    c.clock = 0.0
+    let still = rings(c.air(800.0, 500.0, 9.0, 5.0))
+    c.clock = 4.0
+    assert still == rings(c.air(800.0, 500.0, 9.0, 5.0))
+    // Without it they breathe.
+    c.calm = false
+    c.clock = 0.0
+    let one = rings(c.air(800.0, 500.0, 9.0, 5.0))
+    c.clock = 4.0
+    assert one != rings(c.air(800.0, 500.0, 9.0, 5.0))
+}
+
+test "the chosen aircraft wears a reticle, not just the accent" {
+    let c = chart()
+    c.hear([jet(1, HOME, "AZU4108")], 1.0, 1)
+    assert reticle(c.air(800.0, 500.0, 9.0, 5.0), 400.0, 250.0).is_empty()
+    c.chosen = .Some(1)
+    let ring = reticle(c.air(800.0, 500.0, 9.0, 5.0), 400.0, 250.0)
+    assert ring.len() > 12
+    for (x, y) in ring {
+        let (dx, dy) = (x.to_f64() - 400.0, y.to_f64() - 250.0)
+        assert ((dx * dx + dy * dy).sqrt() - 54.75).abs() < 3.0
+    }
+    c.chosen = .None
+    assert reticle(c.air(800.0, 500.0, 9.0, 5.0), 400.0, 250.0).is_empty()
+}
+
+test "the painted emergency ring is danger red, apart from the ground and accent" {
+    let c = chart()
+    let p = jet(1, HOME, "AZU4108")
+    p.squawk = "7700"
+    p.alarm = true
+    c.hear([p], 1.0, 1)
+    let k = morcego.paint.look(false, .None)
+    let pix = morcego.paint.Pix.new(200, 160)
+    morcego.chart.paint_air(mut pix, c, k, 5)
+    let red = false
+    for y in 0..pix.h { for x in 0..pix.w { if pix.rgb(x, y) == k.danger { red = true } } }
+    assert red && k.danger != k.accent
+    for day in [false, true] {
+        let look = morcego.paint.look(day, .None)
+        assert (brightness(look.danger) - brightness(look.ground)).abs() > 90.0
+    }
+}
+
+
+test "a crowded sky keeps names short and keeps height on the chosen and the alarm" {
+    let c = chart()
+    let crowd: Vec<morcego.sky.Plane> = []
+    for i in 0..10u64 { crowd.push(jet(i.to_u32() + 1, (HOME.0 + (i % 5).to_f64() * 0.18 - 0.36, HOME.1 + (i / 5).to_f64() * 0.38 - 0.12), "AZU${1000 + i}")) }
+    c.hear(crowd, 1.0, 10)
+    // Ten aircraft in view: ordinary labels are just the callsign.
+    let tags = c.tags(1180.0, 600.0, 7.8, 16.0, 20.0)
+    assert tags.any({ t => t.text == "AZU1000" })
+    assert !tags.any({ t => t.text == "36,000 ft" })
+    // The alarm and the chosen keep their height under the name.
+    c.chosen = .Some(2)
+    c.blips[0].plane.alarm = true
+    c.blips[0].plane.squawk = "7700"
+    let tags = c.tags(1180.0, 600.0, 7.8, 16.0, 20.0)
+    assert tags.any({ t => t.text == "⚠ AZU1000 7700" && (t.strength is .Alarm) })
+    assert tags.filter({ t => t.text == "36,000 ft" }).len() == 2
+    // With only one aircraft in view, the height shows again.
+    let one = chart()
+    one.hear([jet(1, HOME, "AZU1000")], 1.0, 1)
+    assert one.tags(1180.0, 600.0, 7.8, 16.0, 20.0).any({ t => t.text == "36,000 ft" })
+}
+
+test "geography is a soft dotted underlay, a little stronger in high contrast" {
+    let c = chart()
+    let earth = morcego.earth.Earth {}
+    let pts: Vec<(f32, f32)> = []
+    pts.push((-43.5f32, -20.5f32))
+    pts.push((-43.5, -18.5))
+    earth.lines.push(morcego.earth.Line { edge: .Coast, points: move pts, around: (-43.5f32, -20.5f32, -43.5f32, -18.5f32) })
+    c.earth = earth
+    let k = morcego.paint.look(false, .None)
+    let pix = morcego.paint.Pix.new(200, 160)
+    morcego.chart.paint_ground(mut pix, c, k)
+    let inked: u64 = 0
+    let hi: u8 = 0
+    for i in 0..(pix.w * pix.h) { let a = pix.px[i * 4 + 3]; if a > 0 { inked += 1; hi = std.num.max(hi, a) } }
+    assert inked > 10 && hi >= 40 && hi <= 100
+    let crisp = morcego.paint.Pix.new(200, 160)
+    morcego.chart.paint_ground(mut crisp, c, morcego.paint.look(false, .None, .High))
+    let top: u8 = 0
+    for i in 0..(crisp.w * crisp.h) { top = std.num.max(top, crisp.px[i * 4 + 3]) }
+    assert top > hi + 20
+}
+
+test "radar rings are faint hairlines and aircraft are bright and crisp" {
+    let c = chart()
+    c.hear([jet(1, HOME, "GOL1702")], 1.0, 1)
+    let k = morcego.paint.look(false, .None)
+    let pix = morcego.paint.Pix.new(200, 160)
+    morcego.chart.paint_air(mut pix, c, k, 5)
+    let soft: u64 = 0
+    let solid: u64 = 0
+    for i in 0..(pix.w * pix.h) {
+        let a = pix.px[i * 4 + 3]
+        if a >= 35 && a <= 60 { soft += 1 }
+        if a >= 220 { solid += 1 }
+    }
+    assert soft > 20 && solid > 10
+}
+
+test "the chosen aircraft has an ink reticle over an accent body" {
+    let c = chart()
+    c.hear([jet(1, HOME, "GOL1702")], 1.0, 1)
+    c.chosen = .Some(1)
+    let k = morcego.paint.look(false, .None)
+    let pix = morcego.paint.Pix.new(200, 160)
+    morcego.chart.paint_air(mut pix, c, k, 5)
+    let ink = false
+    let accent = false
+    let danger = false
+    for i in 0..(pix.w * pix.h) { if pix.px[i * 4 + 3] > 0 {
+        let rgb = (pix.px[i * 4].to_u32() << 16) | (pix.px[i * 4 + 1].to_u32() << 8) | pix.px[i * 4 + 2].to_u32()
+        if rgb == k.ink { ink = true } else if rgb == k.accent { accent = true } else if rgb == k.danger { danger = true }
+    } }
+    assert ink && accent && !danger
+    // Safer and clearer: the reticle dots are ink, not the body's accent.
+    let rings_on = c.air(800.0, 500.0, 9.0, 5.0).filter { d => d.reticle }
+    assert rings_on.len() > 12 && rings_on.all({ d => d.light == 1.0 && !d.body && !d.alarm })
+}
+
+test "the followed aircraft has a two-line strip with altitude, speed and distance" {
+    let c = chart()
+    let p = jet(1, (-21.0, -43.94), "AZU9293")
+    p.knots = .Some(360.0)
+    p.track = .Some(0.0)
+    c.hear([p], 1.0, 2)
+    assert c.strip().is_empty()
+    c.chosen = .Some(1)
+    let lines = c.strip()
+    assert lines.len() == 2 && lines[0] == "Azul 9293 · 36,000 ft · 667 km/h"
+    assert lines[1] == "157 km away, going north"
+    // Silence and missing fields stay readable.
+    let q = morcego.sky.Plane { icao: 2, flight: "TAM3456" }
+    c.hear([q], 2.0, 3)
+    c.chosen = .Some(2)
+    let bare = c.strip()
+    assert bare.len() == 2 && bare[0] == "LATAM 3456 · alt -- · speed --" && bare[1] == "no position yet"
 }

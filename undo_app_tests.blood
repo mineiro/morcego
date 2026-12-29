@@ -1,0 +1,104 @@
+namespace morcego.undo
+
+priv fn on(station_hz: u32) -> morcego.app.App {
+    let a = morcego.app.App.new("test", .Some(station_hz))
+    a.outbox.clear()
+    a.hear(.State { state: morcego.wire.State { playing: true, station_hz, centre_hz: station_hz - 300_000, listeners: 1, tuned_by: "test" } })
+    a.outbox.clear()
+    a
+}
+
+test "undo takes back a knot" {
+    let a = on(98_300_000)
+    let _ = a.act(.Knot)
+    assert a.book.knotted(98_300_000) && a.undo.len() == 1 && a.undo.menu_label() == .Some("Undo Knot 98.3")
+    assert a.undo() && !a.book.knotted(98_300_000) && a.undo.is_empty()
+    assert !a.undo() && a.notice == "nothing to undo."
+}
+
+test "undo takes back a rename" {
+    let a = on(98_300_000)
+    let _ = a.act(.Name)
+    let _ = a.act(.Call { name: "kitchen" })
+    let _ = a.act(.Go)
+    assert a.book.nickname(98_300_000) == "kitchen" && a.undo.menu_label() == .Some("Undo Rename 98.3")
+    let _ = a.act(.Name)
+    let _ = a.act(.Call { name: "den" })
+    let _ = a.act(.Go)
+    assert a.book.nickname(98_300_000) == "den"
+    let _ = a.act(.Undo)
+    assert a.book.nickname(98_300_000) == "kitchen" && a.unsaved
+    let _ = a.act(.Undo)
+    assert a.book.nickname(98_300_000) == "" && !a.book.knotted(98_300_000)
+}
+
+test "undo takes back a knob turn and a reset" {
+    let a = on(98_300_000)
+    a.hear(.State { state: morcego.wire.State { playing: true, station_hz: 98_300_000, centre_hz: 98_000_000, gain_tenths: .Some(300), gains: [0, 297, 402, 496], tuned_by: "test" } })
+    a.outbox.clear()
+    let _ = a.act(.Turn { knob: .Gain, up: true })
+    assert a.outbox == [morcego.wire.Request.Turn { knob: .Gain, to: .Some(402) }] && a.undo.menu_label() == .Some("Undo Turn gain")
+    a.outbox.clear()
+    assert a.undo()
+    assert a.outbox == [morcego.wire.Request.Turn { knob: .Gain, to: .None, station_hz: .Some(98_300_000) }]
+    assert a.notice == "gain back to usual."
+    // A reset from the knobs can be taken back to the old pick.
+    a.outbox.clear()
+    a.hear(.State { state: morcego.wire.State { playing: true, station_hz: 98_300_000, centre_hz: 98_000_000, gain_tenths: .Some(350), picked: morcego.knobs.Picks { gain: .Some(350) }, gains: [0, 297, 402, 496], tuned_by: "test" } })
+    a.knob = .Some(.Gain)
+    let _ = a.act(.Rub)
+    assert a.outbox == [morcego.wire.Request.Turn { knob: .Gain, to: .None }]
+    a.outbox.clear()
+    assert a.undo()
+    assert a.outbox == [morcego.wire.Request.Turn { knob: .Gain, to: .Some(350), station_hz: .Some(98_300_000) }]
+    // A device can only supply one of its available gain steps.
+    let confirmed = a.state.clone()
+    confirmed.gain_tenths = .Some(347)
+    a.hear(.State { state: confirmed })
+    assert a.turned.is_none() && a.stands(.Gain) == 347
+}
+
+test "undo waits through Sky and addresses the original band after a retune" {
+    let a = on(121_500_000)
+    let _ = a.act(.Turn { knob: .Squelch, up: true })
+    a.outbox.clear()
+    a.state.sky = true
+    assert !a.undo() && a.undo.len() == 1 && a.outbox.is_empty()
+    a.hear(.State { state: morcego.wire.State { playing: true, station_hz: 88_900_000, centre_hz: 88_600_000 } })
+    assert a.undo() && a.turned.is_none()
+    assert a.outbox == [morcego.wire.Request.Turn { knob: .Squelch, to: .None, station_hz: .Some(121_500_000) }]
+}
+
+test "undo puts removed ears and cleared ears back" {
+    let a = on(98_300_000)
+    a.state.ears = [morcego.wire.Ear { station_hz: 98_300_000, muted: true, slot: 4 }]
+    let _ = a.act(.Stay)
+    assert a.outbox == [morcego.wire.Request.Ear { station_hz: 98_300_000, on: false }] && a.undo.menu_label() == .Some("Undo Remove ear 98.3")
+    a.outbox.clear()
+    let _ = a.act(.Undo)
+    assert a.outbox == [morcego.wire.Request.Ear { station_hz: 98_300_000, on: true, slot: 4, muted: .Some(true), solo: .Some(false) }]
+    a.outbox.clear()
+    a.state.ears = [morcego.wire.Ear { station_hz: 98_500_000, muted: true, slot: 3 }, morcego.wire.Ear { station_hz: 98_700_000, solo: true, slot: 1 }]
+    let _ = a.act(.Alone)
+    assert a.outbox == [morcego.wire.Request.Alone] && a.undo.menu_label() == .Some("Undo Clear ears")
+    a.outbox.clear()
+    let _ = a.act(.Undo)
+    assert a.outbox == [
+        morcego.wire.Request.Ear { station_hz: 98_500_000, on: true, slot: 3, muted: .Some(true), solo: .Some(false) },
+        morcego.wire.Request.Ear { station_hz: 98_700_000, on: true, slot: 1, muted: .Some(false), solo: .Some(true) },
+    ]
+}
+
+test "undo takes back moving home, also while watching the sky" {
+    let a = on(98_300_000)
+    a.hear(.State { state: morcego.wire.State { playing: true, sky: true, station_hz: 98_300_000, centre_hz: 98_000_000, tuned_by: "test" } })
+    a.chart.home = (38.72, -9.14)
+    a.chart.settled = false
+    let _ = a.act(.Perch)
+    assert a.chart.placing_home && a.undo.is_empty()
+    let _ = a.act(.Grab { x: 0.1, y: -0.2 })
+    let _ = a.act(.Drop)
+    assert a.chart.settled && a.undo.menu_label() == .Some("Undo Move home")
+    let _ = a.act(.Undo)
+    assert a.chart.home == (38.72, -9.14) && !a.chart.settled && a.chart.unsaved
+}

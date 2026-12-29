@@ -1,0 +1,127 @@
+namespace morcego.omni
+
+test "a pinned demo station shows its user name, and clearing that restores its broadcast name" {
+    let b = morcego.demo.stations()
+    b.call(88_900_000, "Minha FM")
+    assert b.knotted(88_900_000)
+    assert search("minha", b) == [Hit.Station { hz: 88_900_000, label: "Minha FM · 88.9 MHz · FM" }]
+    // Its old broadcast name no longer finds the renamed station.
+    assert !search("demo fm", b).any({ h => h is .Station { hz: 88_900_000, .. } })
+    assert search("fm demo", b) == [Hit.Station { hz: 90_500_000, label: "FM DEMO · 90.5 MHz · FM" }]
+    b.call(88_900_000, "")
+    assert b.knotted(88_900_000) && b.nickname(88_900_000).is_empty()
+    assert search("demo fm", b) == [Hit.Station { hz: 88_900_000, label: "DEMO FM · 88.9 MHz · FM" }]
+}
+
+test "a numeric query for a pinned walkie puts the tune first and names the station after it" {
+    let b = morcego.demo.stations()
+    b.call(462_562_500, "Ana's walkie")
+    assert b.knotted(462_562_500)
+    let hits = search("462.5625", b)
+    assert hits.len() == 2
+    assert hits[0] == Hit.Tune { hz: 462_562_500, label: "Tune 462.5625 MHz · walkies" }
+    assert hits[1] == Hit.Station { hz: 462_562_500, label: "Ana's walkie · 462.5625 MHz · walkies" }
+}
+
+test "an empty or blank query over a full pinned book offers only commands" {
+    let b = morcego.demo.stations()
+    b.call(88_900_000, "Minha FM")
+    let _ = b.knot(146_520_000)
+    for query in ["", "   "] {
+        let hits = search(query, b)
+        assert hits.len() == 9 && hits.all({ h => h is .Command { .. } })
+    }
+}
+
+@derive(Eq)
+priv enum PsHostMsg {
+    FocusBack,
+    Base
+    Omni { msg: Msg }
+}
+
+priv struct PsDemo {
+    omni: Omni = Omni {}
+    book: morcego.book.Book = morcego.book.Book {}
+    base: u64 = 0
+    executed: Vec<Hit> = []
+}
+
+priv struct PsRig { demo: PsDemo, scene: ui.Scene<PsHostMsg>, shell: ui.FakeShell }
+
+priv fn ps_back_id() -> ui.Id { ui.key("frame").child("back") }
+
+priv fn ps_draw(d: PsDemo, mut v: ui.View<PsHostMsg>) {
+    let look = morcego.paint.look(false, .None)
+    let root = v.style(ui.Style { bg: .Some(ui.Color.from_rgb(look.ground, 1.0)) })
+    v.col("frame", ui.Box { w: .Fill, h: .Fill, style: root }, |mut v| {
+        v.button("back", "Back", .FocusBack)
+        v.key(.Char { ch: 'x' }, ui.Mods {}, .Base)
+        if d.omni.open {
+            v.scope("omni", |move m: Msg| -> PsHostMsg { .Omni { msg: move m } }, |mut v| {
+                draw(mut v, d.omni, look)
+            })
+        }
+    })
+}
+
+priv fn ps_on(mut d: PsDemo, move m: PsHostMsg, move cmds: ui.Cmds<PsHostMsg>) -> ui.Cmds<PsHostMsg> {
+    match m {
+        .FocusBack => cmds.focus(ps_back_id()),
+        .Base => d.base += 1,
+        .Omni { msg } => {
+            d.omni.on(move msg, d.book, mut cmds)
+            if d.omni.take() is .Some(hit) { d.executed.push(hit) }
+        }
+    }
+    cmds
+}
+
+priv fn ps_rig() -> PsRig {
+    let r = PsRig { demo: PsDemo {}, scene: ui.Scene.open<PsHostMsg>(256, 720.0, 520.0), shell: ui.FakeShell {} }
+    r.ps_settle()
+    r
+}
+
+priv fn PsRig.ps_settle(mut r: PsRig) {
+    r.scene.invalidate()
+    let _ = r.scene.step_with(r.demo, mut r.shell, ui.OutlineText {}, ps_draw)
+}
+
+priv fn PsRig.ps_input(mut r: PsRig, i: ui.Input) {
+    r.scene.input_with(mut r.demo, i, ps_draw, ps_on)
+    r.ps_settle()
+}
+
+priv fn PsRig.ps_dispatch(mut r: PsRig, move m: PsHostMsg) {
+    ui.dispatch_with(mut r.scene, mut r.demo, move m, ps_draw, ps_on)
+    r.ps_settle()
+}
+
+test "typing a pinned station's name runs it with Return and gives focus back" {
+    let r = ps_rig()
+    let b = morcego.demo.stations()
+    b.call(89_300_000, "Porto FM")
+    r.demo.book = b
+    r.ps_dispatch(.FocusBack)
+    r.ps_dispatch(.Omni { msg: .Open { from: ps_back_id() } })
+    for ch in "porto".chars() { r.ps_input(.Key { key: .Char { ch: ch } }) }
+    assert r.demo.omni.query == "porto" && r.scene.focused() == field_id()
+    assert r.demo.omni.hits == [Hit.Station { hz: 89_300_000, label: "Porto FM · 89.3 MHz · FM" }]
+    r.ps_input(.Key { key: .Enter })
+    assert !r.demo.omni.open && r.scene.focused() == ps_back_id()
+    assert r.demo.executed == [Hit.Station { hz: 89_300_000, label: "Porto FM · 89.3 MHz · FM" }]
+    assert r.demo.omni.take().is_none()
+}
+
+test "Down and Return with an empty query runs the second command" {
+    let r = ps_rig()
+    r.ps_dispatch(.FocusBack)
+    r.ps_dispatch(.Omni { msg: .Open { from: ps_back_id() } })
+    assert r.demo.omni.query.is_empty() && r.demo.omni.hits.len() == 9
+    r.ps_input(.Key { key: .Down })
+    assert r.demo.omni.picked == 1
+    r.ps_input(.Key { key: .Enter })
+    assert !r.demo.omni.open && r.scene.focused() == ps_back_id()
+    assert r.demo.executed == [Hit.Command { command: Command.FindStations, label: "Find Stations" }]
+}

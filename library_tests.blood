@@ -1,0 +1,127 @@
+namespace morcego.library
+
+/// A valid SigMF pair of `bytes` samples, written to MemFs.
+priv fn write_iq(folder: str, name: str, hz: u32, station: u32, bytes: u64) -> () needs { std.sys.Fs } fails { std.sys.IoError } {
+    let meta = "{\"global\":{\"core:datatype\":\"cu8\",\"core:sample_rate\":2048000,\"core:version\":\"1.0.0\",\"core:recorder\":\"Morcego\"},\"captures\":[{\"core:sample_start\":0,\"core:frequency\":${hz}.0,\"core:datetime\":\"\",\"morcego:station\":${station}}],\"annotations\":[]}\n"
+    let path = std.path.join(folder, name)
+    std.sys.write_text("$path.sigmf-meta", meta)?
+    let data: Vec<u8> = Vec.filled(bytes, 127)
+    std.sys.Fs.write("$path.sigmf-data", data)?
+}
+
+test "the library scans WAV and SigMF recordings, the newest first, with their free room" {
+    provide { std.sys.MemFs, morcego.raw.DiskSys } {
+        std.sys.Fs.make_dir_all("/m/rec")?
+        write_iq("/m/rec", "88.6 MHz 2026-12-26 19.19.15", 88_600_000, 88_900_000, morcego.raw.SECOND_BYTES * 2)?
+        write_iq("/m/rec", "98.0 MHz 2026-12-25 10.00.00", 98_000_000, 98_300_000, morcego.raw.SECOND_BYTES)?
+        let wav: Vec<u8> = Vec.filled(44 + 3 * morcego.tape.SECOND_BYTES, 0)
+        std.sys.Fs.write("/m/rec/98.9 MHz MANIA FM 2026-12-27 09.10.00.wav", wav)?
+        std.sys.Fs.write("/m/rec/notes.txt", Vec.filled(4, 0))?
+        let lib = scan("/m/rec")
+        assert lib.folder == "/m/rec" && lib.items.len() == 3 && lib.free_bytes == morcego.raw.room("/m/rec")
+        let w = lib.items[0]
+        assert w.kind is .Wav && w.name == "98.9 MHz MANIA FM 2026-12-27 09.10.00" && w.bytes == 44 + 3 * morcego.tape.SECOND_BYTES
+        assert w.seconds == 3.0 && w.badge() == "[WAV]" && w.detail() == "0:03, 576 KB" && w.reel.is_none()
+        let iq = lib.items[1]
+        assert iq.kind is .Iq && iq.name == "88.6 MHz 2026-12-26 19.19.15" && iq.seconds == 2.0
+        assert iq.badge() == "[IQ]" && iq.detail() == "0:02, 8 MB" && iq.path.ends_with(".sigmf-data")
+        let Some(r) = iq.reel else { assert false; return }
+        assert r.centre_hz == 88_600_000 && r.station_hz == 88_900_000
+        assert lib.items[2].kind is .Iq && lib.items[2].name.starts_with("98.0")
+    }
+}
+
+test "WAV duration is measured from bytes past the 44-byte header" {
+    assert wav_seconds(44 + 3 * morcego.tape.SECOND_BYTES) == 3.0
+    assert wav_seconds(44 + 60 * morcego.tape.SECOND_BYTES) == 60.0
+    assert wav_seconds(44) == 0.0 && wav_seconds(10) == 0.0
+}
+
+test "free space reads like Finder" {
+    assert free_text(1_234_000_000) == "1.2 GB free"
+    assert free_text(512_000_000_000) == "512.0 GB free"
+    assert free_text(0) == "0.0 GB free"
+    assert free_text(std.u64.MAX) == "disk room unknown"
+    assert size(576_000) == "576 KB" && size(53_510_144) == "53 MB" && size(1_200_000_000) == "1.2 GB"
+}
+
+test "a Trash click moves one WAV, or both halves of a SigMF pair" {
+    let wavs = trash_paths(Item { kind: .Wav, path: "/m/a.wav", name: "a", stamp: "a", bytes: 100, seconds: 0.0 })
+    assert wavs.len() == 1 && wavs[0] == "/m/a.wav"
+    let iqs = trash_paths(Item { kind: .Iq, path: "/m/b.sigmf-data", name: "b", stamp: "b", bytes: 100, seconds: 0.0 })
+    assert iqs.len() == 2 && iqs[0] == "/m/b.sigmf-data" && iqs[1] == "/m/b.sigmf-meta"
+}
+
+test "only the final extension selects the SigMF companion, even inside a similarly named folder" {
+    provide { std.sys.MemFs, morcego.raw.DiskSys } {
+        let folder = "/m/test.sigmf-data"
+        std.sys.Fs.make_dir_all("$folder/ignore.wav")?
+        let title = "A.sigmf-meta.sigmf-data 2026-12-27 13.44.11 2"
+        write_iq(folder, title, 88_600_000, 88_900_000, 100_000)?
+        let lib = scan(folder)
+        assert lib.items.len() == 1 && lib.items[0].name == title && lib.items[0].stamp == "2026-12-27 13.44.11 2"
+        let paths = trash_paths(lib.items[0])
+        assert paths == ["$folder/$title.sigmf-data", "$folder/$title.sigmf-meta"]
+        assert morcego.raw.look(paths[1])? == morcego.raw.look(paths[0])?
+    }
+}
+
+test "Finder and the library protect the same playing file through different directory paths" {
+    provide { std.sys.Host, morcego.raw.DiskSys, LibrarySys } {
+        let temp = std.r#test.TempDir.with_prefix("morcego-library")?
+        defer std.r#test.TempDir.close(move temp)?
+        let place = morcego.helper.Place { dir: temp.path() }
+        let folder = place.recordings()
+        let alias = std.path.join(place.dir, "via-finder")
+        std.sys.Fs.make_dir_all(folder)?
+        std.sys.Fs.symlink(folder, alias)?
+        write_iq(folder, "Trial", 98_000_000, 98_300_000, 100_000)?
+        std.sys.write_text("$folder/Other.wav", "fixture")?
+        let reel = morcego.raw.look("$alias/Trial.sigmf-meta")?
+        let app = morcego.app.App.new("window", .Some(98_300_000))
+        app.outbox.clear()
+        app.state.showing = .Some(morcego.wire.Showing { reel, seconds: 0.0 })
+        assert app.act(.Browse)
+        morcego.seat.save(place, mut app)
+        let .Some(lib) = app.library else { assert false; return }
+        assert lib.items.len() == 2 && lib.items[0].path == "$folder/Trial.sigmf-data"
+        assert app.in_use(lib.items[0]) && !app.in_use(lib.items[1])
+        let playing = lib.items[0].clone()
+        assert app.act(.Do { act: .Trash, at: 1 }) && app.deeds.is_empty()
+        assert app.act(.Choose { at: 1 }) && app.act(.Go)
+        assert app.library.is_none() && app.outbox.is_empty()
+        app.state.showing = .None
+        assert !app.in_use(playing)
+        app.state.taping = .Some(morcego.wire.Taping { path: "$alias/Other.wav", seconds: 0.0, by: "panel" })
+        assert app.act(.Browse)
+        morcego.seat.save(place, mut app)
+        let .Some(now) = app.library else { assert false; return }
+        assert app.writing(now.items[1]) && !app.in_use(now.items[0])
+    }
+}
+
+test "the live-air row is pinned at zero, and choosing goes round" {
+    let lib = shelf()
+    assert rows(lib, false) == 3 && rows(lib, true) == 4
+    assert pick(lib, false, 0) is .Some(it) && it.kind is .Wav
+    assert pick(lib, true, 0).is_none() && pick(lib, true, 1) is .Some(it) && it.kind is .Wav
+    let start = Library { at: 0, ..lib.clone() }
+    let left = flip(start, true, .Previous)
+    assert left.at == 3
+    let right = flip(left, true, .Next)
+    assert right.at == 0
+    assert at_row(lib, true, 99).at == 3 && at_row(lib, false, 99).at == 2
+    assert at_row(lib, true, 0).at == 0
+}
+
+/// A WAV and two SigMF recordings, newest first, for tests of the window and terminal.
+pub fn shelf() -> Library {
+    let reel_old = morcego.raw.Reel { path: "/m/98.0 MHz 2026-12-25 10.00.00.sigmf-data", centre_hz: 98_000_000, station_hz: 98_300_000, bytes: 409_600_000 }
+    let reel_new = morcego.raw.Reel { path: "/m/88.6 MHz 2026-12-26 19.19.15.sigmf-data", centre_hz: 88_600_000, station_hz: 88_900_000, bytes: 53_510_144 }
+    let items: Vec<Item> = [
+        Item { kind: .Wav, path: "/m/98.9 MHz MANIA FM 2026-12-27 09.10.00.wav", name: "98.9 MHz MANIA FM 2026-12-27 09.10.00", stamp: "2026-12-27 09.10.00", bytes: 44 + 30 * morcego.tape.SECOND_BYTES, seconds: 30.0 },
+        from_reel(move reel_new),
+        from_reel(move reel_old),
+    ]
+    Library { folder: "/m", items, free_bytes: 123_400_000_000, at: 0 }
+}

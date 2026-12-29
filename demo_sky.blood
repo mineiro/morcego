@@ -1,0 +1,227 @@
+/// Demo Air: aircraft that are not really there, for trying the sky without a dongle.
+namespace morcego.demo
+
+/// Every demo aircraft lives in this address block, which no real aircraft uses.
+pub const BASE_ICAO: u32 = 0xFD0000
+/// The one aircraft that says something is wrong, so the alarm can be tried too.
+pub const EMERGENCY_ICAO: u32 = 0xFD7700
+/// Its flight says what it is, so nobody mistakes the alarm for a real emergency.
+pub const EMERGENCY_FLIGHT: str = "DEMO7700"
+pub const EMERGENCY_SQUAWK: str = "7700"
+/// How many aircraft are in the sky at once.
+pub const COUNT: u64 = 14
+
+/// How often new positions are sent, in seconds and in nanoseconds.
+pub const REPORT_S: f64 = 0.5
+priv const REPORT_NS: u64 = 500_000_000
+/// The most time one report may move them, so a sleeping Mac does not make them leap.
+priv const LONGEST_STEP_S: f64 = 2.0
+/// The largest step of a fast-forward. Live reports are at most `LONGEST_STEP_S`.
+priv const STEP_S: f64 = 5.0
+/// How fast they turn back when they wander this far from home.
+priv const FAR_KM: f64 = 78.0
+priv const EARTH_KM: f64 = 6_371.0
+/// Knots to km a second.
+priv const KNOT_KMS: f64 = 1.852 / 3600.0
+
+/// Where one aircraft starts, and how it flies.
+priv struct Seed {
+    icao: u32
+    flight: str
+    kind: morcego.adsb.Kind
+    /// From home, in degrees from north, and in km.
+    bearing: f64
+    km: f64
+    alt_ft: i32
+    knots: f64
+    track: f64
+    /// Feet a minute, until it reaches `level_ft`.
+    climb: i32
+    level_ft: i32
+    squawk: str
+    alarm: bool = false
+    /// Degrees a second, when turning back towards home.
+    turn: f64
+}
+
+priv fn seeds() -> Vec<Seed> {
+    let out: Vec<Seed> = [
+        Seed { icao: BASE_ICAO + 1, flight: "GLO1234", kind: .Jet, bearing: 72.0, km: 28.0, alt_ft: 21_000, knots: 455.0, track: 78.0, climb: 1_400, level_ft: 34_000, squawk: "4521", turn: 1.5 },
+        Seed { icao: BASE_ICAO + 2, flight: "TAM3321", kind: .Jet, bearing: 210.0, km: 43.0, alt_ft: 28_000, knots: 430.0, track: 245.0, climb: -1_200, level_ft: 11_000, squawk: "7102", turn: 1.5 },
+        Seed { icao: BASE_ICAO + 3, flight: "AAL104", kind: .Jet, bearing: 18.0, km: 58.0, alt_ft: 37_000, knots: 490.0, track: 110.0, climb: 0, level_ft: 37_000, squawk: "2105", turn: 1.2 },
+        Seed { icao: BASE_ICAO + 4, flight: "DLH441", kind: .Jet, bearing: 318.0, km: 34.0, alt_ft: 31_000, knots: 445.0, track: 320.0, climb: 800, level_ft: 39_000, squawk: "6044", turn: 1.5 },
+        Seed { icao: EMERGENCY_ICAO, flight: EMERGENCY_FLIGHT, kind: .Jet, bearing: 135.0, km: 19.0, alt_ft: 26_000, knots: 380.0, track: 145.0, climb: -1_800, level_ft: 8_000, squawk: EMERGENCY_SQUAWK, alarm: true, turn: 1.2 },
+        Seed { icao: BASE_ICAO + 6, flight: "UPS218", kind: .Heavy, bearing: 262.0, km: 53.0, alt_ft: 39_000, knots: 480.0, track: 280.0, climb: 0, level_ft: 39_000, squawk: "1243", turn: 1.0 },
+        Seed { icao: BASE_ICAO + 7, flight: "FDX90", kind: .Heavy, bearing: 44.0, km: 64.0, alt_ft: 22_000, knots: 420.0, track: 45.0, climb: 1_600, level_ft: 32_000, squawk: "2360", turn: 1.0 },
+        Seed { icao: BASE_ICAO + 8, flight: "UAE204", kind: .Heavy, bearing: 172.0, km: 72.0, alt_ft: 41_000, knots: 500.0, track: 185.0, climb: 0, level_ft: 41_000, squawk: "4312", turn: 1.0 },
+        Seed { icao: BASE_ICAO + 9, flight: "N172SP", kind: .Light, bearing: 25.0, km: 8.0, alt_ft: 4_500, knots: 110.0, track: 35.0, climb: 500, level_ft: 7_500, squawk: "1200", turn: 3.0 },
+        Seed { icao: BASE_ICAO + 10, flight: "PPKLM", kind: .Light, bearing: 214.0, km: 13.0, alt_ft: 7_500, knots: 135.0, track: 210.0, climb: -400, level_ft: 3_000, squawk: "1200", turn: 3.0 },
+        Seed { icao: BASE_ICAO + 11, flight: "GABCD", kind: .Light, bearing: 112.0, km: 6.0, alt_ft: 3_200, knots: 95.0, track: 135.0, climb: 300, level_ft: 4_500, squawk: "7000", turn: 4.0 },
+        Seed { icao: BASE_ICAO + 12, flight: "CFXYZ", kind: .Light, bearing: 295.0, km: 22.0, alt_ft: 8_500, knots: 140.0, track: 300.0, climb: 0, level_ft: 8_500, squawk: "1200", turn: 3.0 },
+        Seed { icao: BASE_ICAO + 13, flight: "RESCUE1", kind: .Helicopter, bearing: 250.0, km: 5.0, alt_ft: 1_200, knots: 85.0, track: 195.0, climb: 0, level_ft: 1_200, squawk: "0032", turn: 8.0 },
+        Seed { icao: BASE_ICAO + 14, flight: "AZU9012", kind: .Jet, bearing: 355.0, km: 17.0, alt_ft: 16_000, knots: 390.0, track: 10.0, climb: 2_000, level_ft: 28_000, squawk: "3421", turn: 2.0 },
+    ]
+    out
+}
+
+/// One aircraft, kept as it flies.
+priv struct Craft {
+    icao: u32
+    flight: str
+    kind: morcego.adsb.Kind
+    lat: f64
+    lon: f64
+    alt: f64
+    knots: f64
+    track: f64
+    climb: i32
+    level: i32
+    squawk: str
+    alarm: bool
+    turn: f64
+    messages: u64 = 0
+}
+
+/// The demo sky around one place. It is the same set of aircraft, moved `seconds` along their ways.
+pub struct Flock {
+    pub home: (f64, f64)
+    priv craft: Vec<Craft>
+    /// Simulated seconds since it started.
+    pub seconds: f64 = 0.0
+    /// Messages reported since it started.
+    pub messages: u64 = 0
+}
+
+/// A flight of demo aircraft around `home`. They are placed relative to it, so this works anywhere.
+pub fn Flock.around(home: (f64, f64)) -> Flock {
+    let craft: Vec<Craft> = []
+    for s in seeds() {
+        let at = forward(home, s.bearing, s.km)
+        craft.push(Craft {
+            icao: s.icao,
+            flight: s.flight.clone(),
+            kind: s.kind,
+            lat: at.0,
+            lon: at.1,
+            alt: s.alt_ft.to_f64(),
+            knots: s.knots,
+            track: s.track,
+            climb: if s.alt_ft == s.level_ft { 0 } else { s.climb },
+            level: s.level_ft,
+            squawk: s.squawk.clone(),
+            alarm: s.alarm,
+            turn: s.turn,
+        })
+    }
+    Flock { home, craft }
+}
+
+/// The same angle, from -180 to 180.
+priv fn wrapped(degrees: f64) -> f64 { degrees - 360.0 * ((degrees + 180.0) / 360.0).floor() }
+
+/// The place reached from `at` by going `km` along `track`, in degrees from north.
+priv fn forward(at: (f64, f64), track: f64, km: f64) -> (f64, f64) {
+    let rad = std.f64.PI / 180.0
+    let d = km / EARTH_KM
+    let brg = track * rad
+    let lat1 = at.0 * rad
+    let lon1 = at.1 * rad
+    let up = lat1.sin() * d.cos() + lat1.cos() * d.sin() * brg.cos()
+    let lat2 = std.f64.clamp(up, -1.0, 1.0).asin()
+    let lon2 = lon1 + (brg.sin() * d.sin() * lat1.cos()).atan2(d.cos() - lat1.sin() * lat2.sin())
+    (std.f64.clamp(lat2 / rad, -89.0, 89.0), wrapped(lon2 / rad))
+}
+
+/// Turns from one heading towards another, by at most `most` degrees.
+priv fn turn(from: f64, to: f64, most: f64) -> f64 {
+    let gap = wrapped(to - from)
+    if gap.abs() <= most { wrapped(from + gap) } else { wrapped(from + if gap < 0.0 { -most } else { most }) }
+}
+
+priv fn Craft.step(mut c: Craft, home: (f64, f64), dt: f64) {
+    let here = (c.lat, c.lon)
+    if morcego.sky.km(home, here) > FAR_KM {
+        c.track = turn(c.track, morcego.sky.bearing(here, home), c.turn * dt)
+    }
+    let at = forward(here, c.track, c.knots * KNOT_KMS * dt)
+    c.lat = at.0
+    c.lon = at.1
+    if c.climb != 0 {
+        let want = c.alt + c.climb.to_f64() / 60.0 * dt
+        if (c.climb > 0 && want >= c.level.to_f64()) || (c.climb < 0 && want <= c.level.to_f64()) {
+            c.alt = c.level.to_f64()
+            c.climb = 0
+        } else { c.alt = want }
+    }
+}
+
+/// Moves the aircraft `seconds` further along their headings, speeds and climb rates.
+pub fn Flock.advance(mut f: Flock, seconds: f64) {
+    if seconds <= 0.0 { return }
+    let left = seconds
+    while left > 0.0 {
+        let dt = std.f64.min(left, STEP_S)
+        for c in mut f.craft { c.step(f.home, dt) }
+        left -= dt
+    }
+    f.seconds += seconds
+}
+
+/// What the aircraft are like now, without counting it as a message.
+pub fn Flock.planes(f: Flock) -> Vec<morcego.sky.Plane> {
+    let out: Vec<morcego.sky.Plane> = []
+    for c in f.craft {
+        out.push(morcego.sky.Plane {
+            icao: c.icao,
+            flight: c.flight.clone(),
+            kind: c.kind,
+            lat: .Some(c.lat),
+            lon: .Some(c.lon),
+            alt_ft: .Some(c.alt.round().to_i32()),
+            knots: .Some(c.knots),
+            track: .Some(c.track),
+            climb: .Some(c.climb),
+            squawk: c.squawk.clone(),
+            alarm: c.alarm,
+            heard: 0.0,
+            placed: 0.0,
+            messages: c.messages,
+        })
+    }
+    out
+}
+
+/// A new report from every aircraft, as they are now, counting the messages it stands for.
+pub fn Flock.report(mut f: Flock) -> Vec<morcego.sky.Plane> {
+    f.messages += f.craft.len()
+    for c in mut f.craft { c.messages += 1 }
+    f.planes()
+}
+
+/// Feeds the map with demo aircraft around `home`, until the desk wants something else. `pump` is as in
+/// `play.play`; it should wait a little between calls, so this does not spin.
+pub fn watch_sky(mut desk: morcego.desk.Desk, home: (f64, f64), pump: (mut morcego.desk.Desk) -> () fails E) needs { std.sys.Clock } fails { E } {
+    desk.swap = false
+    let .Some(first) = desk.want else { return }
+    desk.now = morcego.wire.State { sky: true }
+    desk.applied(first.station_hz, morcego.adsb.FREQ_HZ, first.gain, first.muted)
+    let flock = Flock.around(home)
+    let last = std.sys.Clock.now()
+    let next = last
+    let sent = false
+    loop {
+        pump(mut desk)?
+        let .Some(want) = desk.want else { break }
+        if desk.swap || !desk.sky || !desk.demo { break }
+        if desk.changed { desk.applied(want.station_hz, morcego.adsb.FREQ_HZ, want.gain, want.muted) }
+        let now = std.sys.Clock.now()
+        if now >= next {
+            let dt = if sent { std.f64.min((now - last).to_f64() / 1.0e9, LONGEST_STEP_S) } else { 0.0 }
+            flock.advance(dt)
+            desk.fly(flock.report(), flock.seconds, flock.messages)
+            last = now
+            next = now + REPORT_NS
+            sent = true
+        }
+    }
+}

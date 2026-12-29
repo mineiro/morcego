@@ -10,8 +10,10 @@ priv struct Rig { pane: Pane, scene: ui.Scene<morcego.app.Msg>, shell: ui.FakeSh
 
 priv fn rig(station_hz: Option<u32>) -> Rig {
     let r = Rig { pane: Pane { app: morcego.app.App.new(NAME, station_hz) }, scene: ui.Scene.open<morcego.app.Msg>(256, W, H), shell: ui.FakeShell {} }
+    // These pointer fixtures address the entire dial; sidebar offsets are covered separately.
+    r.pane.app.prefs.hide_sidebar = true
     r.pane.art.fall_h = 330.0
-    r.pane.app.fall_lines = 330
+    r.pane.app.fall_lines = morcego.paint.FALL_TARGET_LINES
     r.settle()
     r
 }
@@ -117,6 +119,24 @@ test "space mutes, and a muted radio looks it" {
     assert r.pane.app.playing_hz().is_none() && (r.pane.app.pose() is .Asleep) && r.pane.app.caption().contains("muted")
 }
 
+test "w pauses the waterfall without muting the radio" {
+    let r = playing()
+    r.input(.Key { key: .Char { ch: 'w' } })
+    assert r.pane.app.paused_fall && r.pane.app.outbox.is_empty() && r.pane.app.playing_hz() == .Some(98_300_000)
+    r.input(.Key { key: .Char { ch: 'w' } })
+    assert !r.pane.app.paused_fall && r.pane.app.outbox.is_empty()
+}
+
+test "the pointer in the 8-second waterfall names a line out of 500" {
+    let r = playing()
+    let db = morcego.band.scenery(98_000_000, 98_300_000, 30.0)
+    for i in 1..501u64 { r.pane.app.heard.push(98_000_000, 98_300_000, false, db, i * 32_768) }
+    let top = HEAD_H + layout(H).spec_h + RULER_H
+    r.input(.Move { x: at(98.3), y: top + 0.5 * r.pane.art.fall_h })
+    r.input(.Key { key: .Char { ch: 'r' } })
+    assert r.pane.app.outbox == [morcego.wire.Request.Replay { station_hz: 98_300_000, behind: 250 * 32_768 }]
+}
+
 test "the first run is silent until a station is chosen" {
     let r = rig(.None)
     assert r.pane.app.outbox[1] is .Join { muted: true, .. }
@@ -190,7 +210,7 @@ test "a scan fills the map as it goes, and escape ends it" {
 test "the band map catches clicks near a station, and shift with an arrow goes to the next" {
     let r = playing()
     r.pane.app.book.found = [spot(88_900_000, 40.0), spot(101_300_000, 9.0)]
-    let y = HEAD_H + morcego.paint.SPECTRUM_H.to_f32() + RULER_H + r.pane.art.fall_h + 10.0
+    let y = HEAD_H + layout(H).spec_h + RULER_H + r.pane.art.fall_h + 10.0
     // 5 points to the right of 88.9.
     let x = (morcego.paint.on_map(88_900_000.0, .Fm) * W.to_f64()).to_f32() + 5.0
     r.input(.Move { x, y })
@@ -222,32 +242,51 @@ pub fn Rig.listen_a_while(mut r: Rig) {
 test "holding r plays what is under the pointer, and follows it until let go" {
     let r = playing()
     r.listen_a_while()
-    let top = HEAD_H + morcego.paint.SPECTRUM_H.to_f32() + RULER_H
+    let top = HEAD_H + layout(H).spec_h + RULER_H
     r.input(.Move { x: at(97.5), y: top + 100.5 })
     r.input(.Key { key: .Char { ch: 'r' } })
     // The key repeats while held.
     r.input(.Key { key: .Char { ch: 'r' } })
-    let e = morcego.wire.Echo { station_hz: 97_500_000, behind: 100 * 32_768 }
+    let e = morcego.wire.Echo { station_hz: 97_500_000, behind: 152 * 32_768 }
     assert r.pane.app.outbox == [morcego.wire.Request.Replay { station_hz: e.station_hz, behind: e.behind }]
     let s = r.pane.app.state.clone()
     s.echo = .Some(e)
     r.pane.app.hear(.State { state: s })
     r.settle()
-    assert r.pane.app.number() == "97.5" && r.pane.app.caption().contains("1.6 s ago") && r.pane.app.playing_hz().is_none() && (r.pane.app.pose() is .Awake)
+    assert r.pane.app.number() == "97.5" && r.pane.app.caption().contains("2.4 s ago") && r.pane.app.playing_hz().is_none() && (r.pane.app.pose() is .Awake)
     assert r.pane.app.station_hz == 98_300_000
     r.pane.app.outbox.clear()
     r.input(.Move { x: at(98.3), y: top + 50.5 })
-    assert r.pane.app.outbox == [morcego.wire.Request.Replay { station_hz: 98_300_000, behind: 50 * 32_768 }]
+    assert r.pane.app.outbox == [morcego.wire.Request.Replay { station_hz: 98_300_000, behind: 76 * 32_768 }]
     r.pane.app.outbox.clear()
     r.pane.app.let_go()
     r.pane.app.let_go()
-    assert r.pane.app.outbox == [morcego.wire.Request.Live]
+    assert r.pane.app.outbox == [morcego.wire.Request.ReleaseReplay]
 }
 
 test "r away from the waterfall repeats the last 4 seconds of this station" {
     let r = playing()
     r.input(.Key { key: .Char { ch: 'r' } })
     assert r.pane.app.outbox == [morcego.wire.Request.Replay { station_hz: 98_300_000, behind: 8_192_000 }]
+}
+
+test "Escape ends a panel replay and a remote stop releases the window latch" {
+    let r = playing()
+    let s = r.pane.app.state.clone()
+    s.echo = .Some(morcego.wire.Echo { station_hz: 98_300_000, behind: 32_768 })
+    r.pane.app.hear(.State { state: s.clone() })
+    r.settle()
+    r.input(.Key { key: .Escape })
+    assert r.pane.app.outbox == [morcego.wire.Request.Live]
+    r.confirm(98_300_000, 98_000_000, false)
+    assert r.pane.app.act(.LatchReplay) && r.pane.app.echo_latched
+    s.echo = r.pane.app.echo
+    r.pane.app.hear(.State { state: s })
+    r.pane.app.outbox.clear()
+    r.confirm(98_300_000, 98_000_000, false)
+    assert !r.pane.app.echo_latched && r.pane.app.echo.is_none()
+    r.pane.app.let_go()
+    assert r.pane.app.outbox.is_empty()
 }
 
 test "t goes through the themes, starting with the one that isn't on" {
@@ -349,6 +388,112 @@ pub fn Rig.knobs(mut r: Rig, station_hz: u32, gain: i32, squelch_db: i32, width_
     r.settle()
 }
 
+/// Inside the spectrum, in window points.
+priv const RAIL_Y: f32 = HEAD_H + 120.0
+
+test "a dragged passband edge snaps to the band's widths" {
+    assert morcego.knobs.width_at(.Fm, 98_300_000, 98_300_000.0) == 100_000
+    assert morcego.knobs.width_at(.Fm, 98_300_000, 98_350_000.0) == 100_000
+    assert morcego.knobs.width_at(.Fm, 98_300_000, 98_360_000.0) == 120_000
+    assert morcego.knobs.width_at(.Fm, 98_300_000, 98_380_000.0) == 150_000
+    assert morcego.knobs.width_at(.Fm, 98_300_000, 98_450_000.0) == 200_000
+    assert morcego.knobs.width_at(.Fm, 98_300_000, 99_000_000.0) == 200_000
+    assert morcego.knobs.width_at(.Walkie, 462_562_500, 462_565_000.0) == 6_000
+    assert morcego.knobs.width_at(.Walkie, 462_562_500, 462_567_500.0) == 10_000
+    assert morcego.knobs.width_at(.Walkie, 462_562_500, 462_600_000.0) == 25_000
+}
+
+test "hovering a passband rail reveals it, shows the resize cursor, and dragging sends the width" {
+    let r = playing()
+    r.knobs(98_300_000, 297, 6, 120_000, morcego.knobs.Picks { width: .Some(120_000) })
+    // The right rail is at 98.36 MHz, half of 120 kHz from 98.3.
+    let rail = at(98.36)
+    r.input(.Move { x: rail + 6.0, y: RAIL_Y })
+    assert r.pane.app.grip() == .Some(1) && r.pane.app.resizes() && r.pane.app.rails_hz() == .Some(98_300_000)
+    assert r.pane.app.outbox.is_empty() && r.pane.app.pointed_hz.is_none()
+    // Away from the rail it leaves, and the cursor is the arrow again.
+    r.input(.Move { x: at(98.4) + 12.0, y: RAIL_Y })
+    assert r.pane.app.grip().is_none() && !r.pane.app.resizes() && r.pane.app.rails_hz().is_none()
+    // Take hold of the right rail.
+    r.input(.Move { x: rail - 4.0, y: RAIL_Y })
+    r.input(.Down { x: rail - 4.0, y: RAIL_Y })
+    assert r.pane.app.stretching() && r.pane.app.grip() == .Some(1) && r.pane.app.outbox.is_empty()
+    assert r.pane.app.width_tip_text() == .Some(("120 kHz", 1))
+    // Out past the widest.
+    r.input(.Move { x: at(98.43), y: RAIL_Y + 40.0 })
+    assert r.pane.app.half_channel() == 100_000.0 && r.pane.app.width_tip_text() == .Some(("200 kHz", 1))
+    assert r.pane.app.outbox == [morcego.wire.Request.Turn { knob: .Width, to: .Some(200_000) }]
+    // A hundred kilohertz out is still the widest: nothing more to ask.
+    r.input(.Move { x: at(98.40), y: RAIL_Y })
+    assert r.pane.app.outbox.len() == 1
+    // In to 150 kHz, then to the narrowest.
+    r.input(.Move { x: at(98.38), y: RAIL_Y })
+    assert r.pane.app.width_tip_text() == .Some(("150 kHz", 1)) && r.pane.app.half_channel() == 75_000.0
+    r.input(.Move { x: at(98.315), y: RAIL_Y })
+    assert r.pane.app.outbox == [morcego.wire.Request.Turn { knob: .Width, to: .Some(200_000) }, .Turn { knob: .Width, to: .Some(150_000) }, .Turn { knob: .Width, to: .Some(100_000) }]
+    r.input(.Up { x: at(98.315), y: RAIL_Y })
+    assert !r.pane.app.stretching() && !r.pane.app.resizes() && r.pane.app.grip().is_none()
+    // The readout and rails linger for a moment, then go.
+    assert r.pane.app.width_tip_text() == .Some(("100 kHz", 1)) && r.pane.app.rails_hz() == .Some(98_300_000)
+    r.pane.app.advance(1.3)
+    assert r.pane.app.width_tip_text().is_none() && r.pane.app.rails_hz().is_none()
+    // Once confirmed, the left rail works too.
+    r.knobs(98_300_000, 297, 6, 100_000, morcego.knobs.Picks { width: .Some(100_000) })
+    let left = at(98.25) - 5.0
+    r.input(.Move { x: left, y: RAIL_Y })
+    assert r.pane.app.grip() == .Some(0)
+    r.input(.Down { x: left, y: RAIL_Y })
+    r.input(.Move { x: at(98.24), y: RAIL_Y })
+    assert r.pane.app.outbox == [morcego.wire.Request.Turn { knob: .Width, to: .Some(120_000) }]
+}
+
+test "double-clicking a passband rail puts the width back to usual" {
+    let r = playing()
+    r.knobs(98_300_000, 297, 6, 120_000, morcego.knobs.Picks { width: .Some(120_000) })
+    let x = at(98.36) + 3.0
+    r.input(.Move { x, y: RAIL_Y })
+    r.input(.Down { x, y: RAIL_Y })
+    r.input(.Up { x, y: RAIL_Y })
+    assert r.pane.app.outbox.is_empty()
+    r.input(.Down { x, y: RAIL_Y })
+    assert r.pane.app.outbox == [morcego.wire.Request.Turn { knob: .Width, to: .None }]
+    assert r.pane.app.half_channel() == 100_000.0 && r.pane.app.width_tip_text() == .Some(("200 kHz", 1))
+    r.input(.Up { x, y: RAIL_Y })
+    // The radio confirms the usual width.
+    r.knobs(98_300_000, 297, 6, 200_000, morcego.knobs.Picks {})
+    assert r.pane.app.half_channel() == 100_000.0
+}
+
+test "the width knob reveals the rails without a pointer" {
+    let r = playing()
+    r.knobs(98_300_000, 297, 6, 120_000, morcego.knobs.Picks { width: .Some(120_000) })
+    assert r.pane.app.rails_hz().is_none() && !r.pane.app.resizes()
+    r.type_in("g")
+    // FM has gain and width.
+    r.input(.Key { key: .Down })
+    assert r.pane.app.chosen() == .Some(.Width) && r.pane.app.rails_hz() == .Some(98_300_000) && r.pane.app.grip().is_none()
+}
+
+test "the passband rails and grip tabs are drawn only when shown" {
+    let k = morcego.paint.look(false, .None)
+    let v = morcego.band.View.around(98_000_000)
+    let heard = morcego.band.Heard.new()
+    let plain = morcego.paint.Marks { playing_hz: .Some(98_300_000), half_hz: 60_000.0, wanted_hz: .None, pointed_hz: .None }
+    let shown = morcego.paint.Marks { playing_hz: .Some(98_300_000), half_hz: 60_000.0, wanted_hz: .None, pointed_hz: .None, rails_hz: .Some(98_300_000), rail: .Some(1) }
+    let a = morcego.paint.Pix.new(2048, (layout(H).spec_h * 2.0).to_u64())
+    let b = morcego.paint.Pix.new(2048, (layout(H).spec_h * 2.0).to_u64())
+    let top = (layout(H).perch_h * 2.0).to_u64()
+    morcego.paint.signals(mut a, heard, v, plain, k, top)
+    morcego.paint.signals(mut b, heard, v, shown, k, top)
+    let rx = (v.across(98_360_000.0) * 2048.0).to_u64() - 2
+    let ry = (top + (layout(H).spec_h * 2.0).to_u64() - 16) / 2 - 8
+    assert a.px[(ry * 2048 + rx) * 4 + 3] == 0 && b.px[(ry * 2048 + rx) * 4 + 3] == 255
+    // The active right rail is in the accent; the left rail is not, and its tab is in the middle.
+    assert morcego.paint.Pix.rgb(b, rx, ry) == k.accent
+    let lx = (v.across(98_240_000.0) * 2048.0).to_u64() + 1
+    assert b.px[(ry * 2048 + lx) * 4 + 3] > 0 && morcego.paint.Pix.rgb(b, lx, ry) == k.ink
+}
+
 test "g brings out the knobs, arrows turn them, and escape puts them away" {
     let r = playing()
     r.knobs(146_520_000, 402, 6, 16_000, morcego.knobs.Picks {})
@@ -416,38 +561,113 @@ test "shift s keeps the air, and shows how big it gets" {
     r.pane.app.hear(.State { state: morcego.wire.State { playing: true, station_hz: 98_300_000, centre_hz: 98_000_000, listeners: 1, tuned_by: NAME, keeping: .Some(morcego.wire.Keeping { bytes: 33_000_000, by: NAME }) } })
     r.pane.app.advance(1.0)
     assert r.pane.app.aside() == "raw 37 MB"
-    r.pane.app.stock(morcego.raw.shelf())
     r.settle()
-    assert r.pane.app.offer() is .Some((count, name, _)) && count == "1 of 1" && name.starts_with("98.0")
+    let size = ui.key("frame").child("root").child("head").child("side").child("rawSize")
+    assert r.scene.rect_of(size).is_some()
+    r.pane.app.state.taping = .Some(morcego.wire.Taping { seconds: 8.0, by: NAME })
+    r.settle()
+    assert r.scene.rect_of(size).is_some()
+    r.pane.app.stock(morcego.library.shelf())
+    r.settle()
+    assert r.pane.app.library_offer() is .Some((count, name, _)) && count == "1 of 3" && name.starts_with("98.9")
     r.input(.Key { key: .Char { ch: 's' }, mods: ui.Mods { shift: true } })
     assert r.pane.app.outbox == [morcego.wire.Request.Keep { on: false }]
 }
 
-test "o goes through the raw recordings, and escape leaves them alone" {
+test "o opens the unified library, its rows open, and escape closes it" {
     let r = playing()
     r.type_in("o")
     assert r.pane.app.fetching
-    r.pane.app.stock(morcego.raw.shelf())
+    r.pane.app.stock(morcego.library.shelf())
     r.settle()
-    assert r.pane.app.offer() == .Some(("1 of 2", "88.6 MHz 2026-12-26 19.19.15", "0:13, 53 MB"))
+    assert r.pane.app.library_offer() == .Some(("1 of 3", "98.9 MHz MANIA FM 2026-12-27 09.10.00", "0:30, 5 MB"))
     r.input(.Key { key: .Left })
-    assert r.pane.app.offer() is .Some((_, name, _)) && name.starts_with("98.0")
+    assert r.pane.app.library_offer() is .Some((count, name, _)) && count == "3 of 3" && name.starts_with("98.0")
     r.input(.Key { key: .Enter })
-    assert r.pane.app.outbox == [morcego.wire.Request.Open { reel: morcego.raw.shelf()[1].clone() }] && r.pane.app.rack.is_none()
+    assert r.pane.app.outbox == [morcego.wire.Request.Open { reel: morcego.raw.shelf()[1].clone() }] && r.pane.app.library.is_none()
     r.pane.app.outbox.clear()
-    r.pane.app.stock(morcego.raw.shelf())
+    r.pane.app.stock(morcego.library.shelf())
     r.settle()
     r.input(.Key { key: .Escape })
-    assert r.pane.app.rack.is_none() && r.pane.app.outbox.is_empty()
-    r.pane.app.stock([])
-    assert r.pane.app.rack.is_none() && r.pane.app.caption().contains("no raw recordings")
+    assert r.pane.app.library.is_none() && r.pane.app.outbox.is_empty()
+    r.pane.app.stock(morcego.library.Library {})
+    assert r.pane.app.library.is_some() && r.pane.app.caption().contains("no recordings yet")
+}
+
+test "a WAV row opens through its macOS helper, and Reveal and Trash queue their errands" {
+    let r = playing()
+    r.pane.app.stock(morcego.library.shelf())
+    r.settle()
+    let lib = morcego.library.shelf()
+    let _ = r.pane.app.act(.Do { act: .Open, at: 0 })
+    assert r.pane.app.library.is_none() && r.pane.app.outbox.is_empty() && r.pane.app.deeds.len() == 1
+    let first = r.pane.app.deeds[0]
+    assert first.act is .Open && first.item.kind is .Wav && first.item.path == lib.items[0].path
+    let _ = r.pane.app.act(.Browse)
+    r.pane.app.stock(morcego.library.shelf())
+    r.settle()
+    let _ = r.pane.app.act(.Do { act: .Reveal, at: 0 })
+    assert r.pane.app.deeds[1].act is .Reveal && r.pane.app.deeds[1].item.kind is .Wav && r.pane.app.library.is_some()
+    let _ = r.pane.app.act(.Do { act: .Trash, at: 1 })
+    let trash = r.pane.app.deeds[2]
+    assert trash.act is .Trash && trash.item.kind is .Iq && morcego.library.trash_paths(trash.item).len() == 2
+    r.settle()
+}
+
+test "the library protects growing files and the playing SigMF pair, but other rows stay usable" {
+    let r = playing()
+    let lib = morcego.library.shelf()
+    r.pane.app.stock(lib)
+    let s = r.pane.app.state.clone()
+    s.taping = .Some(morcego.wire.Taping { seconds: 1.0, by: NAME, path: lib.items[0].path.clone() })
+    s.keeping = .Some(morcego.wire.Keeping { bytes: 1000, by: NAME, path: lib.items[1].path.clone() })
+    r.pane.app.hear(.State { state: s.clone() })
+    r.settle()
+    for i in 0..2u64 {
+        assert r.pane.app.in_use(lib.items[i])
+        let _ = r.pane.app.act(.Do { act: .Trash, at: i })
+        let _ = r.pane.app.act(.Do { act: .Open, at: i })
+    }
+    assert r.pane.app.deeds.is_empty() && r.pane.app.library.is_some()
+    let _ = r.pane.app.act(.Do { act: .Trash, at: 2 })
+    assert r.pane.app.deeds.len() == 1 && r.pane.app.deeds[0].item == lib.items[2]
+    s.taping = .None
+    s.keeping = .None
+    s.showing = .Some(morcego.wire.Showing { reel: morcego.raw.shelf()[0].clone(), seconds: 0.0 })
+    r.pane.app.hear(.State { state: s })
+    assert r.pane.app.fetching && !r.pane.app.in_use(lib.items[0]) && r.pane.app.in_use(lib.items[1])
+    let _ = r.pane.app.act(.Do { act: .Trash, at: 2 })
+    assert r.pane.app.deeds.len() == 1
+}
+
+test "while a raw recording plays the library pins Return to Live Air at the top" {
+    let r = playing()
+    r.show(25.0)
+    r.pane.app.stock(morcego.library.shelf())
+    r.settle()
+    assert r.pane.app.library.is_some()
+    assert r.pane.app.library_offer() is .Some((count, name, _)) && count == "1 of 4" && name == "return to live air"
+    r.input(.Key { key: .Enter })
+    assert r.pane.app.outbox == [morcego.wire.Request.Shut] && r.pane.app.library.is_none()
+    r.pane.app.outbox.clear()
+    r.pane.app.stock(morcego.library.shelf())
+    r.settle()
+    r.input(.Key { key: .Right })
+    assert r.pane.app.library_offer() is .Some((count, name, _)) && count == "2 of 4" && name.starts_with("98.9")
+    let _ = r.pane.app.act(.Air)
+    assert r.pane.app.outbox == [morcego.wire.Request.Shut] && r.pane.app.library.is_none()
+    r.pane.app.outbox.clear()
+    r.pane.app.stock(morcego.library.shelf())
+    r.settle()
+    r.input(.Key { key: .Escape })
+    assert r.pane.app.outbox == [morcego.wire.Request.Shut] && r.pane.app.library.is_none()
 }
 
 test "a raw recording is a line to click on, and escape goes back to the air" {
     let r = playing()
     r.show(25.0)
     assert r.pane.app.aside() == "0:25 of 1:40" && r.pane.app.played() == .Some(0.25)
-    r.input(.Down { x: W / 2.0, y: HEAD_H + morcego.paint.SPECTRUM_H.to_f32() + RULER_H + r.pane.art.fall_h + 10.0 })
+    r.input(.Down { x: W / 2.0, y: HEAD_H + layout(H).spec_h + RULER_H + r.pane.art.fall_h + 10.0 })
     assert r.pane.app.outbox.len() == 1 && r.pane.app.outbox[0] is .Seek { seconds } && (seconds - 50.0).abs() < 0.1
     r.show(25.0)
     // Going round and round.
@@ -456,9 +676,9 @@ test "a raw recording is a line to click on, and escape goes back to the air" {
     r.input(.Key { key: .Escape })
     assert r.pane.app.outbox == [morcego.wire.Request.Shut]
     r.show(25.0)
-    r.pane.app.stock(morcego.raw.shelf())
+    r.pane.app.stock(morcego.library.shelf())
     r.settle()
-    assert r.pane.app.offer() is .Some((_, name, _)) && name == "back to the air"
+    assert r.pane.app.library_offer() is .Some((_, name, _)) && name == "return to live air"
     r.input(.Key { key: .Enter })
     assert r.pane.app.outbox == [morcego.wire.Request.Shut]
 }
@@ -567,6 +787,77 @@ test "p goes to the sky, and p, space or escape come back" {
     }
 }
 
+test "h arms home placement without moving the bat, and a click or esc finishes it" {
+    let r = watching()
+    let before = r.pane.app.chart.home
+    let h = r.pane.art.sky_h
+    // Put the pointer somewhere else before asking to choose.
+    let stray_x = W / 2.0 + 0.3 * h
+    let stray_y = HEAD_H + h / 2.0 - 0.2 * h
+    r.input(.Move { x: stray_x, y: stray_y })
+    r.type_in("h")
+    assert r.pane.app.chart.placing_home && r.pane.app.chart.home == before
+    assert r.pane.app.home_banner() == "Click map to set antenna home · Esc cancels"
+    // Escape cancels rather than leaving the sky.
+    r.input(.Key { key: .Escape })
+    assert !r.pane.app.chart.placing_home && r.pane.app.chart.home == before && r.pane.app.state.sky && r.pane.app.outbox.is_empty()
+    // Arm again and click where the bat should live.
+    r.type_in("h")
+    let want = r.pane.app.chart.on_earth(0.18, 0.14)
+    let px = W / 2.0 + 0.18 * h
+    let py = HEAD_H + h / 2.0 + 0.14 * h
+    r.input(.Move { x: px, y: py })
+    r.input(.Down { x: px, y: py })
+    r.input(.Up { x: px, y: py })
+    assert !r.pane.app.chart.placing_home && r.pane.app.chart.settled && r.pane.app.chart.unsaved
+    assert morcego.sky.km(r.pane.app.chart.home, want) < 0.001
+    assert r.pane.app.chart.home != before
+    // Command-Z puts it back.
+    r.input(.Key { key: .Char { ch: 'z' }, mods: ui.Mods { cmd: true } })
+    assert r.pane.app.chart.home == before
+}
+
+test "p asks before cutting a recording, and escape keeps it running" {
+    let r = watching()
+    let home = r.pane.app.chart.home
+    // Watchers are already in the sky; start from the radio with a recording running.
+    let radio = playing()
+    let s = radio.pane.app.state.clone()
+    s.taping = .Some(morcego.wire.Taping { seconds: 12.0, by: NAME })
+    radio.pane.app.hear(.State { state: s })
+    radio.pane.app.outbox.clear()
+    radio.settle()
+    radio.type_in("p")
+    assert radio.pane.app.confirm == .Some(.SkyOverRecording) && radio.pane.app.outbox.is_empty()
+    // Nothing else gets through while the question is up.
+    radio.type_in("f")
+    assert radio.pane.app.confirm == .Some(.SkyOverRecording) && radio.pane.app.outbox.is_empty()
+    radio.input(.Key { key: .Escape })
+    assert radio.pane.app.confirm.is_none() && radio.pane.app.outbox.is_empty() && radio.pane.app.state.taping.is_some()
+    // The second time, return saves it and goes to the sky.
+    radio.type_in("p")
+    assert radio.pane.app.confirm == .Some(.SkyOverRecording) && radio.pane.app.outbox.is_empty()
+    radio.input(.Key { key: .Enter })
+    assert radio.pane.app.confirm.is_none()
+    assert radio.pane.app.outbox == [morcego.wire.Request.Record { on: false }, morcego.wire.Request.Sky { on: true, station_hz: 98_300_000 }]
+    // Unchanged watcher still has its home.
+    assert r.pane.app.chart.home == home
+}
+
+test "p asks before cutting a raw capture too" {
+    let r = playing()
+    let s = r.pane.app.state.clone()
+    s.keeping = .Some(morcego.wire.Keeping { bytes: 33_000_000, by: NAME })
+    r.pane.app.hear(.State { state: s })
+    r.pane.app.outbox.clear()
+    r.settle()
+    r.type_in("p")
+    assert r.pane.app.confirm == .Some(.SkyOverRecording) && r.pane.app.outbox.is_empty()
+    r.input(.Key { key: .Enter })
+    assert r.pane.app.confirm.is_none()
+    assert r.pane.app.outbox == [morcego.wire.Request.Keep { on: false }, morcego.wire.Request.Sky { on: true, station_hz: 98_300_000 }]
+}
+
 test "in the sky a click follows an aircraft, and typing a station still goes there" {
     let r = watching()
     let (x, y) = r.pane.app.chart.on_screen((-19.59, -43.0))
@@ -586,6 +877,44 @@ test "in the sky a click follows an aircraft, and typing a station still goes th
     r.type_in("98.3")
     r.input(.Key { key: .Enter })
     assert r.pane.app.outbox == [morcego.wire.Request.Tune { station_hz: 98_300_000 }]
+}
+
+test "an emergency shows a banner, and Focus follows it" {
+    let r = watching()
+    let p = morcego.sky.Plane { icao: 3, flight: "AZU4108", squawk: "7700", alarm: true, lat: .Some(-19.59), lon: .Some(-43.2), alt_ft: .Some(12_400), climb: .Some(-600) }
+    r.pane.app.hear(.Planes { planes: [p], seconds: 4.0, messages: 10 })
+    r.settle()
+    assert r.pane.app.chart.emergency() is .Some(b) && b.plane.icao == 3
+    let foot = ui.key("frame").child("root").child("foot").child("flight")
+    click_node(mut r, foot.child("alarm"))
+    assert r.pane.app.chart.chosen == .Some(3) && r.pane.app.chart.card().any({ l => l == "SQUAWK 7700 · GENERAL EMERGENCY" })
+    click_node(mut r, foot.child("radio"))
+    assert r.pane.app.outbox == [morcego.wire.Request.Sky { on: false, station_hz: 98_300_000 }]
+}
+
+test "Sky has flight navigation, home placement and commands even without bare keys" {
+    let r = watching()
+    r.pane.app.prefs.bare_keys = false
+    r.settle()
+    let frame = ui.key("frame")
+    let root = frame.child("root")
+    let bar = root.child("toolbar")
+    let foot = root.child("foot").child("flight")
+    click_node(mut r, foot.child("next"))
+    let picked = r.pane.app.chart.chosen
+    assert picked.is_some()
+    click_node(mut r, foot.child("previous"))
+    assert r.pane.app.chart.chosen.is_some() && r.pane.app.chart.chosen != picked
+    click_node(mut r, bar.child("home"))
+    assert r.pane.app.chart.placing_home
+    r.input(.Key { key: .Escape })
+    assert !r.pane.app.chart.placing_home
+    click_node(mut r, bar.child("more"))
+    assert r.pane.app.more
+    let col = frame.child("more").child("sheet").child("scroll").child("list").child("c0")
+    assert r.scene.rect_of(col.child("tape")).is_none()
+    click_node(mut r, col.child("all"))
+    assert !r.pane.app.more && r.pane.app.outbox.is_empty()
 }
 
 test "without a dongle it says what it needs, and wakes up once there is one" {
@@ -611,6 +940,40 @@ test "a dongle that comes back plays again, unless someone wanted silence" {
     }
 }
 
+test "shift dragging on the waterfall selects a slice, and the pill loops, saves and closes" {
+    let r = playing()
+    r.listen_a_while()
+    let top = HEAD_H + layout(H).spec_h + RULER_H
+    // The screen sends this when Shift goes down on the waterfall.
+    let _ = r.pane.app.act(.Mark { x: at(97.2), y: 40.0 / r.pane.art.fall_h, w: W })
+    r.input(.Move { x: at(98.4), y: top + 160.0 })
+    // While dragging, the chosen box is drawn and nothing tunes.
+    assert r.pane.app.selection() is .Some(box) && box.x1 > box.x0 && box.y1 > box.y0
+    assert r.pane.app.outbox.is_empty()
+    let _ = r.pane.app.act(.Release)
+    let .Some(s) = r.pane.app.slice else { assert false; return }
+    // The full eight seconds (500 rows) are mapped into 330 points.
+    assert s.station_hz == 97_800_000 && s.behind_from == 242 * 32_768 && s.behind_to == 60 * 32_768
+    r.pane.app.outbox.clear()
+    let _ = r.pane.app.act(.SliceSave)
+    assert r.pane.app.outbox == [morcego.wire.Request.Slice { station_hz: 97_800_000, behind_from: 242 * 32_768, behind_to: 60 * 32_768, at: 0, looping: false }]
+    r.pane.app.outbox.clear()
+    let _ = r.pane.app.act(.SliceLoop)
+    assert r.pane.app.outbox == [morcego.wire.Request.Slice { station_hz: 97_800_000, behind_from: 242 * 32_768, behind_to: 60 * 32_768, at: 0, looping: true }]
+    assert r.pane.app.echo is .Some(e) && e.station_hz == 97_800_000 && e.behind == 242 * 32_768
+    r.pane.app.outbox.clear()
+    // The radio answers with Saved, which brings Reveal in Finder.
+    let path = "/Users/a/Music/Morcego/97.8 MHz slice.wav"
+    r.pane.app.hear(.Saved { saved: morcego.wire.Saved { path: path.clone(), seconds: 0.9, trouble: "" } })
+    r.settle()
+    assert r.pane.app.saved_slice == path && r.pane.app.caption().contains("saved 0:00")
+    let _ = r.pane.app.act(.Reveal)
+    assert r.pane.app.outbox.is_empty() && r.pane.app.reveal == path && r.pane.app.saved_slice.is_empty()
+    r.pane.app.outbox.clear()
+    let _ = r.pane.app.act(.SliceClose)
+    assert r.pane.app.slice.is_none() && r.pane.app.echo.is_none() && r.pane.app.outbox == [morcego.wire.Request.Live]
+}
+
 test "the media keys mute, wake and change stations, and the Mac shows what is on" {
     let r = playing()
     r.pane.app.book.found = [morcego.find.Found { hz: 98_300_000, db: 20.0 }, morcego.find.Found { hz: 101_100_000, db: 20.0 }]
@@ -631,4 +994,424 @@ test "the media keys mute, wake and change stations, and the Mac shows what is o
     assert r.pane.app.outbox == [morcego.wire.Request.Mute { on: false }]
     // There is no sound in the sky, so there is nothing to show.
     assert watching().pane.app.card().is_none()
+}
+
+test "the spectrum shrinks with the window, and the compact perch fits the compact bat" {
+    let small = layout(560.0)
+    let standard = layout(760.0)
+    let tall = layout(1000.0)
+    assert small.spec_h >= morcego.paint.SPECTRUM_MIN_H && small.spec_h < standard.spec_h
+    assert small.perch_h == morcego.paint.PERCH_COMPACT_H && small.bat_cell == morcego.paint.BAT_CELL_COMPACT
+    assert standard.perch_h == morcego.paint.PERCH_FULL_H && standard.bat_cell == morcego.paint.BAT_CELL_FULL
+    assert tall.spec_h == morcego.paint.SPECTRUM_MAX_H && tall.perch_h == morcego.paint.PERCH_FULL_H
+    // Tiny windows hit the floor instead of collapsing.
+    assert layout(400.0).spec_h == morcego.paint.SPECTRUM_MIN_H
+    // In between it scales smoothly, in cell steps.
+    let mid = layout(700.0)
+    assert mid.perch_h > small.perch_h && mid.perch_h < standard.perch_h
+    assert mid.bat_cell >= morcego.paint.BAT_CELL_COMPACT && mid.bat_cell <= morcego.paint.BAT_CELL_FULL
+    // The hanging bat always fits inside the perch, and the perch always leaves signal rows.
+    for h in [480.0f32, 560.0, 600.0, 620.0, 660.0, 700.0, 760.0, 900.0] {
+        let l = layout(h)
+        let (_, bh) = morcego.paint.bat_size(l.bat_cell)
+        let hang = (19.0 * l.bat_cell.to_f32() - 2.0) / 2.0
+        assert hang <= l.perch_h
+        assert bh.to_f32() / 2.0 <= l.perch_h + 1.0
+        assert l.perch_h * 2.0 < l.spec_h * 2.0 - 16.0
+    }
+}
+
+
+test "the aircraft card is docked, closes, and hands off to the airband in one click" {
+    let r = watching()
+    let (x, y) = r.pane.app.chart.on_screen((-19.59, -43.0))
+    let (px, py) = ((x * r.pane.art.sky_h.to_f64()).to_f32() + W / 2.0, (y * r.pane.art.sky_h.to_f64()).to_f32() + HEAD_H + r.pane.art.sky_h / 2.0)
+    r.input(.Move { x: px, y: py })
+    r.input(.Down { x: px, y: py })
+    r.input(.Up { x: px, y: py })
+    assert r.pane.app.chart.chosen == .Some(1) && r.pane.app.map_card()
+    let card = ui.key("frame").child("root").child("sky").child("dock").child("card")
+    click_node(mut r, card.child("handoff").child("tune"))
+    assert r.pane.app.outbox == [morcego.wire.Request.Tune { station_hz: 121_500_000 }]
+    // A known airband voice near 121.5 wins over the fallback.
+    r.pane.app.outbox.clear()
+    r.pane.app.book.voice(119_100_000, 24.0)
+    r.pane.app.book.knot(118_025_000)
+    assert r.pane.app.airband_hz() == 119_100_000
+    r.settle()
+    click_node(mut r, card.child("handoff").child("tune"))
+    assert r.pane.app.outbox == [morcego.wire.Request.Tune { station_hz: 119_100_000 }]
+    // Close button clears the selection without tuning anything.
+    r.pane.app.outbox.clear()
+    click_node(mut r, card.child("top").child("close"))
+    assert r.pane.app.chart.chosen.is_none() && r.pane.app.outbox.is_empty() && !r.pane.app.map_card()
+}
+
+test "when the inspector is open the map card is not duplicated" {
+    let r = watching()
+    assert r.pane.app.airband_hz() == 121_500_000
+    r.pane.app.chart.chosen = .Some(1)
+    assert r.pane.app.map_card()
+    r.pane.app.inspector = true
+    assert !r.pane.app.map_card()
+    r.settle()
+    // Deselect still works from the inspector card's close button.
+    let _ = r.pane.app.act(.DeselectPlane)
+    r.settle()
+    assert r.pane.app.chart.chosen.is_none()
+}
+
+/// Window y of the squelch line, below the header.
+priv fn sql_y(db: i32) -> f32 { HEAD_H + morcego.paint.squelch_y(db) }
+
+test "on a voice band the squelch line hovers, drags, resets, and does not tune" {
+    let r = playing()
+    r.knobs(146_520_000, 402, 6, 16_000, morcego.knobs.Picks {})
+    let x = W * 0.55
+    assert squelch_text(0) == "SQL OPEN" && squelch_text(6) == "SQL 6 dB"
+    // Hovering within ±8 points is a vertical resize; farther away tunes again.
+    r.input(.Move { x, y: sql_y(6) + 7.5 })
+    r.shell.set_cursor(cursor(r.pane.app))
+    assert r.pane.app.squelch_grip is .Hover && r.shell.cursor == ui.PointerCursor.ResizeNS
+    r.input(.Move { x, y: sql_y(6) + 9.0 })
+    r.shell.set_cursor(cursor(r.pane.app))
+    assert r.pane.app.squelch_grip is .None && r.shell.cursor == ui.PointerCursor.Default
+    // Pressing the line grabs it without tuning, and dragging changes the knob cleanly.
+    r.input(.Move { x, y: sql_y(6) })
+    r.input(.Down { x, y: sql_y(6) })
+    assert r.pane.app.squelch_grip is .Drag && r.pane.app.outbox.is_empty()
+    r.input(.Move { x: x + 70.0, y: sql_y(18) })
+    assert r.pane.app.outbox == [morcego.wire.Request.Turn { knob: .Squelch, to: .Some(18) }]
+    r.input(.Move { x: x + 90.0, y: sql_y(18) })
+    assert r.pane.app.outbox.len() == 1
+    r.input(.Up { x: x + 90.0, y: sql_y(18) })
+    assert r.pane.app.squelch_grip is .Hover && cursor(r.pane.app) == ui.PointerCursor.ResizeNS
+    // A double click on the line resets it to the usual 6 dB.
+    r.input(.Down { x: x + 90.0, y: sql_y(18) })
+    r.input(.Up { x: x + 90.0, y: sql_y(18) })
+    r.input(.Down { x: x + 90.0, y: sql_y(18) })
+    assert r.pane.app.outbox.len() == 2 && r.pane.app.outbox[1] == .Turn { knob: .Squelch, to: .Some(morcego.knobs.USUAL_SQUELCH_DB) }
+    r.input(.Up { x: x + 90.0, y: sql_y(18) })
+    // Clicking away from the line still tunes.
+    r.pane.app.outbox.clear()
+    r.input(.Down { x: W / 2.0, y: Y })
+    r.input(.Up { x: W / 2.0, y: Y })
+    assert r.pane.app.outbox.len() == 1 && r.pane.app.outbox[0] is .Tune { .. }
+}
+
+test "on FM there is no squelch line, and a click near its old height tunes" {
+    let r = playing()
+    r.knobs(98_300_000, 402, 6, 200_000, morcego.knobs.Picks {})
+    r.pane.app.outbox.clear()
+    r.input(.Move { x: at(98.3), y: HEAD_H + morcego.paint.squelch_y(6) })
+    assert r.pane.app.squelch_grip is .None && cursor(r.pane.app) == ui.PointerCursor.Default
+    r.input(.Down { x: at(97.5), y: HEAD_H + morcego.paint.squelch_y(6) })
+    r.input(.Up { x: at(97.5), y: HEAD_H + morcego.paint.squelch_y(6) })
+    assert r.pane.app.outbox == [morcego.wire.Request.Tune { station_hz: 97_500_000 }]
+}
+
+/// The window with no dongle attached, waiting for one.
+priv fn stranded() -> Rig {
+    let r = rig(.None)
+    let _ = std.mem.take(mut r.pane.app.outbox)
+    r.pane.app.hear(.Refused { why: "no RTL-SDR dongle found" })
+    r.pane.app.hear(.State { state: morcego.wire.State { trouble: .Some("no RTL-SDR dongle found"), missing: true } })
+    r.settle()
+    r
+}
+
+/// The button's real rectangle, pressed like a person would.
+priv fn click_node(mut r: Rig, at: ui.Id) {
+    let .Some(rc) = r.scene.rect_of(at) else { assert false; return }
+    let x = rc.x + rc.w / 2.0
+    let y = rc.y + rc.h / 2.0
+    r.input(.Move { x, y })
+    r.input(.Down { x, y })
+    r.input(.Up { x, y })
+}
+
+/// Match the window's height budget and list of stations, with a real sidebar.
+priv fn receiver(w: f32, h: f32, inspect: bool = false) -> Rig {
+    let r = Rig { pane: Pane { app: morcego.app.App.new(NAME, .Some(88_900_000)) }, scene: ui.Scene.open<morcego.app.Msg>(256, w, h), shell: ui.FakeShell {} }
+    r.pane.app.hear(.State { state: morcego.wire.State { playing: true, demo: true, station_hz: 88_900_000, centre_hz: 88_600_000, listeners: 1, tuned_by: NAME } })
+    r.pane.app.inspector = inspect
+    r.pane.app.layout = layout(h)
+    r.pane.art.fall_h = budget(h) - r.pane.app.layout.spec_h
+    r.pane.app.received = morcego.past.LONGEST
+    r.pane.rows = morcego.stations.list(r.pane.app, false)
+    r.pane.app.outbox.clear()
+    r.settle()
+    r
+}
+
+test "sidebar and docked inspector leave every receiver hit in local coordinates" {
+    for inspect in [false, true] {
+        let r = receiver(1180.0, 760.0, inspect)
+        let root = ui.key("frame").child("root")
+        let .Some(stage) = r.scene.rect_of(root.child("stage")) else { assert false; return }
+        let .Some(map) = r.scene.rect_of(root.child("band")) else { assert false; return }
+        let .Some(label) = r.scene.rect_of(root.child("band").index(0).child("at")) else { assert false; return }
+        assert stage.x == sidebar_width(r.pane.app, 1180.0) && stage.w == stage_width(r.pane.app, 1180.0)
+        assert map.x == stage.x && map.w == stage.w && stage.y == HEAD_H
+        assert label.y >= map.y && label.y + label.h <= map.y + map.h
+        let x = stage.x + stage.w * r.pane.app.view.across(88_100_000.0).to_f32()
+        let y = stage.y + 60.0
+        r.input(.Move { x, y })
+        r.input(.Down { x, y })
+        r.input(.Up { x, y })
+        assert r.pane.app.outbox == [morcego.wire.Request.Tune { station_hz: 88_100_000 }]
+        r.pane.app.outbox.clear()
+        let pos = map.x + map.w * morcego.paint.on_map(96_900_000.0, .Fm).to_f32()
+        r.input(.Down { x: pos, y: map.y + 16.0 })
+        r.input(.Up { x: pos, y: map.y + 16.0 })
+        assert r.pane.app.outbox == [morcego.wire.Request.Tune { station_hz: 96_900_000 }]
+    }
+}
+
+test "the rendered sidebar tunes, opens search, folds and restores the saved preference" {
+    let r = receiver(1180.0, 760.0)
+    let nav = ui.key("frame").child("sidebar")
+    click_node(mut r, nav.child("search"))
+    assert r.pane.omni.open && r.scene.focused() == morcego.omni.field_id()
+    r.type_in("radio 89")
+    assert r.pane.omni.query == "radio 89"
+    r.input(.Key { key: .Escape })
+    click_node(mut r, nav.child("top").child("fold"))
+    assert r.pane.app.prefs.hide_sidebar && r.scene.rect_of(nav).is_none()
+    r.input(.Key { key: .Char { ch: 'b' }, mods: ui.Mods { cmd: true } })
+    assert !r.pane.app.prefs.hide_sidebar && r.scene.rect_of(nav).is_some()
+    click_node(mut r, nav.child("stations").child("station-89300000"))
+    assert r.pane.app.outbox == [morcego.wire.Request.Tune { station_hz: 89_300_000 }]
+}
+
+test "the compact drawer takes Escape and station clicks without changing the desktop preference" {
+    let r = receiver(640.0, 480.0)
+    let frame = ui.key("frame")
+    let expand = frame.child("root").child("toolbar").child("expand")
+    let nav = frame.child("drawer").child("sidebar")
+    click_node(mut r, expand)
+    assert r.pane.app.drawer && r.scene.rect_of(nav).is_some()
+    r.type_in("sf")
+    assert r.pane.app.drawer && r.pane.app.outbox.is_empty()
+    r.input(.Key { key: .Escape })
+    assert !r.pane.app.drawer && !r.pane.app.prefs.hide_sidebar
+    click_node(mut r, expand)
+    click_node(mut r, nav.child("stations").child("station-88100000"))
+    assert !r.pane.app.drawer && !r.pane.app.prefs.hide_sidebar
+    assert r.pane.app.outbox == [morcego.wire.Request.Tune { station_hz: 88_100_000 }]
+}
+
+test "band chooser blocks receiver keys and mini player dispatch stays local" {
+    let r = receiver(640.0, 480.0)
+    let frame = ui.key("frame")
+    let bar = frame.child("root").child("toolbar")
+    click_node(mut r, bar.child("mini"))
+    assert r.pane.app.mini_requested && r.pane.app.outbox.is_empty()
+    click_node(mut r, bar.child("band"))
+    r.type_in("swb")
+    assert r.pane.app.bands_open && !r.pane.app.paused_fall && r.pane.app.outbox.is_empty()
+    r.input(.Key { key: .Escape })
+    assert !r.pane.app.bands_open
+    click_node(mut r, bar.child("band"))
+    let list = frame.child("bands").child("centre").child("panel").child("list")
+    click_node(mut r, list.index(1))
+    assert !r.pane.app.bands_open && r.pane.app.outbox == [morcego.wire.Request.Tune { station_hz: 121_500_000 }]
+}
+
+test "Commands keeps bare keys away from the receiver and hands Command K to search" {
+    for (w, h) in [(1180.0f32, 760.0f32), (640.0, 480.0)] {
+        let r = receiver(w, h)
+        let frame = ui.key("frame")
+        let more = frame.child("root").child("toolbar").child("more")
+        click_node(mut r, more)
+        r.type_in("swp")
+        assert r.pane.app.more && !r.pane.app.paused_fall && r.pane.app.outbox.is_empty()
+        click_node(mut r, frame.child("more").child("sheet").child("title").child("close"))
+        assert !r.pane.app.more && r.pane.app.outbox.is_empty()
+        click_node(mut r, more)
+        r.input(.Key { key: .Char { ch: 'k' }, mods: ui.Mods { cmd: true } })
+        assert !r.pane.app.more && r.pane.omni.open && r.scene.focused() == morcego.omni.field_id()
+    }
+}
+
+test "the transport scrubs by its rendered width, releases and goes live at its right edge" {
+    for (w, h, inspect) in [(640.0f32, 480.0f32, false), (1180.0, 760.0, false), (1180.0, 760.0, true)] {
+        let r = receiver(w, h, inspect)
+        let deck = ui.key("frame").child("root").child("foot").child("deck")
+        let .Some(rc) = r.scene.rect_of(deck.child("history")) else { assert false; return }
+        let .Some(record) = r.scene.rect_of(deck.child("record")) else { assert false; return }
+        let .Some(area) = r.scene.rect_of(deck) else { assert false; return }
+        assert record.x + record.w <= area.x + area.w && area.y + area.h <= h
+        assert rc.w == trace_width(stage_width(r.pane.app, w))
+        let y = rc.y + rc.h / 2.0
+        let x = rc.x + rc.w / 4.0
+        r.input(.Move { x, y })
+        r.input(.Down { x, y })
+        assert r.pane.app.seeking && r.pane.app.history_position() == 0.25
+        r.input(.Move { x: rc.x + rc.w / 2.0, y })
+        assert r.pane.app.history_position() == 0.5
+        r.input(.Up { x: rc.x + rc.w / 2.0, y })
+        r.input(.Move { x, y })
+        assert !r.pane.app.seeking && r.pane.app.history_position() == 0.5
+        r.input(.Down { x: rc.x + rc.w - 1.0, y })
+        r.input(.Up { x: rc.x + rc.w - 1.0, y })
+        assert r.pane.app.outbox == [
+            morcego.wire.Request.Replay { station_hz: 88_900_000, behind: morcego.past.LONGEST * 3 / 4 },
+            morcego.wire.Request.Replay { station_hz: 88_900_000, behind: morcego.past.LONGEST / 2 },
+            morcego.wire.Request.Live,
+        ]
+    }
+}
+
+test "without a dongle the window card offers demo air and a raw recording" {
+    let r = stranded()
+    let welcome = ui.key("frame").child("root").child("stage").child("welcome")
+    assert r.pane.app.deaf() && r.scene.rect_of(welcome).is_some()
+    // The footer leaves only what works without a dongle.
+    assert r.pane.app.hints("o") && r.pane.app.hints("t") && !r.pane.app.hints("f") && !r.pane.app.hints("space") && !r.pane.app.hints("s")
+    let demo = welcome.child("card").child("acts").child("demo")
+    let raw = welcome.child("card").child("acts").child("raw")
+    assert r.scene.rect_of(demo) is .Some(d) && d.h >= 28.0
+    assert r.scene.rect_of(raw) is .Some(o) && o.h >= 28.0
+    click_node(mut r, demo)
+    assert r.pane.app.outbox == [morcego.wire.Request.Demo { on: true }]
+    r.pane.app.outbox.clear()
+    click_node(mut r, raw)
+    assert r.pane.app.outbox.is_empty() && r.pane.app.fetching
+}
+
+test "demo air shows its source in the header and exits cleanly, with no dongle" {
+    let r = stranded()
+    r.pane.app.act(.Demo)
+    assert r.pane.app.outbox == [morcego.wire.Request.Demo { on: true }]
+    r.pane.app.outbox.clear()
+    r.pane.app.hear(.State { state: morcego.wire.State { playing: true, station_hz: 98_000_000, centre_hz: 98_000_000, demo: true, missing: true } })
+    r.settle()
+    assert r.pane.app.state.demo && !r.pane.app.deaf() && r.pane.app.caption().contains("simulated")
+    assert r.pane.app.aside() == "demo air"
+    // The welcome card is gone; the header's way out is real.
+    assert r.scene.rect_of(ui.key("frame").child("root").child("stage").child("welcome")).is_none()
+    let exit = ui.key("frame").child("root").child("head").child("say").child("op").child("exit")
+    assert r.scene.rect_of(exit) is .Some(e) && e.h > 0.0
+    click_node(mut r, exit)
+    // No dongle here, so leaving Demo Air does not try to wake the radio.
+    assert r.pane.app.outbox == [morcego.wire.Request.Demo { on: false }]
+}
+
+test "a dongle arriving during demo air only offers to switch to live" {
+    let r = stranded()
+    r.pane.app.act(.Demo)
+    r.pane.app.hear(.State { state: morcego.wire.State { playing: true, station_hz: 98_000_000, centre_hz: 98_000_000, demo: true, missing: true } })
+    r.settle()
+    r.pane.app.outbox.clear()
+    r.pane.app.hear(.State { state: morcego.wire.State { playing: true, station_hz: 98_000_000, centre_hz: 98_000_000, demo: true, missing: false } })
+    r.settle()
+    // Not yanked: still on demo air, nothing sent.
+    assert r.pane.app.state.demo && r.pane.app.dongle_ready() && r.pane.app.outbox.is_empty()
+    assert r.pane.app.caption().contains("RTL-SDR detected")
+    let live = ui.key("frame").child("root").child("head").child("say").child("op").child("live")
+    assert r.scene.rect_of(live) is .Some(l) && l.h > 0.0
+    click_node(mut r, live)
+    assert r.pane.app.outbox == [morcego.wire.Request.Demo { on: false }]
+}
+
+test "the perch pages through eight voice channels at both widths and the last Avoid is reachable" {
+    for (width, height, count) in [(640.0f32, 480.0f32, 1u64), (1180.0, H, 3)] {
+        let r = playing()
+        r.scene = ui.Scene.open<morcego.app.Msg>(256, width, height)
+        let s = morcego.wire.State { playing: true, station_hz: 121_500_000, centre_hz: 121_200_000 }
+        for i in 1..8u64 { s.ears.push(morcego.wire.Ear { station_hz: 121_500_000 + i.to_u32() * 25_000, slot: i }) }
+        r.pane.app.hear(.State { state: s })
+        r.settle()
+        let pager = ui.key("frame").child("root").child("perch").child("next")
+        let start: u64 = 0
+        while start + count < 8 {
+            click_node(mut r, pager)
+            start += count
+            assert r.pane.app.ear_start == start
+        }
+        // The last button in the last visible group, using the actual strip position.
+        let .Some(rc) = r.scene.rect_of(pager) else { assert false; return }
+        let x = rc.x + rc.w + 8.0 + (7 - start).to_f32() * 296.0 + 243.0
+        let y = rc.y + rc.h / 2.0 + 9.0
+        assert x < width - 28.0
+        r.input(.Down { x, y })
+        r.input(.Up { x, y })
+        assert r.pane.app.outbox == [morcego.wire.Request.Avoid { station_hz: 121_675_000, on: true }]
+        click_node(mut r, pager)
+        assert r.pane.app.ear_start == 0
+    }
+}
+
+test "the Night Log field consumes shortcut letters, numbers and spaces" {
+    let r = playing()
+    r.pane.app.inspector = true
+    r.pane.app.tab = 1
+    r.settle()
+    let field = ui.key("frame").child("side").child("inspector").child("filter").child("query")
+    click_node(mut r, field)
+    r.type_in("fm")
+    r.input(.Key { key: .Space })
+    r.type_in("89")
+    assert r.pane.app.log_query == "fm 89"
+    assert r.pane.app.typed.is_empty() && r.pane.app.outbox.is_empty()
+}
+
+test "command search follows the shared receiver and returns the selected command" {
+    let r = playing()
+    r.type_in("88")
+    r.input(.Key { key: .Escape })
+    assert !r.pane.app.jumping && r.pane.app.typed.is_empty()
+    r.pane.app.state.demo = true
+    r.pane.app.paused_fall = true
+    r.input(.Key { key: .Char { ch: 'k' }, mods: ui.Mods { cmd: true } })
+    assert r.pane.omni.hits[4].label() == "Resume Waterfall"
+    for _ in 0..6 { r.input(.Key { key: .Down }) }
+    assert r.pane.omni.hits[r.pane.omni.picked].label() == "Exit Demo Air"
+    // The other surface enters Sky and the list loses the waterfall and sweep.
+    r.pane.app.state.sky = true
+    r.pane.refresh_palette()
+    r.settle()
+    assert r.pane.omni.hits[0].label() == "Return to Radio"
+    assert r.pane.omni.hits[r.pane.omni.picked].label() == "Exit Demo Air"
+    r.input(.Key { key: .Enter })
+    assert !r.pane.omni.open && r.pane.app.outbox == [morcego.wire.Request.Demo { on: false }]
+}
+
+test "approval buttons stay usable above Settings and command search without closing either" {
+    for settings in [false, true] {
+        let r = playing()
+        if settings { r.pane.app.settings = true }
+        else { r.input(.Key { key: .Char { ch: 'k' }, mods: ui.Mods { cmd: true } }) }
+        r.pane.app.state.agent_request = "tune 89.3 MHz · MCP · robin"
+        r.pane.app.state.agent_request_id = 37
+        r.settle()
+        let bar = ui.key("frame").child("ownership").child("bar")
+        click_node(mut r, bar.child("actions").child(if settings { "deny" } else { "allow" }))
+        assert r.pane.app.outbox == [morcego.wire.Request.Decide { id: 37, allow: !settings }]
+        assert r.pane.app.settings == settings && r.pane.omni.open != settings
+    }
+}
+
+test "agent requests and takeover leave the docked and floating inspector clear" {
+    for w in [640.0f32, 825.0, 992.0, 1180.0] {
+        let r = receiver(w, 480.0, true)
+        let frame = ui.key("frame")
+        let banner = frame.child("ownership").child("bar")
+        r.pane.app.state.agent_by = "MCP · an agent with a very long name"
+        r.pane.app.state.prev_station_hz = 89_300_000
+        r.pane.app.state.agent_lease_s = 20.0
+        r.pane.app.state.agent_request = "tune 89.3 MHz · MCP · an agent with a very long name"
+        for ask in [false, true] {
+            r.pane.app.state.agent_request_id = if ask { 71 } else { 0 }
+            r.settle()
+            let .Some(card) = r.scene.rect_of(banner) else { assert false; return }
+            let .Some(side) = r.scene.rect_of(frame.child("side").child("inspector")) else { assert false; return }
+            assert card.x >= sidebar_width(r.pane.app, w) && card.x + card.w < side.x
+            click_node(mut r, banner.child("actions").child(if ask { "deny" } else { "take" }))
+            if ask { assert r.pane.app.outbox == [morcego.wire.Request.Decide { id: 71, allow: false }] }
+            else { assert r.pane.app.outbox == [morcego.wire.Request.TakeOver { revert: false }] }
+            r.pane.app.outbox.clear()
+        }
+    }
 }

@@ -1,0 +1,63 @@
+/// Reuse the window's uploaded glyphs until the palette changes.
+namespace morcego.screen
+
+pub struct Icons {
+    pub sidebar: ui.ImageId = ui.ImageId.none()
+    pub search: ui.ImageId = ui.ImageId.none()
+    pub radio: ui.ImageId = ui.ImageId.none()
+    pub tuned: ui.ImageId = ui.ImageId.none()
+    pub plane: ui.ImageId = ui.ImageId.none()
+    pub library: ui.ImageId = ui.ImageId.none()
+    pub log: ui.ImageId = ui.ImageId.none()
+    pub gear: ui.ImageId = ui.ImageId.none()
+    pub power: ui.ImageId = ui.ImageId.none()
+    pub power_off: ui.ImageId = ui.ImageId.none()
+    pub scan: ui.ImageId = ui.ImageId.none()
+    pub controls: ui.ImageId = ui.ImageId.none()
+    pub inspector: ui.ImageId = ui.ImageId.none()
+    pub speaker: ui.ImageId = ui.ImageId.none()
+    pub muted: ui.ImageId = ui.ImageId.none()
+    pub previous: ui.ImageId = ui.ImageId.none()
+    pub next: ui.ImageId = ui.ImageId.none()
+    pub replay: ui.ImageId = ui.ImageId.none()
+    pub star: ui.ImageId = ui.ImageId.none()
+    pub pinned: ui.ImageId = ui.ImageId.none()
+    pub pause: ui.ImageId = ui.ImageId.none()
+    pub play: ui.ImageId = ui.ImageId.none()
+    pub record: ui.ImageId = ui.ImageId.none()
+    pub bat: ui.ImageId = ui.ImageId.none()
+    pub sleeping: ui.ImageId = ui.ImageId.none()
+}
+
+priv fn glyph(mut sh: ui.Window, old: ui.ImageId, which: morcego.glyphs.Icon, rgb: u32) -> ui.ImageId needs { ui.WindowHost } {
+    let pix = morcego.glyphs.draw(which, rgb)
+    sh.replace_image(old, pix.px, pix.w, pix.h)
+}
+
+pub fn Icons.upload(mut g: Icons, mut sh: ui.Window, k: morcego.paint.Look) needs { ui.WindowHost } {
+    g.sidebar = glyph(mut sh, g.sidebar, .Sidebar, k.dim)
+    g.search = glyph(mut sh, g.search, .Search, k.dim)
+    g.radio = glyph(mut sh, g.radio, .Radio, k.dim)
+    g.tuned = glyph(mut sh, g.tuned, .Radio, k.accent)
+    g.plane = glyph(mut sh, g.plane, .Plane, k.dim)
+    g.library = glyph(mut sh, g.library, .Library, k.dim)
+    g.log = glyph(mut sh, g.log, .Log, k.dim)
+    g.gear = glyph(mut sh, g.gear, .Gear, k.dim)
+    g.power = glyph(mut sh, g.power, .Power, if k.day { 0x087844 } else { 0x64D698 })
+    g.power_off = glyph(mut sh, g.power_off, .Power, k.dim)
+    g.scan = glyph(mut sh, g.scan, .Scan, k.dim)
+    g.controls = glyph(mut sh, g.controls, .Controls, k.ink)
+    g.inspector = glyph(mut sh, g.inspector, .Inspector, k.ink)
+    g.speaker = glyph(mut sh, g.speaker, .Speaker, k.ground)
+    g.muted = glyph(mut sh, g.muted, .Muted, k.ground)
+    g.previous = glyph(mut sh, g.previous, .Previous, k.ink)
+    g.next = glyph(mut sh, g.next, .Next, k.ink)
+    g.replay = glyph(mut sh, g.replay, .Replay, k.ink)
+    g.star = glyph(mut sh, g.star, .StarOutline, k.dim)
+    g.pinned = glyph(mut sh, g.pinned, .Star, k.accent)
+    g.pause = glyph(mut sh, g.pause, .Pause, k.dim)
+    g.play = glyph(mut sh, g.play, .Play, k.accent)
+    g.record = glyph(mut sh, g.record, .Record, k.danger)
+    g.bat = glyph(mut sh, g.bat, .Bat, k.ink)
+    g.sleeping = glyph(mut sh, g.sleeping, .SleepingBat, k.dim)
+}

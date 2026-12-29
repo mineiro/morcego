@@ -1,0 +1,65 @@
+namespace morcego.paint
+
+priv fn spec_alpha(p: Pix, x: u64, y: u64) -> u8 { p.px[(y * p.w + x) * 4 + 3] }
+
+test "the spectrum has subtle thin dB guides behind the dots" {
+    let k = look(false, .None)
+    let p = Pix.new(640, 480)
+    let v = morcego.band.View.around(98_000_000)
+    signals(mut p, morcego.band.Heard.new(), v, Marks { playing_hz: .None, half_hz: 0.0, wanted_hz: .None, pointed_hz: .None }, k, 168)
+    let floor = 480u64 - PITCH * 2
+    let rows = (floor - 168) / PITCH
+    for db in [10u32, 20, 30, 40] {
+        let y = (floor.to_f32() - (db.to_f32() / TALLEST_DB) * rows.to_f32() * PITCH.to_f32()).round().to_u64()
+        let a = spec_alpha(p, 100, y).to_u32()
+        assert a > 0 && a < 40
+        assert p.rgb(100, y) == k.ink
+        assert spec_alpha(p, 100, y + 1) == spec_alpha(p, 100, y)
+        assert spec_alpha(p, 100, y + 2) == 0
+        assert spec_alpha(p, 100, 4) == 0
+    }
+}
+
+test "the tuned station has a thin solid accent line, and silence has none" {
+    let k = look(false, .None)
+    let v = morcego.band.View.around(98_000_000)
+    let hz = 98_300_000u32
+    let p = Pix.new(640, 480)
+    signals(mut p, morcego.band.Heard.new(), v, Marks { playing_hz: .Some(hz), half_hz: 100_000.0, wanted_hz: .None, pointed_hz: .None }, k, 168)
+    let x = (v.across(hz.to_f64()) * 640.0).round().to_u64()
+    for y in 168..450u64 {
+        assert spec_alpha(p, x, y).to_u32() > 220 && p.rgb(x, y) == k.accent
+    }
+    assert spec_alpha(p, x - 1, 300).to_u32() > 220 && spec_alpha(p, x - 2, 300) == 0
+    let q = Pix.new(640, 480)
+    signals(mut q, morcego.band.Heard.new(), v, Marks { playing_hz: .None, half_hz: 100_000.0, wanted_hz: .None, pointed_hz: .None }, k, 168)
+    assert spec_alpha(q, x, 300) == 0 && spec_alpha(q, x - 1, 300) == 0
+}
+
+test "spectrum dots are fine, round, and fade below the peak" {
+    assert PITCH == 7
+    let k = look(false, .None)
+    let v = morcego.band.View.around(98_000_000)
+    let h = morcego.band.Heard.new()
+    for _ in 0..12u64 { h.push(98_000_000, 98_300_000, false, morcego.band.scenery(98_000_000, 98_300_000, 40.0)) }
+    let p = Pix.new(640, 480)
+    signals(mut p, h, v, Marks { playing_hz: .Some(98_300_000), half_hz: 100_000.0, wanted_hz: .None, pointed_hz: .None }, k, 168)
+    let floor = 480u64 - PITCH * 2
+    let bottom = floor - PITCH
+    let x = 57 * PITCH + 1
+    // Five-pixel dots, two pixels apart, in the accent inside the tuned passband.
+    for dx in 0..5u64 {
+        assert spec_alpha(p, x + dx, bottom + 2).to_u32() > 0 && p.rgb(x + dx, bottom + 2) == k.accent
+    }
+    assert spec_alpha(p, x - 1, bottom + 2) == 0 && spec_alpha(p, x + 5, bottom + 2) == 0
+    assert spec_alpha(p, x + 2, bottom) > 0 && spec_alpha(p, x + 2, bottom + 4) > 0
+    assert spec_alpha(p, x + 2, bottom - 1) == 0 && spec_alpha(p, x + 2, bottom - 2) == 0
+    assert spec_alpha(p, x + 2, bottom - 3) > 0
+    // Lower rows are dimmer than the peak cap.
+    let low = spec_alpha(p, x + 2, bottom + 2).to_u32()
+    let high: u32 = 0
+    for y in 168..bottom {
+        high = std.num.max(high, spec_alpha(p, x + 2, y).to_u32())
+    }
+    assert low < 80 && high > 240
+}

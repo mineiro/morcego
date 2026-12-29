@@ -1,0 +1,184 @@
+namespace morcego.app
+
+test "a forwarded launch can open Settings and tune without interrupting a recording" {
+    let a = App.new("window", .Some(98_300_000))
+    a.hear(.State { state: morcego.wire.State { playing: true, station_hz: 98_300_000, centre_hz: 98_000_000 } })
+    a.outbox.clear()
+    let change = morcego.wire.Launch { demo: true, station_hz: .Some(89_300_000) }
+    a.state.taping = .Some(morcego.wire.Taping { seconds: 1.0, by: "window" })
+    a.hear(.Raise { launch: change })
+    assert a.outbox.is_empty() && a.notice.contains("Save the recording")
+    a.hear(.Raise { launch: morcego.wire.Launch { settings: true, inspector: true } })
+    assert a.settings && a.inspector && a.outbox.is_empty()
+    a.state.taping = .None
+    a.hear(.Raise { launch: change })
+    assert !a.settings && a.outbox == [morcego.wire.Request.Demo { on: true }]
+    a.outbox.clear()
+    a.hear(.State { state: morcego.wire.State { playing: true, demo: true, station_hz: 88_900_000, centre_hz: 88_600_000 } })
+    assert a.outbox == [morcego.wire.Request.Tune { station_hz: 89_300_000 }]
+}
+
+test "a fresh Sky window asks about both recordings and never tunes through a demo refusal" {
+    let s = morcego.wire.State { playing: true, muted: true, station_hz: 88_900_000, centre_hz: 88_600_000, tuned_by: morcego.panel.NAME }
+    s.taping = .Some(morcego.wire.Taping { seconds: 4.0, by: morcego.panel.NAME })
+    s.keeping = .Some(morcego.wire.Keeping { bytes: 20_000_000, by: morcego.panel.NAME })
+    let a = App.new(morcego.screen.NAME, .None)
+    a.watch_then(morcego.wire.Launch { sky: true })
+    assert std.mem.take(mut a.outbox) == [morcego.wire.Request.Watch { on: true }]
+    a.hear(.State { state: s.clone() })
+    assert a.confirm == .Some(.SkyOverRecording) && a.outbox == [.Join { station_hz: 88_900_000, muted: true }]
+    a.outbox.clear()
+    assert a.act(.KeepRecording)
+    a.hear(.State { state: s.clone() })
+    assert a.confirm.is_none() && a.outbox.is_empty()
+    let demo = morcego.wire.Launch { demo: true, sky: true, station_hz: .Some(89_300_000) }
+    a.hear(.Raise { launch: demo })
+    assert a.notice.contains("Save the recording") && a.outbox.is_empty()
+    s.taping = .None
+    s.keeping = .None
+    a.hear(.State { state: s.clone() })
+    a.hear(.Raise { launch: demo })
+    assert std.mem.take(mut a.outbox) == [morcego.wire.Request.Demo { on: true }]
+    a.hear(.Refused { why: "Save the recording before switching sources." })
+    s.demo = true
+    a.hear(.State { state: s })
+    assert a.outbox.is_empty()
+}
+
+test "waiting for an approval never starts playback or scans a muted human station" {
+    for name in [morcego.screen.NAME, morcego.panel.NAME] {
+        let a = App.new(name, .None)
+        a.rest()
+        assert std.mem.take(mut a.outbox) == [morcego.wire.Request.Watch { on: true }]
+        a.hear(.State { state: morcego.wire.State { agent_request_id: 1 } })
+        assert a.outbox.is_empty() && a.radio is .Off
+        a.hear(.State { state: morcego.wire.State { playing: true, muted: true, station_hz: 98_300_000, centre_hz: 98_000_000, tuned_by: morcego.panel.NAME, agent_request_id: 1 } })
+        assert a.outbox.is_empty()
+    }
+}
+
+test "changing de-emphasis while asleep updates the helper before wake" {
+    let a = App.new(morcego.screen.NAME, .None)
+    a.rest()
+    a.outbox.clear()
+    a.set_prefs(Prefs { deemphasis_us: 50 })
+    assert a.radio is .Off && a.outbox == [.Deemphasis { us: 50 }]
+    a.wake()
+    assert a.outbox[2] is .Join
+}
+
+test "a resting first-run window joins MCP play without taking over an agent scan or Sky watch" {
+    for (muted, sky) in [(true, false), (false, true), (false, false)] {
+        let a = App.new(morcego.screen.NAME, .None)
+        a.rest()
+        a.outbox.clear()
+        a.hear(.State { state: morcego.wire.State { playing: true, muted, sky, station_hz: 98_000_000, centre_hz: 97_700_000, tuned_by: "MCP · robin" } })
+        if muted || sky { assert a.outbox.is_empty() }
+        else { assert a.outbox == [morcego.wire.Request.Join { station_hz: 98_000_000, muted: false }] }
+    }
+}
+
+test "muting the main perch leaves other stations on; Space controls all speakers" {
+    let a = App.new("window", .Some(98_300_000))
+    a.hear(.State { state: morcego.wire.State { playing: true, station_hz: 98_300_000, centre_hz: 98_000_000, ears: [morcego.wire.Ear { station_hz: 98_600_000, slot: 1 }] } })
+    a.outbox.clear()
+    assert a.act(.EarMute { hz: 98_300_000 })
+    assert a.outbox == [morcego.wire.Request.MuteLead { station_hz: 98_300_000, on: true }]
+    a.state.lead_muted = true
+    assert a.playing_hz().is_none() && a.perch()[0].muted && a.others() == [(98_600_000, true)]
+    a.outbox.clear()
+    assert a.act(.Mute) && a.outbox == [morcego.wire.Request.Mute { on: true }]
+}
+
+test "releasing R cannot cancel a different replay from the panel" {
+    let a = App.new("window", .Some(98_300_000))
+    let s = morcego.wire.State { playing: true, station_hz: 98_300_000, centre_hz: 98_000_000, muted: true }
+    a.hear(.State { state: s.clone() })
+    assert a.act(.Again)
+    s.echo = a.echo
+    a.hear(.State { state: s.clone() })
+    assert a.echo.is_some() && !s.silenced()
+    s.echo = .Some(morcego.wire.Echo { station_hz: 98_300_000, behind: 10_000 })
+    a.hear(.State { state: s })
+    a.outbox.clear()
+    a.let_go()
+    assert a.outbox.is_empty()
+    assert a.act(.Mute) && a.outbox == [morcego.wire.Request.Mute { on: true }]
+}
+
+test "w pauses the waterfall while the radio and its 8 seconds go on" {
+    let a = App.new("test", .Some(98_000_000))
+    assert !a.paused_fall && a.fall_lines == morcego.paint.FALL_TARGET_LINES && a.fall_word() == "pause waterfall"
+    assert a.act(.PauseFall)
+    assert a.paused_fall && a.fall_word() == "resume waterfall" && a.speak.contains("paused")
+    let db = morcego.band.scenery(98_000_000, 98_300_000, 30.0)
+    for i in 1..121u64 {
+        a.hear(.Row { row: morcego.wire.Row.new(98_000_000, 98_300_000, false, i, db) })
+    }
+    assert a.paused_fall && a.heard.count == 120
+    assert a.act(.PauseFall) && !a.paused_fall && a.fall_word() == "pause waterfall"
+}
+
+test "holding r replays the line under the pointer in the 8-second waterfall" {
+    let a = App.new("test", .Some(98_300_000))
+    a.hear(.State { state: morcego.wire.State { playing: true, station_hz: 98_300_000, centre_hz: 98_000_000, listeners: 1, tuned_by: "test" } })
+    a.view = morcego.band.View.around(98_300_000)
+    let db = morcego.band.scenery(98_000_000, 98_300_000, 30.0)
+    for i in 1..501u64 { a.heard.push(98_000_000, 98_300_000, false, db, i * 32_768) }
+    a.outbox.clear()
+    for (y, line) in [(0.25f32, 125u64), (0.5f32, 250u64), (0.999f32, 499u64)] {
+        a.echo = .None
+        let _ = a.act(.Point { x: 0.5, y, w: 1.0 })
+        let _ = a.act(.Again)
+        assert a.echo == .Some(morcego.wire.Echo { station_hz: 98_300_000, behind: line * 32_768 })
+    }
+}
+
+test "paused clicks and slices address the original line even after panning and new rows" {
+    let a = App.new("window", .Some(98_300_000))
+    a.hear(.State { state: morcego.wire.State { playing: true, station_hz: 98_300_000, centre_hz: 98_000_000 } })
+    a.view = morcego.band.View.around(98_300_000)
+    let db = morcego.band.scenery(98_000_000, 98_300_000, 30.0)
+    for i in 1..501u64 { a.heard.push(98_000_000, 98_300_000, false, db, i * 32_768) }
+    a.pause_fall()
+    a.view = morcego.band.View.around(98_900_000)
+    for i in 501..525u64 { a.heard.push(98_000_000, 98_300_000, false, db, i * 32_768) }
+    a.hear(.Row { row: morcego.wire.Row.new(98_000_000, 98_300_000, false, 525 * 32_768, db) })
+    a.outbox.clear()
+    assert a.act(.Point { x: 50.0, y: 0.25, w: 100.0 }) && a.act(.Again)
+    assert a.echo == .Some(morcego.wire.Echo { station_hz: 98_300_000, behind: 150 * 32_768 })
+    a.let_go()
+    a.outbox.clear()
+    assert a.act(.Scrub { x: 10.0, y: 0.25, w: 100.0 })
+    assert a.echo == .Some(morcego.wire.Echo { station_hz: 98_300_000, behind: 150 * 32_768 })
+    a.go_live()
+    a.outbox.clear()
+    assert a.act(.Mark { x: 40.0, y: 0.25, w: 100.0 }) && a.act(.Point { x: 60.0, y: 0.5, w: 100.0 })
+    assert a.act(.Release) && a.act(.SliceLoop)
+    assert a.outbox == [morcego.wire.Request.Slice { station_hz: 98_300_000, behind_from: 275 * 32_768, behind_to: 150 * 32_768, at: 525 * 32_768, looping: true }]
+    assert a.act(.SliceClose)
+    a.outbox.clear()
+    assert a.act(.Point { x: 50.0, y: 0.99, w: 100.0 }) && a.act(.Again)
+    assert a.outbox.is_empty() && a.notice.contains("last 8 seconds")
+}
+
+test "a slice notification and state update make just one Night Log entry" {
+    let a = App.new("window", .Some(98_300_000))
+    let saved = morcego.wire.Saved { path: "/Music/sample.wav", seconds: 0.5, trouble: "" }
+    a.hear(.Saved { saved: saved.clone() })
+    a.hear(.State { state: morcego.wire.State { playing: true, station_hz: 98_300_000, saved: .Some(saved) } })
+    assert a.journal.entries.len() == 1 && a.journal.entries[0].title == "Saved slice"
+}
+
+test "agent ownership follows the current lease and a policy change leaves Revert visible" {
+    let a = App.new("window", .Some(98_300_000))
+    a.state = morcego.wire.State { playing: true, station_hz: 98_300_000, tuned_by: "window", agent_by: "MCP · Vera", agent_lease_s: 60.0, prev_station_hz: 88_900_000 }
+    assert a.ownership().contains("Vera") && !a.ownership().contains("window")
+    a.state.agent_by = ""
+    a.state.agent_lease_s = 0.0
+    a.state.agent_policy = "observe"
+    a.undo.push(.RemoveEar { ear: morcego.wire.Ear { station_hz: 98_700_000 } })
+    assert a.ownership().is_empty() && a.chip() is .Some(.Revert)
+    a.outbox.clear()
+    assert a.act(.Revert) && a.outbox == [morcego.wire.Request.TakeOver { revert: true }]
+}

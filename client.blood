@@ -31,6 +31,7 @@ priv const RETRY: std.time.Duration = std.time.millis(20)
 pub linear struct Line {
     pub fd: std.os.Fd
     priv input: std.bytes.Bytes
+    priv agent: bool = false
 }
 
 pub fn Line.close(move l: Line) needs { std.sys.Net } {
@@ -76,7 +77,7 @@ needs { std.sys.Net, std.sys.Poll } fails { Error, std.sys.IoError } {
 pub fn Line.ask(mut l: Line, r: morcego.wire.Request) -> morcego.wire.State
 needs { std.sys.Clock, std.sys.Net, std.sys.Poll } fails { Error, std.sys.IoError } {
     l.send(r)?
-    let until = std.sys.Clock.now() + ANSWER_NS
+    let until = std.sys.Clock.now() + ANSWER_NS + (if l.agent { 25_000_000_000 } else { 0 })
     loop {
         let now = std.sys.Clock.now()
         if now >= until { fail .Gone }
@@ -143,7 +144,7 @@ needs { std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Process, s
         }
         match move found {
             .Some(fd) => {
-                let line = Line { fd: move fd, input: std.bytes.Bytes.new() }
+                let line = Line { fd: move fd, input: std.bytes.Bytes.new(), agent: name.starts_with("MCP · ") }
                 errdefer Line.close(move line)
                 match line.greet(name)? {
                     .Friend => return .Some(move line),
@@ -169,21 +170,24 @@ needs { std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Process, s
 priv const SCAN_NS: u64 = 5_000_000_000
 
 /// Finds the stations on the air and puts them in the book. Turns the radio on, silent, if it is off.
-pub fn scan(place: morcego.helper.Place, name: str) -> Vec<morcego.find.Found>
+pub fn scan(place: morcego.helper.Place, name: str) -> (Vec<morcego.find.Found>, bool)
 needs { std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Unix } fails { Error, std.sys.IoError } {
     let .Some(line) = connect(place, name, true)? else { fail .Gone }
     defer Line.close(move line)
-    if !line.ask(.Status)?.playing {
+    let state = line.ask(.Status)?
+    if !state.playing {
         let _ = line.ask(.Play { station_hz: 98_000_000, gain_tenths: .None, deemphasis_us: .None, device: .None, muted: .Some(true) })?
     }
     let _ = line.ask(.Scan)?
     loop {
         match line.next(SCAN_NS)? {
             .Some(.Finds { stations, done: true, .. }) => {
-                let book = morcego.book.load(place)
-                book.found = stations.clone()
-                morcego.book.save(place, book)?
-                return stations.clone()
+                if !state.demo {
+                    let book = morcego.book.load(place)
+                    book.found = stations.clone()
+                    morcego.book.save(place, book)?
+                }
+                return (stations.clone(), state.demo)
             },
             .Some(.State { state }) => if !state.scanning {
                 let why: str = (state.trouble ?? "someone chose a station, which ended the scan").clone()

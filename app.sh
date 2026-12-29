@@ -33,14 +33,15 @@ if otool -L "$app/Contents/MacOS/morcego" "$app"/Contents/Frameworks/* | grep -E
 fi
 licences=$app/Contents/Resources/Licences
 cp LICENSE "$licences/Morcego.txt"
+cp licences/Leech.txt "$licences/"
 cp build/libs/rtlsdr-COPYING "$licences/librtlsdr.txt"
 cp build/libs/libusb-COPYING "$licences/libusb.txt"
 cat licences/blood/LICENSE licences/blood/THIRD-PARTY-NOTICES.md licences/blood/UNICODE-LICENSE.txt > "$licences/Blood.txt"
 xcrun actool assets/Morcego.icon --compile "$app/Contents/Resources" --app-icon Morcego --platform macosx \
     --minimum-deployment-target 15.0 --output-partial-info-plist /dev/null > /dev/null
-for art in awake awake-dim; do
-    sips -Z 256 "assets/dock/$art.png" --out "$app/Contents/Resources/$art.png" > /dev/null
-done
+cp assets/dock/awake.png assets/dock/asleep.png "$app/Contents/Resources/"
+mkdir "$app/Contents/Resources/alternates"
+cp assets/dock/alternates/*.png "$app/Contents/Resources/alternates/"
 version=$(sed -n 's/^ *version: "\(.*\)"$/\1/p' package.blood)
 cat > "$app/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
@@ -55,6 +56,28 @@ cat > "$app/Contents/Info.plist" <<PLIST
     <key>CFBundleVersion</key><string>$version</string>
     <key>CFBundleIconFile</key><string>Morcego</string>
     <key>CFBundleIconName</key><string>Morcego</string>
+    <key>CFBundleDocumentTypes</key>
+    <array><dict>
+        <key>CFBundleTypeName</key><string>SigMF recording</string>
+        <key>CFBundleTypeRole</key><string>Viewer</string>
+        <key>LSHandlerRank</key><string>Alternate</string>
+        <key>LSItemContentTypes</key><array><string>org.sigmf.metadata</string><string>org.sigmf.samples</string></array>
+    </dict></array>
+    <key>UTImportedTypeDeclarations</key>
+    <array>
+        <dict>
+            <key>UTTypeIdentifier</key><string>org.sigmf.metadata</string>
+            <key>UTTypeDescription</key><string>SigMF metadata</string>
+            <key>UTTypeConformsTo</key><array><string>public.json</string></array>
+            <key>UTTypeTagSpecification</key><dict><key>public.filename-extension</key><array><string>sigmf-meta</string></array></dict>
+        </dict>
+        <dict>
+            <key>UTTypeIdentifier</key><string>org.sigmf.samples</string>
+            <key>UTTypeDescription</key><string>SigMF samples</string>
+            <key>UTTypeConformsTo</key><array><string>public.data</string></array>
+            <key>UTTypeTagSpecification</key><dict><key>public.filename-extension</key><array><string>sigmf-data</string></array></dict>
+        </dict>
+    </array>
     <key>LSApplicationCategoryType</key><string>public.app-category.music</string>
     <key>LSMinimumSystemVersion</key><string>15.0</string>
     <key>NSHumanReadableCopyright</key><string>© 2026 José Tiburcio Ribeiro Netto. Free software under the GNU GPL, version 3 or later.</string>

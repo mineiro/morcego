@@ -1,0 +1,25 @@
+/// The Night Log: an append-only record of what agents and their human keepers did to the radio.
+/// Each line in `night.log` is one JSON object. The window also keeps a session journal.
+namespace morcego.nightlog
+
+@derive(Eq, Show, std.Json)
+pub struct Entry {
+    /// Who did it: an MCP agent's name, or the human surface that took over.
+    pub actor: str
+    /// What it did, like `tune`, `play`, `sky`, `adjust`, `policy` or `take_over`.
+    pub action: str
+    /// What changed, in words, like `99.1 MHz`.
+    pub detail: str
+}
+
+/// Where the Night Log lives inside the helper's folder.
+pub fn path(dir: str) -> str { std.path.join(dir, "night.log") }
+
+/// Append complete lines, preserving events from earlier helper runs.
+pub fn save(dir: str, entries: Vec<Entry>) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let out = ""
+    for e in entries { out.push(morcego.wire.encode(e)) }
+    let fd = std.sys.Fs.open(path(dir), .Append)?
+    defer std.sys.Fs.close(move fd)?
+    std.sys.Fs.write_all(fd, std.bytes.of_str(out))?
+}

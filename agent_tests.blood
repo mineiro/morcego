@@ -3,6 +3,18 @@ namespace morcego.agent
 
 priv fn call(session: str, args: str) -> str { "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"$session\",\"arguments\":$args}}" }
 
+test "MCP tunes and reports exact PMR446 and fine airband frequencies" {
+    provide { std.sys.MemFs } {
+        let place = morcego.helper.Place { dir: "/receiver" }
+        std.sys.Fs.make_dir_all(place.dir)?
+        assert to_hz(place, 118.008333)? == 118_000_000
+        std.sys.write_text(std.path.join(place.dir, "prefs.json"), r#"{"fine_air":true}"#)?
+        for hz in [118_008_333u32, 118_016_667, 136_975_000, 446_006_250, 446_193_750] {
+            assert to_hz(place, to_mhz(hz))? == hz
+        }
+    }
+}
+
 /// Calls a tool the way an agent does and returns the answer as text.
 priv fn use_tool(place: morcego.helper.Place, tool: str, args: str) -> str needs { Local } fails { mcp.Error } {
     let s = mcp.Session.new(mcp.Session.Config.new("t", "1"), catalog()?)?
@@ -22,6 +34,18 @@ test "agents see a radio that is off as off, and bad requests as errors" {
         assert use_tool(place, "play", r#"{"mhz":889}"#)?.contains("64 to 108")
         assert use_tool(place, "play", r#"{"station":88.9}"#)?.contains("don't fit")
         assert use_tool(place, "sing", "{}")?.contains("unknown tool")
+    }
+}
+
+test "Observe remains in force after the helper has exited" {
+    provide { std.sys.Host } {
+        let place = morcego.helper.Place { dir: "/tmp/morcego-agent-policy-${std.sys.Process.pid()}" }
+        std.sys.Fs.make_dir_all(place.dir)?
+        defer std.sys.Fs.remove_tree(place.dir)?
+        std.sys.write_text(std.path.join(place.dir, "agent-policy"), "observe\n")?
+        assert use_tool(place, "status", "{}")?.contains(r#""agent_policy":"observe""#)
+        assert use_tool(place, "play", r#"{"mhz":88.9}"#)?.contains(morcego.wire.OBSERVE_WHY)
+        assert !std.sys.Fs.exists(place.socket())?
     }
 }
 
@@ -70,11 +94,72 @@ test "an agent tunes, replays, scans and stops a radio someone else listens to" 
                     n ?? 100
                 }
             }
-            provide { morcego.raw.DiskSys, morcego.radio.Radio.Fake(morcego.radio.Fault.None, count, closes, sent, running), morcego.speaker.Speaker.Fake(false, count, count, closes) } {
+            provide { morcego.radio.RtlSys, morcego.raw.DiskSys, morcego.radio.Radio.Fake(morcego.radio.Fault.None, count, closes, sent, running), morcego.speaker.Speaker.Fake(false, count, count, closes) } {
                 ended = try morcego.helper.run(morcego.helper.Place { dir: dir.clone() }, 500_000_000)
             }
             good = std.tasks.Task.join_ok(move guest)
         }
         assert good == 8 && ended.is_some()
+    }
+}
+
+/// Uses a radio someone is listening to, with an agent steering and a human locking it.
+priv fn sovereignty(place: morcego.helper.Place) -> u64 needs { Local } fails { mcp.Error, morcego.client.Error, std.sys.IoError } {
+    let .Some(line) = arrive(place)? else { return 0 }
+    defer morcego.client.Line.close(move line)
+    let .Some(console) = morcego.client.connect(place, "human", false)? else { return 0 }
+    defer morcego.client.Line.close(move console)
+    let _ = line.ask(.Play { station_hz: 88_900_000, gain_tenths: .None, deemphasis_us: .None, device: .None, muted: .Some(false) })?
+    let good: u64 = 0
+    let tuned = use_tool(place, "play", r#"{"mhz":99.1}"#)?
+    if tuned.contains(r#""mhz":99.1"#) && tuned.contains(r#""chosen_by":"robin""#) && tuned.contains(r#""prev_station_hz":88900000"#) && tuned.contains(r#""agent_lease_s":"#) { good += 1 }
+    let before = console.ask(.Status)?
+    if before.agent_lease_s > 590.0 && before.agent_lease_s <= 600.0 && before.prev_station_hz == 88_900_000 && before.tuned_by == "MCP · robin" { good += 1 }
+    let locked = console.ask(.Policy { mode: "observe" })?
+    if locked.agent_policy == "observe" { good += 1 }
+    let why = "Morcego is in Observe mode — human has locked the tuner"
+    if use_tool(place, "stop", "{}")?.contains(why) { good += 1 }
+    if use_tool(place, "mute", r#"{"on":true}"#)?.contains(why) { good += 1 }
+    if use_tool(place, "play", r#"{"mhz":100.1}"#)?.contains(why) { good += 1 }
+    if use_tool(place, "scan", "{}")?.contains(why) { good += 1 }
+    if use_tool(place, "hunt", r#"{"on":true}"#)?.contains(why) { good += 1 }
+    if use_tool(place, "adjust", r#"{"knob":"width","to":"150"}"#)?.contains(why) { good += 1 }
+    if use_tool(place, "also", r#"{"mhz":99.3,"on":true}"#)?.contains(why) { good += 1 }
+    if use_tool(place, "planes", r#"{"seconds":2}"#)?.contains(why) { good += 1 }
+    let seen = use_tool(place, "status", "{}")?
+    if seen.contains(r#""agent_policy":"observe""#) && seen.contains(r#""mhz":99.1"#) { good += 1 }
+    let back = console.ask(.TakeOver { revert: true })?
+    if back.station_hz == 88_900_000 && back.agent_lease_s == 0.0 && back.prev_station_hz == 0 && back.tuned_by == "human" && back.agent_policy == "observe" { good += 1 }
+    if use_tool(place, "play", r#"{"mhz":100.1}"#)?.contains(why) { good += 1 }
+    let free = console.ask(.Policy { mode: "copilot" })?
+    if free.agent_policy == "copilot" { good += 1 }
+    if use_tool(place, "play", r#"{"mhz":99.5}"#)?.contains(r#""mhz":99.5"#) { good += 1 }
+    good
+}
+
+test "observe mode refuses every mutating MCP tool, and Take Over reverts the station" {
+    let count = std.cell.Cell.new<u64>(0)
+    let closes = std.cell.Cell.new<u64>(0)
+    let sent = std.cell.Cell.new<u64>(0)
+    let running = std.cell.Cell.new<bool>(false)
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let dir = "/tmp/morcego-agent-s${std.sys.Process.pid()}"
+        std.sys.Fs.make_dir_all(dir)?
+        defer std.sys.Fs.remove_tree(dir)?
+        let good: u64 = 0
+        let ended: Option<()> = .None
+        scope {
+            let guest = fork {
+                provide { std.sys.Unix.Live } {
+                    let n: Option<u64> = try sovereignty(morcego.helper.Place { dir: dir.clone() })
+                    n ?? 100
+                }
+            }
+            provide { morcego.radio.RtlSys, morcego.raw.DiskSys, morcego.radio.Radio.Fake(morcego.radio.Fault.None, count, closes, sent, running), morcego.speaker.Speaker.Fake(false, count, count, closes) } {
+                ended = try morcego.helper.run(morcego.helper.Place { dir: dir.clone() }, 500_000_000)
+            }
+            good = std.tasks.Task.join_ok(move guest)
+        }
+        assert good == 16 && ended.is_some()
     }
 }

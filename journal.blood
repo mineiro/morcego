@@ -1,0 +1,226 @@
+/// The chronological Night Log: a bounded, newest-first record of what was heard and what was
+/// done, with the recovery handles the interface needs to act on each line.
+namespace morcego.journal
+
+/// Most lines kept at once. Older lines fall off the end.
+pub const MAX_ENTRIES: u64 = 120
+
+/// Repeated voice detections on the same station within this many seconds collapse into one line.
+pub const VOICE_DEDUP_S: u64 = 8
+
+/// Morcego's replay ring: 8 seconds at 2.048 million samples a second.
+pub const REPLAY_SECONDS: u64 = 8
+pub const SAMPLE_RATE: u64 = 2_048_000
+pub const REPLAY_WINDOW: u64 = REPLAY_SECONDS * SAMPLE_RATE
+
+/// What sort of moment a line records.
+@derive(Copy, Eq, Show)
+pub enum EntryKind {
+    /// A station's RDS RadioText (often the song).
+    Rds
+    /// Someone spoke on a voice channel.
+    Voice
+    /// A station was knotted or unknotted.
+    Knot
+    /// A recording was saved.
+    Saved
+    /// An aircraft squawked an emergency.
+    Emergency
+    /// An agent changed the radio.
+    Agent
+}
+
+/// One line of the Night Log.
+@derive(Eq, Show)
+pub struct Entry {
+    /// Stable within a `Journal`, rising with each accepted line.
+    pub id: u64
+    /// Local wall-clock time, `HH:MM:SS`.
+    pub clock: str
+    pub kind: EntryKind
+    pub station_hz: u32
+    /// Short headline: station name, actor, or call sign.
+    pub title: str
+    /// What happened, in one line.
+    pub detail: str
+    /// Where `[Revert]` goes, for an `Agent` line that retuned the radio.
+    pub prev_hz: Option<u32> = .None
+    /// The file `[Reveal]` opens, for a `Saved` line.
+    pub path: str = ""
+    /// The aircraft `[Focus Sky]` selects, for an `Emergency` line.
+    pub icao: Option<u32> = .None
+    /// Absolute sample counter where a `Voice` burst started (like `wire.Row.at`), so it can be
+    /// replayed while still inside the 8-second ring.
+    pub behind_at_start: Option<u64> = .None
+}
+
+/// The bounded, newest-first log. Pure bookkeeping: callers supply the clock and sample counters.
+@derive(Eq, Show)
+pub struct Journal {
+    /// Newest first; never longer than `MAX_ENTRIES`.
+    pub entries: Vec<Entry> = []
+    priv next_id: u64 = 1
+}
+
+pub fn Journal.new() -> Journal { Journal {} }
+
+/// Adds a line, assigning its `id` (`Entry.id` on the input is ignored). Returns false when the
+/// line is a duplicate:
+/// - `Rds`: the latest `Rds` line for the same station already has the same `detail` (RadioText).
+/// - `Voice`: the latest `Voice` line for the same station is within `VOICE_DEDUP_S` seconds,
+///   wrapping across midnight. The earlier line and its burst start are kept.
+pub fn Journal.record(mut j: Journal, move e: Entry) -> bool {
+    if j.duplicate(e) { return false }
+    e.id = j.next_id
+    j.next_id += 1
+    let _ = j.entries.insert(0, e) catch { std.NotFound { .. } => return false }
+    if j.entries.len() > MAX_ENTRIES { j.entries.truncate(MAX_ENTRIES) }
+    true
+}
+
+priv fn Journal.duplicate(j: Journal, e: Entry) -> bool {
+    match e.kind {
+        .Rds => {
+            for old in j.entries {
+                if old.kind != .Rds || old.station_hz != e.station_hz { continue }
+                return old.detail == e.detail
+            }
+            false
+        },
+        .Voice => {
+            for old in j.entries {
+                if old.kind != .Voice || old.station_hz != e.station_hz { continue }
+                return within(e.clock, old.clock, VOICE_DEDUP_S)
+            }
+            false
+        },
+        _ => false,
+    }
+}
+
+/// A station's RadioText. Empty text is ignored, and an unchanged frame for that station is
+/// folded into the line already there.
+pub fn Journal.rds(mut j: Journal, clock: str, station_hz: u32, title: str, message: str) -> bool {
+    if message.is_empty() { return false }
+    j.record(Entry { id: 0, clock: clock.clone(), kind: .Rds, station_hz, title: title.clone(), detail: message.clone() })
+}
+
+/// A voice burst. `at_start` is the absolute sample counter when it began (`wire.Row.at`), or
+/// `.None` when it is not inside the replay ring. Rapid repeats on the station are folded.
+pub fn Journal.voice(mut j: Journal, clock: str, station_hz: u32, title: str, detail: str, at_start: Option<u64> = .None) -> bool {
+    j.record(Entry { id: 0, clock: clock.clone(), kind: .Voice, station_hz, title: title.clone(), detail: detail.clone(), behind_at_start: at_start })
+}
+
+pub fn Journal.knot(mut j: Journal, clock: str, station_hz: u32, title: str, detail: str) -> bool {
+    j.record(Entry { id: 0, clock: clock.clone(), kind: .Knot, station_hz, title: title.clone(), detail: detail.clone() })
+}
+
+/// A saved recording. `path` is what `[Reveal]` opens.
+pub fn Journal.saved(mut j: Journal, clock: str, station_hz: u32, title: str, detail: str, path: str) -> bool {
+    j.record(Entry { id: 0, clock: clock.clone(), kind: .Saved, station_hz, title: title.clone(), detail: detail.clone(), path: path.clone() })
+}
+
+/// An aircraft emergency. `icao` is what `[Focus Sky]` selects.
+pub fn Journal.emergency(mut j: Journal, clock: str, station_hz: u32, title: str, detail: str, icao: u32) -> bool {
+    j.record(Entry { id: 0, clock: clock.clone(), kind: .Emergency, station_hz, title: title.clone(), detail: detail.clone(), icao: .Some(icao) })
+}
+
+/// An agent action. `prev_hz` is where `[Revert]` goes, or `.None` when there is nowhere to revert.
+pub fn Journal.agent(mut j: Journal, clock: str, station_hz: u32, title: str, detail: str, prev_hz: Option<u32> = .None) -> bool {
+    j.record(Entry { id: 0, clock: clock.clone(), kind: .Agent, station_hz, title: title.clone(), detail: detail.clone(), prev_hz })
+}
+
+pub fn Journal.len(j: Journal) -> u64 { j.entries.len() }
+
+pub fn Journal.is_empty(j: Journal) -> bool { j.len() == 0 }
+
+pub fn Journal.find(j: Journal, id: u64) -> Option<Entry> {
+    for e in j.entries { if e.id == id { return .Some(e.clone()) } }
+    .None
+}
+
+/// Empties the log without reusing ids.
+pub fn Journal.clear(mut j: Journal) { j.entries.clear() }
+
+/// Case-insensitive search over time, kind tag, title and detail, newest first.
+pub fn Journal.search(j: Journal, query: str) -> Vec<Entry> {
+    let want = query.trim().lower()
+    let out: Vec<Entry> = []
+    if want.is_empty() {
+        for e in j.entries { out.push(e.clone()) }
+        return out
+    }
+    for e in j.entries {
+        if e.title.lower().contains(want) || e.detail.lower().contains(want) || e.clock.contains(want) || e.kind.tag().lower().contains(want) { out.push(e.clone()) }
+    }
+    out
+}
+
+/// Short label for display or text export.
+pub fn EntryKind.tag(k: EntryKind) -> str {
+    match k {
+        .Rds => "RDS"
+        .Voice => "Voice"
+        .Knot => "Knot"
+        .Saved => "Saved"
+        .Emergency => "Emergency"
+        .Agent => "Agent"
+    }
+}
+
+/// How many samples behind live a `Voice` line is at `now_at`, if its burst is still inside the
+/// replay ring. `behind_at_start` is an absolute sample counter, as in `wire.Row.at`.
+pub fn Entry.replay_behind(e: Entry, now_at: u64, window: u64 = REPLAY_WINDOW) -> Option<u64> {
+    if e.behind_at_start is .Some(start) {
+        if now_at < start { return .None }
+        let behind = now_at - start
+        if behind <= window { return .Some(behind) }
+    }
+    .None
+}
+
+/// Formats seconds since midnight as `HH:MM:SS`, wrapping at 24 hours.
+pub fn clock_of(seconds: u64) -> str {
+    let s = seconds % 86_400
+    "${two(s / 3600)}:${two((s / 60) % 60)}:${two(s % 60)}"
+}
+
+/// The local wall clock now, as `HH:MM:SS`.
+pub fn now_clock() -> str needs { std.sys.Clock } {
+    let wall = std.sys.Clock.wall()
+    let now = try { std.time.local(wall)? } catch { std.sys.IoError { .. } => std.time.utc(wall) }
+    let s = now.time.hour.to_u64() * 3600 + now.time.minute.to_u64() * 60 + now.time.second.to_u64()
+    clock_of(s)
+}
+
+/// Seconds since midnight for a strict `HH:MM:SS` string.
+pub fn parse_clock(clock: str) -> Option<u64> {
+    if clock.len() != 8 || clock.byte(2) != 58 || clock.byte(5) != 58 { return .None }
+    let .Some(h0) = digit(clock.byte(0)) else { return .None }
+    let .Some(h1) = digit(clock.byte(1)) else { return .None }
+    let .Some(m0) = digit(clock.byte(3)) else { return .None }
+    let .Some(m1) = digit(clock.byte(4)) else { return .None }
+    let .Some(s0) = digit(clock.byte(6)) else { return .None }
+    let .Some(s1) = digit(clock.byte(7)) else { return .None }
+    let h = h0 * 10 + h1
+    let m = m0 * 10 + m1
+    let s = s0 * 10 + s1
+    if h >= 24 || m >= 60 || s >= 60 { return .None }
+    .Some(h * 3600 + m * 60 + s)
+}
+
+priv fn two(n: u64) -> str { if n < 10 { "0$n" } else { "$n" } }
+
+priv fn digit(b: u8) -> Option<u64> {
+    if b >= 48 && b <= 57 { .Some((b - 48).to_u64()) } else { .None }
+}
+
+priv fn within(newer: str, older: str, seconds: u64) -> bool {
+    let a = parse_clock(older)
+    let b = parse_clock(newer)
+    if a is .Some(x) && b is .Some(y) {
+        let gap = if y >= x { y - x } else { y + 86_400 - x }
+        return gap <= seconds
+    }
+    newer == older
+}

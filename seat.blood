@@ -14,17 +14,119 @@ priv fn remembered(place: morcego.helper.Place, line: u64) -> Option<u32> needs 
     if hz is .Some(n) && n < 1_000_000_000 && morcego.dial.covers(n.to_u32()) { .Some(n.to_u32()) } else { .None }
 }
 
-priv fn wardrobe(place: morcego.helper.Place) -> str { std.path.join(place.dir, "theme") }
+/// How often to look for changes to the preferences by other front ends, in nanoseconds.
+pub const PREFS_NS: u64 = 250_000_000
 
-/// The theme picked last time, or the system's.
-priv fn worn(place: morcego.helper.Place) -> morcego.app.Theme needs { std.sys.Fs } {
-    let text: Option<str> = try std.sys.Fs.read_text(wardrobe(place))
-    match (text ?? "").trim() { "dark" => .Dark, "light" => .Light, _ => .System }
+/// How often to look for changes to the book by other front ends, in seconds.
+priv const SHELF_S: f64 = 1.0
+
+priv fn prefs_path(place: morcego.helper.Place) -> str { std.path.join(place.dir, "prefs.json") }
+priv fn prefs_lock_path(place: morcego.helper.Place) -> str { std.path.join(place.dir, "prefs.lock") }
+
+/// Values from outside that the radio could not use fall back to the usual ones.
+priv fn sane(p: morcego.app.Prefs) -> morcego.app.Prefs {
+    let bar = if morcego.dial.covers(p.bar_freq) { morcego.dial.of(p.bar_freq).snap_air(p.bar_freq.to_f64(), p.fine_air) } else { morcego.dial.Band.Fm.home() }
+    let de = if p.deemphasis_us == 50 || p.deemphasis_us == 75 { p.deemphasis_us } else { 75 }
+    morcego.app.Prefs { bar_freq: bar, deemphasis_us: de, ..p }
+}
+
+/// Before `prefs.json` existed the theme and the menu bar switch were two files. Read them for a first run.
+priv fn legacy_prefs(place: morcego.helper.Place) -> morcego.app.Prefs needs { std.sys.Fs } {
+    let theme_text: Option<str> = try std.sys.Fs.read_text(std.path.join(place.dir, "theme"))
+    let theme: morcego.app.Theme = match (theme_text ?? "").trim() { "dark" => .Dark, "light" => .Light, _ => .System }
+    let bar_text: Option<str> = try std.sys.Fs.read_text(std.path.join(place.dir, "menu-bar"))
+    morcego.app.Prefs { theme, in_bar: (bar_text ?? "").trim() == "on" }
+}
+
+/// What all front ends prefer, as it is on disk, or the defaults.
+pub fn prefs_read(place: morcego.helper.Place) -> morcego.app.Prefs needs { std.sys.Fs } {
+    let text: Option<str> = try std.sys.Fs.read_text(prefs_path(place))
+    match text {
+        .Some(s) => sane(std.json.decode<morcego.app.Prefs>(s) catch { std.json.Bad { .. } => morcego.app.Prefs {} }),
+        .None => sane(legacy_prefs(place)),
+    }
+}
+
+priv fn write_prefs(place: morcego.helper.Place, p: morcego.app.Prefs) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all(place.dir)?
+    std.sys.Fs.write_atomic(prefs_path(place), std.bytes.of_str("${std.json.encode(p)}\n"))?
+}
+
+priv fn prefs_seen(place: morcego.helper.Place) -> Option<std.sys.Stat> needs { std.sys.Fs } {
+    let found: Option<std.sys.Stat> = try std.sys.Fs.stat(prefs_path(place))
+    found
+}
+
+/// Turns the menu bar switch without losing what others saved.
+pub fn set_in_bar(place: morcego.helper.Place, on: bool) needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all(place.dir)?
+    let lock = std.sys.Fs.lock_path_within(prefs_lock_path(place), std.time.seconds(2))?
+    defer std.sys.Fs.Lock.release(move lock)
+    let theirs = prefs_read(place)
+    let next = morcego.app.Prefs { in_bar: on, ..theirs }
+    if next != theirs { write_prefs(place, next)? }
+}
+
+/// Writes this front end's changes, keeping changes other front ends made to other fields.
+priv fn flush_prefs(place: morcego.helper.Place, mut app: morcego.app.App) needs { std.sys.Fs, std.sys.Clock, morcego.raw.DiskSys, morcego.library.LibrarySys } {
+    let lock = std.sys.Fs.lock_path_within(prefs_lock_path(place), std.time.seconds(2)) catch {
+        std.sys.IoError { kind, .. } => {
+            app.trouble = "could not save the settings: ${kind.message()}"
+            app.dirty = true
+            app.prefs_unsaved = false
+            app.theme_unsaved = false
+            return
+        },
+    }
+    defer std.sys.Fs.Lock.release(move lock)
+    let mine = morcego.app.Prefs { theme: app.theme, ..app.prefs }
+    let theirs = prefs_read(place)
+    let merged = morcego.app.merge_prefs(mine, app.prefs_shelf, theirs)
+    if merged != theirs {
+        try { write_prefs(place, merged)? } catch {
+            std.sys.IoError { kind, .. } => {
+                app.trouble = "could not save the settings: ${kind.message()}"
+                app.dirty = true
+                app.prefs_unsaved = false
+                app.theme_unsaved = false
+                return
+            },
+        }
+    }
+    app.prefs_shelf = merged
+    app.prefs_unsaved = false
+    app.theme_unsaved = false
+    app.prefs_seen = prefs_seen(place)
+    let _ = app.adopt(merged)
+}
+
+/// Takes in changes another front end saved, if the file changed since it was last read.
+priv fn poll_prefs(place: morcego.helper.Place, mut app: morcego.app.App) needs { std.sys.Fs } {
+    let now = prefs_seen(place)
+    if now == app.prefs_seen { return }
+    let theirs = prefs_read(place)
+    let merged = morcego.app.merge_prefs(app.prefs, app.prefs_shelf, theirs)
+    app.prefs_seen = now
+    app.prefs_shelf = merged
+    let _ = app.adopt(merged)
+}
+
+/// Seed the Mac's regional FM setting once, before starting the helper. Never
+/// overwrite a manual choice, including one made concurrently in the other window.
+pub fn regional_defaults(place: morcego.helper.Place) needs { std.sys.Clock, std.sys.Fs, morcego.comfort.ComfortSys } fails { std.sys.IoError } {
+    if prefs_seen(place).is_some() { return }
+    let lock = std.sys.Fs.lock_path_within(prefs_lock_path(place), std.time.seconds(2))?
+    defer std.sys.Fs.Lock.release(move lock)
+    if prefs_seen(place).is_none() {
+        write_prefs(place, morcego.app.Prefs { deemphasis_us: morcego.comfort.default_deemphasis(), ..legacy_prefs(place) })?
+    }
 }
 
 /// An app that joins what is playing, or starts where the last one stopped. `station_hz` goes before both.
 pub fn open(place: morcego.helper.Place, name: str, station_hz: Option<u32>) -> morcego.app.App needs { std.sys.Fs } {
     let app = morcego.app.App.new(name, if station_hz.is_some() { station_hz } else { remembered(place, 0) })
+    let prefs = prefs_read(place)
+    app.prefs = prefs
     if station_hz.is_some() {
         app.outbox.clear()
         app.insist = true
@@ -34,26 +136,43 @@ pub fn open(place: morcego.helper.Place, name: str, station_hz: Option<u32>) -> 
     for i in 0..morcego.dial.BANDS.len() + 1 { if remembered(place, i) is .Some(hz) && morcego.dial.of(hz) != morcego.dial.of(app.station_hz) { app.remember(hz) } }
     app.book = morcego.book.load(place)
     app.shelf = app.book.clone()
-    app.theme = worn(place)
+    app.prefs_shelf = prefs
+    app.theme = prefs.theme
+    app.prefs_seen = prefs_seen(place)
     app
 }
 
-/// How often to look for changes to the book by other front ends, in seconds.
-priv const SHELF_S: f64 = 1.0
-
-/// Saves the stations and the theme if they have changed, fetches the recordings asked for, and takes in what others saved. Trouble shows in the app and is no reason to stop.
-pub fn save(place: morcego.helper.Place, mut app: morcego.app.App) needs { std.sys.Fs } {
-    if app.theme_unsaved {
-        app.theme_unsaved = false
-        let name = match app.theme { .System => "system", .Dark => "dark", .Light => "light" }
-        try { std.sys.write_text(wardrobe(place), "$name\n")? } catch {
-            std.sys.IoError { kind, .. } => {
-                app.trouble = "could not save the theme: ${kind.message()}"
-                app.dirty = true
-            },
-        }
+/// Saves the stations and the settings if they have changed, takes in what others saved, fetches the recordings asked for. Trouble shows in the app and is no reason to stop.
+pub fn save(place: morcego.helper.Place, mut app: morcego.app.App) needs { std.sys.Fs, std.sys.Clock, morcego.raw.DiskSys, morcego.library.LibrarySys } {
+    let now = std.sys.Clock.now()
+    if app.prefs_unsaved || app.theme_unsaved {
+        flush_prefs(place, mut app)
+        app.prefs_at = now
+    } else if app.prefs_at == 0 || now >= app.prefs_at + PREFS_NS {
+        app.prefs_at = now
+        poll_prefs(place, mut app)
     }
-    if app.fetching { app.stock(morcego.raw.list(place.recordings())) }
+    let deeds = std.mem.take(mut app.deeds)
+    for d in mut deeds {
+        let act = d.act
+        if act is .Trash {
+            d.item.protect(morcego.library.active(app.state))
+            if app.in_use(d.item) { app.tell("That recording is still in use."); continue }
+        }
+        let name = d.item.name.clone()
+        let done = morcego.library.perform(d)
+        if !done {
+            let why = match act { .Open => "could not open", .Reveal => "could not show in Finder", .Trash => "could not move to the Trash" }
+            app.tell("$why $name.")
+        } else if act is .Trash { app.fetching = true }
+    }
+    if app.fetching {
+        let lib = morcego.library.scan(place.recordings())
+        let active = morcego.library.active(app.state)
+        for item in mut lib.items { item.protect(active) }
+        app.stock(lib)
+    }
+    if app.state.demo { return }
     if !app.unsaved && app.shelf_age < SHELF_S { return }
     app.shelf_age = 0.0
     let theirs = morcego.book.load(place)
@@ -85,7 +204,11 @@ pub fn chart(place: morcego.helper.Place, mut app: morcego.app.App) needs { morc
     }
     if !app.chart.unsaved { return }
     app.chart.unsaved = false
-    try { morcego.earth.settle(place, app.chart.home)? } catch {
+    if app.state.demo { return }
+    try {
+        if app.chart.settled { morcego.earth.settle(place, app.chart.home)? }
+        else { morcego.earth.forget_home(place)? }
+    } catch {
         std.sys.IoError { kind, .. } => {
             app.trouble = "could not save where the bat lives: ${kind.message()}"
             app.dirty = true
@@ -95,7 +218,7 @@ pub fn chart(place: morcego.helper.Place, mut app: morcego.app.App) needs { morc
 
 /// Remembers the station for next time.
 pub fn leave(place: morcego.helper.Place, app: morcego.app.App) needs { std.sys.Fs } fails { std.sys.IoError } {
-    if app.shy { return }
+    if app.shy || app.state.demo { return }
     let out = "${app.station_hz}\n"
     for hz in app.away { if morcego.dial.of(hz) != morcego.dial.of(app.station_hz) { out.push("$hz\n") } }
     std.sys.write_text(memory(place), out)?

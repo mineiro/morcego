@@ -1,0 +1,29 @@
+/// The sidebar's list of pinned stations or stations in the current band.
+namespace morcego.stations
+
+@derive(Eq, Show)
+pub struct Row {
+    pub hz: u32
+    pub name: str
+    pub pinned: bool
+}
+
+priv fn add(mut out: Vec<Row>, book: morcego.book.Book, hz: u32, pinned: bool) {
+    if out.any({ r => r.hz == hz }) { return }
+    out.push(Row { hz, name: book.name(hz), pinned })
+}
+
+/// Pinned channels across bands, or the current band's knots and what was heard there. Lowest first, once each.
+pub fn list(a: morcego.app.App, pinned: bool) -> Vec<Row> {
+    let out: Vec<Row> = []
+    if pinned {
+        for k in a.book.knots { add(mut out, a.book, k, true) }
+    } else {
+        let band = morcego.dial.of(a.station_hz)
+        for k in a.book.knots_in(band) { add(mut out, a.book, k, true) }
+        for f in a.book.heard(band) { add(mut out, a.book, f.hz, false) }
+    }
+    if out.is_empty() { add(mut out, a.book, a.station_hz, a.book.knotted(a.station_hz)) }
+    out.sort_by { x, y => if x.hz < y.hz { .Less } else if x.hz > y.hz { .Greater } else { .Equal } }
+    out
+}

@@ -1,0 +1,60 @@
+namespace morcego.glyphs
+
+priv const ALL: [Icon; 24] = [
+    .Sidebar, .Search, .Radio, .Plane, .Library, .Log, .Gear, .Power, .Scan, .Controls, .Inspector,
+    .Speaker, .Muted, .Previous, .Next, .Replay, .StarOutline, .Star, .Pin, .Pause, .Play, .Record, .Bat, .SleepingBat,
+]
+
+test "every icon is a square 72 pixel RGBA picture on a clear ground" {
+    for icon in ALL {
+        let p = draw(icon, 0xE9E4DC)
+        assert p.w == 72 && p.h == 72 && p.px.len() == 72 * 72 * 4
+        for (x, y) in [(0u64, 0u64), (71, 0), (0, 71), (71, 71)] {
+            let at = (y * 72 + x) * 4
+            assert p.px[at] == 0 && p.px[at + 1] == 0 && p.px[at + 2] == 0 && p.px[at + 3] == 0
+        }
+    }
+}
+
+test "icons carry the asked colour, antialiased edges and ink inside the box" {
+    for icon in ALL {
+        let p = draw(icon, 0xF06A7A)
+        let solid = 0u64
+        let soft = 0u64
+        let left = 72u64
+        let right = 0u64
+        let top = 72u64
+        let bottom = 0u64
+        for y in 0..72u64 {
+            for x in 0..72u64 {
+                let at = (y * 72 + x) * 4
+                if p.px[at + 3] == 0 { continue }
+                assert p.px[at] == 0xF0 && p.px[at + 1] == 0x6A && p.px[at + 2] == 0x7A
+                if p.px[at + 3] == 255 { solid += 1 } else { soft += 1 }
+                left = std.num.min(left, x)
+                right = std.num.max(right, x)
+                top = std.num.min(top, y)
+                bottom = std.num.max(bottom, y)
+            }
+        }
+        assert solid > 150 && soft > 60
+        // Every icon leaves a margin, and none is lopsided off the square.
+        assert left >= 2 && top >= 2 && right <= 69 && bottom <= 69
+        assert right - left >= 26 && bottom - top >= 26
+        assert (left + right) >= 52 && (left + right) <= 88 && (top + bottom) >= 52 && (top + bottom) <= 88
+    }
+}
+
+test "each icon draws its own shape" {
+    for i in 0..ALL.len() {
+        for j in i + 1..ALL.len() {
+            let a = draw(ALL[i], 0xFFFFFF)
+            let b = draw(ALL[j], 0xFFFFFF)
+            let diff = false
+            for k in 0..a.px.len() {
+                if a.px[k] != b.px[k] { diff = true }
+            }
+            assert diff
+        }
+    }
+}

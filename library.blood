@@ -1,0 +1,228 @@
+/// The unified recordings library: saved WAV recordings beside SigMF IQ recordings, the newest first.
+namespace morcego.library
+
+/// What a recording holds: sound, or the whole slice of air.
+@derive(Copy, Eq, Show)
+pub enum Kind { Wav, Iq }
+
+/// One recording in the folder.
+@derive(Eq, Show)
+pub struct Item {
+    pub kind: Kind
+    /// The `.wav` file, or the `.sigmf-data` file of an IQ pair.
+    pub path: str
+    /// Finder and the helper can reach this file through different directories.
+    priv alias: str = ""
+    /// The file name without its ending, which holds the title and when it was made.
+    pub name: str
+    /// The timestamp part of `name`, newest first when sorting.
+    pub stamp: str
+    pub bytes: u64
+    pub seconds: f64
+    /// The raw recording a SigMF item plays as. `.None` for WAV.
+    pub reel: Option<morcego.raw.Reel> = .None
+}
+
+/// Things to do with one recording, besides playing it.
+@derive(Copy, Eq, Show)
+pub enum Act { Open, Reveal, Trash }
+
+/// A local file errand for the window loop, so `App.act` stays pure and testable.
+@derive(Eq, Show)
+pub struct Deed { pub act: Act, pub item: Item }
+
+/// The recordings found, and which row is chosen. With a raw recording playing, row 0 is live air.
+@derive(Eq, Show)
+pub struct Library {
+    pub folder: str = ""
+    pub items: Vec<Item> = []
+    /// Bytes free on the disk that holds the recordings.
+    pub free_bytes: u64 = 0
+    pub at: u64 = 0
+}
+
+/// Resolve only while stocking the library or acting on a row, never during drawing.
+pub struct Active {
+    priv files: Vec<(str, std.sys.FileId)> = []
+}
+
+priv fn Active.add(mut a: Active, path: str) needs { std.sys.Fs } {
+    if path.is_empty() { return }
+    let file: Option<std.sys.Stat> = try std.sys.Fs.stat(path)
+    if file is .Some(s) && s.file_id() is .Some(id) { a.files.push((path.clone(), id)) }
+}
+
+pub fn active(s: morcego.wire.State) -> Active needs { std.sys.Fs } {
+    let a = Active {}
+    if s.taping is .Some(t) { a.add(t.path) }
+    if s.keeping is .Some(k) { a.add(k.path) }
+    if s.showing is .Some(p) { a.add(p.reel.path) }
+    a
+}
+
+pub fn Item.protect(mut it: Item, a: Active) needs { std.sys.Fs } {
+    it.alias = ""
+    if a.files.is_empty() { return }
+    let file: Option<std.sys.Stat> = try std.sys.Fs.stat(it.path)
+    if file is .Some(s) && s.file_id() is .Some(id) {
+        for (path, other) in a.files {
+            if id == other { it.alias = path.clone(); return }
+        }
+    }
+}
+
+pub fn Item.matches(it: Item, path: str) -> bool {
+    !path.is_empty() && (it.path == path || it.alias == path)
+}
+
+/// Finder, Trash and opening a WAV in its player, all through macOS, never deleting outright.
+pub extern service LibrarySys {
+    priv fn reveal(path: [u8]) -> i32 = "morcego_reveal_in_finder";
+    priv fn trash(path: [u8], companion: [u8]) -> i32 = "morcego_trash_file";
+    priv fn open(path: [u8]) -> i32 = "morcego_open_file";
+}
+
+priv const WAV_TAIL: str = ".wav"
+priv const WAV_HEAD: u64 = 44
+
+/// The timestamp at the end of a recording's name, or the whole name when there isn't one.
+priv fn stamp_of(name: str) -> str {
+    let parts = name.split(" ")
+    let n = parts.len()
+    // A recording made in the same second as another gets a numeric suffix.
+    if n >= 3 && parts[n - 3].len() == 10 && parts[n - 2].len() == 8 {
+        let serial: Option<u64> = try std.num.parse_u64(parts[n - 1])
+        if serial.is_some() { return "${parts[n - 3]} ${parts[n - 2]} ${parts[n - 1]}" }
+    }
+    if n >= 2 { "${parts[n - 2]} ${parts[n - 1]}" } else { name.clone() }
+}
+
+/// How long a WAV file is, from its size: 48 kHz stereo 16-bit, after a 44-byte header.
+pub fn wav_seconds(bytes: u64) -> f64 {
+    let body = if bytes > WAV_HEAD { bytes - WAV_HEAD } else { 0 }
+    body.to_f64() / morcego.tape.SECOND_BYTES.to_f64()
+}
+
+/// Every WAV recording in a folder, before sorting.
+priv fn wavs(folder: str) -> Vec<Item> needs { std.sys.Fs } {
+    let out: Vec<Item> = []
+    let all: Option<Vec<std.sys.DirEntry>> = try std.sys.Fs.list(folder)
+    for e in all ?? [] {
+        if e.kind != .File || !e.name.ends_with(WAV_TAIL) { continue }
+        let path = std.path.join(folder, e.name)
+        let found: Option<std.sys.Stat> = try std.sys.Fs.stat(path)
+        if found is .Some(s) {
+            let stem: str = e.name[0..e.name.len() - WAV_TAIL.len()].clone()
+            let stamp = stamp_of(stem)
+            out.push(Item {
+                kind: .Wav
+                path: move path
+                name: move stem
+                stamp
+                bytes: s.len
+                seconds: wav_seconds(s.len)
+            })
+        }
+    }
+    out
+}
+
+/// A sorted SigMF recording turned into a library item.
+pub fn from_reel(move r: morcego.raw.Reel) -> Item {
+    let name = r.name()
+    let stamp = stamp_of(name)
+    let seconds = r.seconds()
+    let path = r.path.clone()
+    let bytes = r.bytes
+    Item { kind: .Iq, path, name, stamp, bytes, seconds, reel: .Some(r) }
+}
+
+/// Looks in a folder for WAV files and SigMF pairs, the newest first, and says how much disk is left.
+pub fn scan(folder: str) -> Library needs { std.sys.Fs, morcego.raw.DiskSys } {
+    let items = wavs(folder)
+    let reels = morcego.raw.list(folder)
+    for r in move reels { items.push(from_reel(move r)) }
+    items.sort_by { a, b =>
+        if a.stamp > b.stamp { .Less }
+        else if a.stamp < b.stamp { .Greater }
+        else if a.name < b.name { .Less }
+        else if a.name > b.name { .Greater }
+        else { .Equal }
+    }
+    let free = morcego.raw.room(folder)
+    Library { folder: folder.clone(), items, free_bytes: free }
+}
+
+/// `12.3 GB free`, as in Finder. An unknown value (for example, a folder that does not exist yet) says so.
+pub fn free_text(bytes: u64) -> str {
+    if bytes >= std.u64.MAX / 2 { "disk room unknown" } else { "${std.text.fmt_f64_fixed(bytes.to_f64() / 1.0e9, 1)} GB free" }
+}
+
+/// `[WAV]` or `[IQ]`, for the row's type badge.
+pub fn Item.badge(it: Item) -> str {
+    match it.kind {
+        .Wav => "[WAV]"
+        .Iq => "[IQ]"
+    }
+}
+
+/// `576 KB`, `312 MB`, `1.2 GB`.
+pub fn size(bytes: u64) -> str {
+    if bytes < 1_000_000 { "${bytes / 1000} KB" } else { morcego.raw.size(bytes) }
+}
+
+/// `0:13, 53 MB`, as the footer used to say.
+pub fn Item.detail(it: Item) -> str {
+    "${morcego.tape.clock(it.seconds)}, ${size(it.bytes)}"
+}
+
+/// The files a Trash click moves: one WAV, or both halves of a SigMF recording.
+pub fn trash_paths(it: Item) -> Vec<str> {
+    let out: Vec<str> = []
+    out.push(it.path.clone())
+    if it.kind is .Iq { out.push(morcego.raw.meta_path(it.path)) }
+    out
+}
+
+/// How many rows the library shows, including the pinned live-air row while a raw recording plays.
+pub fn rows(lib: Library, live: bool) -> u64 {
+    lib.items.len() + if live { 1 } else { 0 }
+}
+
+/// The item at a row, or `.None` for the live-air row and past the end.
+pub fn pick(lib: Library, live: bool, row: u64) -> Option<Item> {
+    if live && row == 0 { return .None }
+    let i = if live { row - 1 } else { row }
+    if i >= lib.items.len() { return .None }
+    .Some(lib.items[i].clone())
+}
+
+/// The same library with another row chosen, clamped to the rows it has.
+pub fn at_row(lib: Library, live: bool, at: u64) -> Library {
+    let n = rows(lib, live)
+    let lim = if n == 0 { 0 } else { n - 1 }
+    Library { at: std.num.min(at, lim), ..lib.clone() }
+}
+
+@derive(Copy)
+pub enum Direction { Previous, Next }
+
+/// Moves the chosen row up or down, going round at the ends.
+pub fn flip(lib: Library, live: bool, direction: Direction) -> Library {
+    let n = rows(lib, live)
+    if n == 0 { return Library { at: 0, ..lib.clone() } }
+    let at = (lib.at + (if direction is .Next { 1 } else { n - 1 })) % n
+    Library { at, ..lib.clone() }
+}
+
+/// Moves a recording to the macOS Trash (both files for SigMF), opens a WAV in its player, or reveals it in Finder.
+pub fn perform(d: Deed) -> bool needs { LibrarySys } {
+    match d.act {
+        .Open => LibrarySys.open(std.bytes.of_str(d.item.path)) != 0,
+        .Reveal => LibrarySys.reveal(std.bytes.of_str(d.item.path)) != 0,
+        .Trash => {
+            let paths = trash_paths(d.item)
+            LibrarySys.trash(std.bytes.of_str(paths[0]), std.bytes.of_str(paths.get_cloned(1) ?? "")) != 0
+        },
+    }
+}

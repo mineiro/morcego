@@ -1,0 +1,24 @@
+namespace morcego.demo
+
+test "sidebar stations list every demo FM channel with its trimmed native name" {
+    let want: [(u32, str); 6] = [
+        (88_100_000, "MORCEGO"),
+        (88_900_000, "DEMO FM"),
+        (89_300_000, "RADIO 89"),
+        (89_700_000, "SINTESE"),
+        (90_500_000, "FM DEMO"),
+        (96_900_000, "LONGE FM"),
+    ]
+    let got = sidebar_stations()
+    assert got.len() == want.len()
+    for i in 0..want.len() {
+        assert got[i].0 == want[i].0
+        assert got[i].1 == want[i].1
+        assert morcego.dial.of(got[i].0) == .Fm
+    }
+    let again = sidebar_stations()
+    for i in 0..want.len() {
+        assert again[i].0 == got[i].0
+        assert again[i].1 == got[i].1
+    }
+}

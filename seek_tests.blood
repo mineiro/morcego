@@ -1,0 +1,181 @@
+namespace morcego.app
+
+priv fn listening(station_hz: u32 = 98_300_000) -> App {
+    let a = App.new("test", .Some(station_hz))
+    a.hear(.State { state: morcego.wire.State { playing: true, station_hz, centre_hz: station_hz - 300_000, listeners: 1, tuned_by: "test" } })
+    a.received = morcego.past.LONGEST
+    a.outbox.clear()
+    a
+}
+
+test "scrubbing clamps to the start of the stream and waits for a pending tune" {
+    let a = listening()
+    a.received = 0
+    a.seek_history(0.2)
+    assert a.echo.is_none() && a.outbox.is_empty()
+    a.received = morcego.past.LONGEST / 4
+    a.seek_history(0.0)
+    assert a.history_position() == 0.75
+    a.outbox.clear()
+    a.wanted_hz = .Some(99_100_000)
+    a.seek_history(0.9)
+    assert a.outbox.is_empty() && a.history_position() == 0.75
+}
+
+test "a refused seek leaves the confirmed replay on the cursor" {
+    let a = listening()
+    a.state.echo = .Some(morcego.wire.Echo { station_hz: a.station_hz, behind: morcego.past.LONGEST / 2 })
+    a.seek_history(0.25)
+    assert a.history_position() == 0.25
+    a.outbox.clear()
+    a.hear(.Refused { why: "looking for stations" })
+    assert a.history_position() == 0.5 && a.echo.is_none() && !a.echo_latched
+}
+
+test "history position tracks the tuned station from oldest to live" {
+    let a = listening()
+    assert a.history_position() == 1.0
+    let span = morcego.past.LONGEST
+    for (fraction, behind) in [(0.0f32, span), (0.25, span * 3 / 4), (0.5, span / 2), (0.75, span / 4)] {
+        a.outbox.clear()
+        a.go_live()
+        a.outbox.clear()
+        a.seek_history(fraction)
+        assert a.echo == .Some(morcego.wire.Echo { station_hz: 98_300_000, behind })
+        assert a.outbox == [morcego.wire.Request.Replay { station_hz: 98_300_000, behind }]
+        assert a.echo_latched && a.history_position() == fraction
+    }
+}
+
+test "seeking the right edge returns to live without another station" {
+    let a = listening()
+    a.seek_history(0.5)
+    let confirmed = a.state.clone()
+    confirmed.echo = a.echo
+    a.hear(.State { state: confirmed })
+    a.outbox.clear()
+    assert a.history_position() == 0.5
+    a.seek_history(1.0)
+    assert a.outbox == [morcego.wire.Request.Live]
+    assert a.echo.is_none() && !a.echo_latched && a.history_position() == 1.0
+    a.outbox.clear()
+    let live = a.state.clone()
+    live.echo = .None
+    a.hear(.State { state: live })
+    a.seek_history(1.0)
+    assert a.outbox.is_empty() && a.history_position() == 1.0
+}
+
+test "a repeated seek does not repeat the replay request" {
+    let a = listening()
+    a.seek_history(0.375)
+    a.outbox.clear()
+    a.seek_history(0.375)
+    assert a.outbox.is_empty() && a.echo.is_some() && a.echo_latched
+}
+
+test "a replay on another channel keeps its name, pin, and scrub position until live is selected" {
+    let a = listening()
+    let other: u32 = 97_900_000
+    let _ = a.book.learn(other, "Neighbour")
+    a.state.card = morcego.wire.Card { name: "Live", message: "Live message", stereo: true }
+    a.state.echo = .Some(morcego.wire.Echo { station_hz: other, behind: morcego.past.LONGEST / 2 })
+    assert a.identity() == "Neighbour" && a.number() == "97.9"
+    assert morcego.a11y.header_label(a).contains("Neighbour")
+    assert !morcego.a11y.status_speech(a).contains("stereo")
+    assert a.card() == .Some(morcego.keys.Card { title: "Neighbour, 97.9 MHz", by: "Replay", playing: true })
+    assert a.act(.Knot)
+    assert a.book.knotted(other) && !a.book.knotted(a.station_hz)
+    assert a.act(.Undo) && !a.book.knotted(other)
+    a.seek_history(0.75)
+    assert a.outbox == [morcego.wire.Request.Replay { station_hz: other, behind: morcego.past.LONGEST / 4 }]
+    a.outbox.clear()
+    assert a.act(.Tune { hz: a.station_hz.to_f64() })
+    assert a.outbox == [morcego.wire.Request.Live] && !a.echo_latched
+}
+
+test "saving a slice keeps its frequency and bounds until the helper replies" {
+    let a = listening()
+    let selection = Slice { station_hz: 97_900_000, behind_from: 8_192_000, behind_to: 2_048_000, at: 19_000_000 }
+    a.slice = .Some(selection)
+    assert a.act(.SliceSave) && a.slicing && !a.can_seek()
+    assert a.act(.Seek { fraction: 0.25 }) && !a.seeking && a.slice == .Some(selection)
+    assert a.outbox == [morcego.wire.Request.Slice { station_hz: 97_900_000, behind_from: 8_192_000, behind_to: 2_048_000, at: 19_000_000, looping: false }]
+    a.hear(.Refused { why: "no space" })
+    assert a.can_seek() && !a.slicing
+}
+
+test "seeking at the start of a loop still tells the helper to leave it" {
+    let a = listening()
+    let behind = morcego.past.LONGEST / 2
+    a.slice = .Some(Slice { station_hz: a.station_hz, behind_from: behind, behind_to: 0 })
+    let _ = a.act(.SliceLoop)
+    a.state.echo = a.echo
+    a.outbox.clear()
+    let _ = a.act(.Seek { fraction: 0.5 })
+    assert a.seeking && a.slice.is_none() && a.echo_latched
+    assert a.outbox == [morcego.wire.Request.Replay { station_hz: a.station_hz, behind }]
+}
+
+test "a scan, refused request or disconnect cancels an active scrub" {
+    let a = listening()
+    let _ = a.act(.Seek { fraction: 0.5 })
+    a.hear(.Refused { why: "looking for stations" })
+    assert !a.seeking && a.echo.is_none()
+    let _ = a.act(.Seek { fraction: 0.75 })
+    let s = a.state.clone()
+    s.scanning = true
+    a.hear(.State { state: s })
+    assert !a.seeking
+    let _ = a.act(.Seek { fraction: 0.25 })
+    assert !a.seeking
+    a.state.scanning = false
+    let _ = a.act(.Seek { fraction: 0.75 })
+    assert a.seeking
+    a.lose("disconnected")
+    assert !a.seeking && a.echo.is_none()
+}
+
+test "a confirmed remote replay still moves the cursor and bogus offsets stay in range" {
+    let a = listening()
+    a.state.echo = .Some(morcego.wire.Echo { station_hz: 98_300_000, behind: morcego.past.LONGEST / 4 })
+    assert a.history_position() == 0.75
+    a.state.echo = .Some(morcego.wire.Echo { station_hz: 98_300_000, behind: morcego.past.LONGEST * 2 })
+    assert a.history_position() == 0.0
+    a.state.echo = .Some(morcego.wire.Echo { station_hz: 98_300_000, behind: 0 })
+    assert a.history_position() == 1.0
+}
+
+test "invalid fractions leave no replay request" {
+    let a = listening()
+    for fraction in [-0.01f32, 1.01, 2.0, -1.0, std.f32.NAN, std.f32.INFINITY, -std.f32.INFINITY] {
+        a.seek_history(fraction)
+        assert a.outbox.is_empty() && a.echo.is_none() && !a.echo_latched && a.history_position() == 1.0
+    }
+}
+
+test "seeking is refused while the radio is off, in the sky, or scanning" {
+    let a = listening()
+    a.rest()
+    a.outbox.clear()
+    a.seek_history(0.5)
+    assert a.outbox.is_empty() && a.echo.is_none()
+
+    let stopped = listening()
+    stopped.hear(.State { state: morcego.wire.State {} })
+    stopped.outbox.clear()
+    stopped.seek_history(0.5)
+    assert stopped.outbox.is_empty() && stopped.echo.is_none()
+
+    let sky = listening()
+    sky.hear(.State { state: morcego.wire.State { playing: true, station_hz: 98_300_000, centre_hz: 98_000_000, sky: true } })
+    sky.outbox.clear()
+    sky.seek_history(0.5)
+    assert sky.outbox.is_empty() && sky.echo.is_none()
+
+    let scanning = listening()
+    scanning.hear(.State { state: morcego.wire.State { playing: true, station_hz: 98_300_000, centre_hz: 98_000_000, scanning: true } })
+    scanning.outbox.clear()
+    scanning.seek_history(0.5)
+    assert scanning.outbox.is_empty() && scanning.echo.is_none()
+}

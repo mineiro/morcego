@@ -1,7 +1,7 @@
 namespace morcego.dock
 
 test "the menu bar is off until switched on, and remembered" {
-    provide { std.sys.MemFs } {
+    provide { std.sys.MemFs, std.sys.Clock.Live } {
         let place = morcego.helper.Place { dir: "/m" }
         assert !in_bar(place)
         set_in_bar(place, true)?
@@ -9,4 +9,14 @@ test "the menu bar is off until switched on, and remembered" {
         set_in_bar(place, false)?
         assert !in_bar(place)
     }
+}
+
+test "View menu sidebar command is code 71 and starts hidden" {
+    assert named(71) == .Some(.ToggleSidebar)
+    let s = morcego.dock.MenuState {
+        band: .Fm, sky: false, muted: false, asleep: false, taping: false, keeping: false,
+        paused: false, inspector: false, demo: false, can_undo: false, theme: .System,
+        raw: false, hunting: false, scanning: false, replaying: false,
+    }
+    assert !s.sidebar
 }

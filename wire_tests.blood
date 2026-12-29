@@ -1,12 +1,46 @@
 namespace morcego.wire
 
+test "a slice request, its saved reply and reveal survive json" {
+    let ask = Request.Slice { station_hz: 98_300_000, behind_from: 409_600, behind_to: 102_400, at: 603_119, looping: true }
+    let back = std.json.decode<Request>(encode(ask))?
+    assert back == ask && back is .Slice { station_hz, behind_from, behind_to, .. } && station_hz == 98_300_000 && behind_from == 409_600 && behind_to == 102_400
+    let saved = Saved { path: "/Users/a/Music/Morcego/98.3 MHz slice.wav", seconds: 2.5, trouble: "" }
+    let reply = std.json.decode<Reply>(encode(Reply.Saved { saved: saved.clone() }))?
+    assert reply is .Saved { saved: got } && got.path == saved.path && got.seconds == 2.5 && got.trouble.is_empty()
+    let reveal = std.json.decode<Request>(encode(Request.Reveal { path: saved.path.clone() }))?
+    assert reveal is .Reveal { path } && path == saved.path
+}
+
 test "a row keeps its levels to half a decibel" {
     let row = Row.new(98_000_000, 98_300_000, false, 7, [0.0, -42.3, -100.0, -200.0])
+    row.audio_level = .Some(87)
     let back = std.json.decode<Reply>(encode(Reply.Row { row }))?
     let ok = false
     if back is .Row { row: r } {
+        assert r.audio_level == .Some(87)
         let db = r.db()?
         ok = r.centre_hz == 98_000_000 && db.len() == 4 && db[0] == 0.0 && (db[1] + 42.3).abs() <= 0.5 && db[2] == -100.0 && db[3] == -127.5
     }
     assert ok
+}
+
+test "de-emphasis travels as a request" {
+    let sent = encode(Request.Deemphasis { us: 50 })
+    assert sent.contains(r#""do":"deemphasis""#)
+    let r = std.json.decode<Request>(sent)?
+    assert r == Request.Deemphasis { us: 50 }
+    let s = State { deemphasis_us: 50 }
+    let back = std.json.decode<State>(std.json.encode(s))?
+    assert back.deemphasis_us == 50
+}
+
+test "ears carry mute and solo, and old ear requests still read" {
+    let old: Request = std.json.decode<Request>(r#"{"do":"ear","station_hz":98000000,"on":true}"#)?
+    assert old == Request.Ear { station_hz: 98_000_000, on: true }
+    let tagged = std.json.encode(Request.Ear { station_hz: 97_500_000, on: true, muted: .Some(true), solo: .Some(false) })
+    let back: Request = std.json.decode<Request>(tagged)?
+    assert back == Request.Ear { station_hz: 97_500_000, on: true, muted: .Some(true), solo: .Some(false) }
+    let ear = Ear { station_hz: 97_500_000, muted: true, solo: true }
+    let again: Ear = std.json.decode<Ear>(std.json.encode(ear))?
+    assert again.muted && again.solo
 }

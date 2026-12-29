@@ -1,0 +1,367 @@
+namespace morcego.glyphs
+
+/// The small line icons of the window, drawn in one colour at 2x.
+@derive(Copy)
+pub enum Icon {
+    Sidebar
+    Search
+    Radio
+    Plane
+    Library
+    Log
+    Gear
+    Power
+    Scan
+    Controls
+    Inspector
+    Speaker
+    Muted
+    Previous
+    Next
+    Replay
+    StarOutline
+    Star
+    Pin
+    Pause
+    Play
+    Record
+    Bat
+    SleepingBat
+}
+
+/// Side of the squared icon in pixels: 36 points at 2x.
+pub const SIZE: u64 = 72
+
+/// Half the stroke width, in pixels.
+priv const INK: f32 = 1.85
+priv const RAD: f32 = 0.0174532925
+
+priv const PLANE: [f32; 40] = [
+    36.0, 11.0, 38.2, 16.5, 38.8, 28.5, 39.6, 32.5, 57.0, 44.0,
+    57.0, 48.0, 39.6, 41.5, 39.2, 51.5, 46.0, 56.0, 46.0, 59.5,
+    36.0, 56.0, 26.0, 59.5, 26.0, 56.0, 32.8, 51.5, 32.4, 41.5,
+    15.0, 48.0, 15.0, 44.0, 32.4, 32.5, 33.2, 28.5, 33.8, 16.5,
+]
+
+priv const STAR: [f32; 20] = [
+    36.0, 17.5, 41.29, 31.22, 55.97, 32.01, 44.56, 41.28, 48.34, 55.49,
+    36.0, 47.5, 23.66, 55.49, 27.44, 41.28, 16.03, 32.01, 30.71, 31.22,
+]
+
+priv const SPEAKER: [f32; 12] = [
+    15.0, 30.0, 24.0, 30.0, 36.0, 19.0, 36.0, 53.0, 24.0, 42.0, 15.0, 42.0,
+]
+
+priv const MUTED: [f32; 12] = [
+    14.0, 30.0, 23.0, 30.0, 34.0, 19.0, 34.0, 53.0, 23.0, 42.0, 14.0, 42.0,
+]
+
+priv const PLAY: [f32; 6] = [21.0, 17.5, 21.0, 54.5, 54.0, 36.0]
+
+priv const BAT: [f32; 44] = [
+    36.0, 24.5, 38.5, 17.0, 40.2, 25.5, 44.5, 28.0, 55.0, 25.5, 65.0, 30.0,
+    60.5, 44.0, 52.5, 36.0, 49.5, 49.5, 43.0, 39.5, 38.5, 51.0, 36.0, 53.0,
+    33.5, 51.0, 29.0, 39.5, 22.5, 49.5, 19.5, 36.0, 11.5, 44.0, 7.0, 30.0,
+    17.0, 25.5, 27.5, 28.0, 31.8, 25.5, 33.5, 17.0,
+]
+
+/// Wings wrapped around the body, ears down.
+priv const SLEEPING: [f32; 24] = [
+    36.0, 11.0, 48.0, 17.0, 52.0, 37.0, 49.0, 50.0, 46.0, 60.0, 40.0, 55.0,
+    36.0, 56.0, 32.0, 55.0, 26.0, 60.0, 23.0, 50.0, 20.0, 37.0, 24.0, 17.0,
+]
+
+/// Draws `icon` in `rgb` as a square 72 by 72 RGBA picture, transparent behind the strokes.
+pub fn draw(icon: Icon, rgb: u32) -> morcego.paint.Pix {
+    let p = morcego.paint.Pix.new(SIZE, SIZE)
+    let r = ((rgb >> 16) & 255).to_u8()
+    let g = ((rgb >> 8) & 255).to_u8()
+    let b = (rgb & 255).to_u8()
+    for y in 0..SIZE {
+        for x in 0..SIZE {
+            let a = std.f32.clamp(ink(icon, x.to_f32() + 0.5, y.to_f32() + 0.5), 0.0, 1.0)
+            if a <= 0.002 { continue }
+            let at = (y * SIZE + x) * 4
+            p.px[at] = r
+            p.px[at + 1] = g
+            p.px[at + 2] = b
+            p.px[at + 3] = (a * 255.0 + 0.5).to_u8()
+        }
+    }
+    p
+}
+
+/// Alpha of one point, 0 outside the ink and 1 well inside it.
+priv fn ink(icon: Icon, x: f32, y: f32) -> f32 {
+    match icon {
+        .Sidebar => sidebar(x, y)
+        .Search => search(x, y)
+        .Radio => radio(x, y)
+        .Plane => solid(x, y, PLANE, 0.6)
+        .Library => library(x, y)
+        .Log => log(x, y)
+        .Gear => gear(x, y)
+        .Power => power(x, y)
+        .Scan => scan(x, y)
+        .Controls => controls(x, y)
+        .Inspector => inspector(x, y)
+        .Speaker => speaker(x, y)
+        .Muted => muted(x, y)
+        .Previous => previous(x, y)
+        .Next => next(x, y)
+        .Replay => replay(x, y)
+        .StarOutline => cover(edges(x, y, STAR) - INK)
+        .Star => solid(x, y, STAR, 0.8)
+        .Pin => pin(x, y)
+        .Pause => std.f32.max(
+            thick(x, y, 25.5, 21.0, 25.5, 51.0, 4.3),
+            thick(x, y, 46.5, 21.0, 46.5, 51.0, 4.3),
+        )
+        .Play => solid(x, y, PLAY, 1.2)
+        .Record => disc(x, y, 36.0, 36.0, 15.5)
+        .Bat => bat(x, y)
+        .SleepingBat => {
+            let fold = line(x, y, 22.0, 30.0, 49.0, 49.0)
+            let tuck = line(x, y, 36.0, 40.0, 50.0, 30.0)
+            solid(x, y, SLEEPING, 0.9) * (1.0 - std.f32.max(fold, tuck))
+        }
+    }
+}
+
+/// Coverage of an edge whose signed distance is `d`, negative inside the ink.
+priv fn cover(d: f32) -> f32 { std.f32.clamp(0.5 - d, 0.0, 1.0) }
+
+/// Distance from a point to a segment.
+priv fn seg(x: f32, y: f32, ax: f32, ay: f32, bx: f32, by: f32) -> f32 {
+    let vx = bx - ax
+    let vy = by - ay
+    let wx = x - ax
+    let wy = y - ay
+    let len = vx * vx + vy * vy
+    let t = if len <= 0.0 { 0.0 } else { std.f32.clamp((wx * vx + wy * vy) / len, 0.0, 1.0) }
+    std.f32.hypot(wx - vx * t, wy - vy * t)
+}
+
+/// A round-capped stroke.
+priv fn line(x: f32, y: f32, ax: f32, ay: f32, bx: f32, by: f32) -> f32 {
+    cover(seg(x, y, ax, ay, bx, by) - INK)
+}
+
+/// A round-capped stroke of any half-width.
+priv fn thick(x: f32, y: f32, ax: f32, ay: f32, bx: f32, by: f32, half: f32) -> f32 {
+    cover(seg(x, y, ax, ay, bx, by) - half)
+}
+
+/// A stroked circle.
+priv fn ring(x: f32, y: f32, cx: f32, cy: f32, r: f32) -> f32 {
+    cover((std.f32.hypot(x - cx, y - cy) - r).abs() - INK)
+}
+
+/// A filled circle.
+priv fn disc(x: f32, y: f32, cx: f32, cy: f32, r: f32) -> f32 {
+    cover(std.f32.hypot(x - cx, y - cy) - r)
+}
+
+/// A stroked circular arc, angles in degrees, clockwise on screen.
+priv fn arc(x: f32, y: f32, cx: f32, cy: f32, r: f32, from: f32, to: f32, steps: u64) -> f32 {
+    let best: f32 = 0.0
+    let step = (to - from) / steps.to_f32()
+    let px = cx + r * (from * RAD).cos()
+    let py = cy + r * (from * RAD).sin()
+    for i in 1..=steps {
+        let a = (from + step * i.to_f32()) * RAD
+        let bx = cx + r * a.cos()
+        let by = cy + r * a.sin()
+        best = std.f32.max(best, line(x, y, px, py, bx, by))
+        px = bx
+        py = by
+    }
+    best
+}
+
+/// Signed distance to a rounded box, negative inside.
+priv fn boxsd(x: f32, y: f32, cx: f32, cy: f32, hw: f32, hh: f32, r: f32) -> f32 {
+    let qx = (x - cx).abs() - (hw - r)
+    let qy = (y - cy).abs() - (hh - r)
+    std.f32.hypot(std.f32.max(qx, 0.0), std.f32.max(qy, 0.0)) + std.f32.min(std.f32.max(qx, qy), 0.0) - r
+}
+
+/// A stroked rounded box.
+priv fn frame(x: f32, y: f32, cx: f32, cy: f32, hw: f32, hh: f32, r: f32) -> f32 {
+    cover(boxsd(x, y, cx, cy, hw, hh, r).abs() - INK)
+}
+
+/// Distance to the nearest edge of a polygon given as x, y pairs.
+priv fn edges(x: f32, y: f32, pts: [f32]) -> f32 {
+    let n = pts.len() / 2
+    let best: f32 = 1000.0
+    for i in 0..n {
+        let j = if i == 0 { n - 1 } else { i - 1 }
+        let d = seg(x, y, pts[j * 2], pts[j * 2 + 1], pts[i * 2], pts[i * 2 + 1])
+        best = std.f32.min(best, d)
+    }
+    best
+}
+
+/// Even-odd point in polygon.
+priv fn inside(x: f32, y: f32, pts: [f32]) -> bool {
+    let n = pts.len() / 2
+    let hit = false
+    for i in 0..n {
+        let j = if i == 0 { n - 1 } else { i - 1 }
+        let xi = pts[i * 2]
+        let yi = pts[i * 2 + 1]
+        let xj = pts[j * 2]
+        let yj = pts[j * 2 + 1]
+        if (yi > y) != (yj > y) {
+            let cross = (xj - xi) * (y - yi) / (yj - yi) + xi
+            if x < cross { hit = !hit }
+        }
+    }
+    hit
+}
+
+/// A filled polygon with corners rounded by `grow` pixels.
+priv fn solid(x: f32, y: f32, pts: [f32], grow: f32) -> f32 {
+    let d = edges(x, y, pts)
+    let sd = if inside(x, y, pts) { -d } else { d }
+    cover(sd - grow)
+}
+
+/// A window with its left column marked.
+priv fn sidebar(x: f32, y: f32) -> f32 {
+    std.f32.max(frame(x, y, 36.0, 36.0, 22.0, 18.0, 6.0), line(x, y, 29.0, 18.0, 29.0, 54.0))
+}
+
+/// A magnifying glass.
+priv fn search(x: f32, y: f32) -> f32 {
+    std.f32.max(ring(x, y, 32.0, 32.0, 12.0), line(x, y, 41.5, 41.5, 55.0, 55.0))
+}
+
+/// Sound bars rising to the middle and falling away: the receiver.
+priv fn radio(x: f32, y: f32) -> f32 {
+    let a = thick(x, y, 18.0, 30.0, 18.0, 42.0, 2.7)
+    let b = thick(x, y, 27.0, 23.0, 27.0, 49.0, 2.7)
+    let c = thick(x, y, 36.0, 15.0, 36.0, 57.0, 2.7)
+    let d = thick(x, y, 45.0, 24.0, 45.0, 48.0, 2.7)
+    let e = thick(x, y, 54.0, 31.0, 54.0, 41.0, 2.7)
+    std.f32.max(std.f32.max(std.f32.max(a, b), std.f32.max(c, d)), e)
+}
+
+/// A shelf with three recordings standing inside.
+priv fn library(x: f32, y: f32) -> f32 {
+    let box = frame(x, y, 36.0, 37.0, 21.0, 17.0, 6.0)
+    let a = line(x, y, 27.0, 28.0, 27.0, 46.0)
+    let b = line(x, y, 36.0, 26.0, 36.0, 48.0)
+    let c = line(x, y, 45.0, 28.0, 45.0, 46.0)
+    std.f32.max(std.f32.max(box, a), std.f32.max(b, c))
+}
+
+/// A clock.
+priv fn log(x: f32, y: f32) -> f32 {
+    let face = ring(x, y, 36.0, 36.0, 18.0)
+    let a = line(x, y, 36.0, 35.5, 36.0, 23.5)
+    let b = line(x, y, 36.0, 35.5, 45.5, 41.0)
+    std.f32.max(face, std.f32.max(a, b))
+}
+
+/// A cog with eight teeth and a hub hole.
+priv fn gear(x: f32, y: f32) -> f32 {
+    let best = std.f32.max(ring(x, y, 36.0, 36.0, 12.5), ring(x, y, 36.0, 36.0, 4.2))
+    for k in 0..8u64 {
+        let a = k.to_f32() * 45.0 * RAD
+        let ux = a.cos()
+        let uy = a.sin()
+        let tooth = thick(x, y, 36.0 + 12.5 * ux, 36.0 + 12.5 * uy, 36.0 + 19.0 * ux, 36.0 + 19.0 * uy, 2.5)
+        best = std.f32.max(best, tooth)
+    }
+    best
+}
+
+/// The power symbol: an open ring and a stem.
+priv fn power(x: f32, y: f32) -> f32 {
+    std.f32.max(arc(x, y, 36.0, 38.0, 16.5, -42.0, 228.0, 26), line(x, y, 36.0, 15.0, 36.0, 37.0))
+}
+
+/// Four viewfinder corners around a living trace.
+priv fn scan(x: f32, y: f32) -> f32 {
+    let best = std.f32.max(line(x, y, 15.0, 24.0, 15.0, 15.0), line(x, y, 15.0, 15.0, 24.0, 15.0))
+    best = std.f32.max(best, std.f32.max(line(x, y, 48.0, 15.0, 57.0, 15.0), line(x, y, 57.0, 15.0, 57.0, 24.0)))
+    best = std.f32.max(best, std.f32.max(line(x, y, 57.0, 48.0, 57.0, 57.0), line(x, y, 57.0, 57.0, 48.0, 57.0)))
+    best = std.f32.max(best, std.f32.max(line(x, y, 24.0, 57.0, 15.0, 57.0), line(x, y, 15.0, 57.0, 15.0, 48.0)))
+    let wave: [f32; 14] = [23.0, 37.5, 27.5, 37.5, 31.0, 29.5, 36.0, 44.5, 40.0, 33.0, 43.5, 37.5, 49.0, 37.5]
+    for i in 0..6u64 {
+        best = std.f32.max(best, line(x, y, wave[i * 2], wave[i * 2 + 1], wave[i * 2 + 2], wave[i * 2 + 3]))
+    }
+    best
+}
+
+/// Two sliders with hollow knobs.
+priv fn controls(x: f32, y: f32) -> f32 {
+    let a1 = line(x, y, 14.0, 26.0, 27.5, 26.0)
+    let a2 = line(x, y, 38.5, 26.0, 58.0, 26.0)
+    let k1 = ring(x, y, 33.0, 26.0, 5.5)
+    let b1 = line(x, y, 14.0, 46.0, 37.0, 46.0)
+    let b2 = line(x, y, 48.0, 46.0, 58.0, 46.0)
+    let k2 = ring(x, y, 42.5, 46.0, 5.5)
+    std.f32.max(std.f32.max(std.f32.max(a1, a2), k1), std.f32.max(std.f32.max(b1, b2), k2))
+}
+
+/// Two panels with the front one in front.
+priv fn inspector(x: f32, y: f32) -> f32 {
+    let back = frame(x, y, 31.0, 31.0, 15.0, 15.0, 5.5)
+    let front = frame(x, y, 41.0, 41.0, 15.0, 15.0, 5.5)
+    let mask = cover(boxsd(x, y, 41.0, 41.0, 15.0, 15.0, 5.5) - INK * 0.5)
+    std.f32.max(front, back * (1.0 - mask))
+}
+
+/// A loudspeaker with two waves.
+priv fn speaker(x: f32, y: f32) -> f32 {
+    let cone = solid(x, y, SPEAKER, 1.3)
+    let a = arc(x, y, 41.0, 36.0, 8.5, -42.0, 42.0, 10)
+    let b = arc(x, y, 41.0, 36.0, 15.5, -42.0, 42.0, 12)
+    std.f32.max(std.f32.max(cone, a), b)
+}
+
+/// A loudspeaker with a cross.
+priv fn muted(x: f32, y: f32) -> f32 {
+    let cone = solid(x, y, MUTED, 1.2)
+    let a = line(x, y, 43.0, 29.0, 56.0, 43.0)
+    let b = line(x, y, 56.0, 29.0, 43.0, 43.0)
+    std.f32.max(std.f32.max(cone, a), b)
+}
+
+/// A bar and a triangle pointing back.
+priv fn previous(x: f32, y: f32) -> f32 {
+    let tri: [f32; 6] = [50.0, 18.5, 50.0, 53.5, 25.0, 36.0]
+    std.f32.max(thick(x, y, 18.0, 20.0, 18.0, 52.0, 2.5), solid(x, y, tri, 1.0))
+}
+
+/// A triangle pointing on and a bar.
+priv fn next(x: f32, y: f32) -> f32 {
+    let tri: [f32; 6] = [22.0, 18.5, 22.0, 53.5, 47.0, 36.0]
+    std.f32.max(thick(x, y, 54.0, 20.0, 54.0, 52.0, 2.5), solid(x, y, tri, 1.0))
+}
+
+/// A ring with an arrowhead, for replay.
+priv fn replay(x: f32, y: f32) -> f32 {
+    let best = arc(x, y, 36.0, 37.0, 17.0, 300.0, 600.0, 30)
+    let a = line(x, y, 30.6, 20.5, 23.1, 19.9)
+    let b = line(x, y, 30.6, 20.5, 27.4, 27.3)
+    std.f32.max(best, std.f32.max(a, b))
+}
+
+/// A map pin with a solid eye.
+priv fn pin(x: f32, y: f32) -> f32 {
+    let head = ring(x, y, 36.0, 27.5, 13.0)
+    let a = line(x, y, 28.54, 38.15, 36.0, 58.0)
+    let b = line(x, y, 43.46, 38.15, 36.0, 58.0)
+    let eye = disc(x, y, 36.0, 27.5, 4.4)
+    std.f32.max(std.f32.max(head, std.f32.max(a, b)), eye)
+}
+
+/// A bat on the wing, ears and wing fingers and all.
+priv fn bat(x: f32, y: f32) -> f32 {
+    let body = std.f32.max(disc(x, y, 36.0, 30.0, 7.2), disc(x, y, 36.0, 38.0, 7.6))
+    std.f32.max(solid(x, y, BAT, 0.9), body)
+}

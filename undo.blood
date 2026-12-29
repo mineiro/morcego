@@ -1,0 +1,127 @@
+/// What the user did that can be taken back, and the stack of those things for ⌘Z. Pure code: it
+/// changes books, knobs, ears and the sky's home only through the helpers here.
+namespace morcego.undo
+
+/// One thing the user did, with enough of what it was before to put it back.
+@derive(Eq, Show)
+pub enum Action {
+    /// The user gave `hz` a name. `old_name` was their name for it, or nothing.
+    Rename { hz: u32, old_name: str, was_knotted: bool }
+    /// The user tied or untied a knot at `hz`.
+    Knot { hz: u32, was_knotted: bool }
+    /// The user turned a knob. `old_val` is where that band's knob stood: a value, or nothing for usual.
+    Knob { knob: morcego.knobs.Knob, old_val: Option<i32>, station_hz: u32 }
+    /// Remember the station, stereo slot, mute and solo together.
+    RemoveEar { ear: morcego.wire.Ear }
+    ClearEars { ears: Vec<morcego.wire.Ear> }
+    /// The user put the bat's home somewhere else on the sky.
+    MoveHome { old_lat: f64, old_lon: f64, was_settled: bool }
+}
+
+/// How many things can be taken back, the oldest forgotten first.
+pub const MOST_ACTIONS: u64 = 32
+
+/// The things that can be taken back, the latest last.
+@derive(Eq, Show)
+pub struct History { stack: Vec<Action> = [] }
+
+/// Remembers something to take back, forgetting the oldest once there are too many.
+pub fn History.push(mut h: History, move a: Action) {
+    h.stack.push(move a)
+    if h.stack.len() > MOST_ACTIONS { h.stack = h.stack.view_of()[1..].to_vec() }
+}
+
+/// The latest thing to take back, or nothing if there is none.
+pub fn History.pop(mut h: History) -> Option<Action> {
+    if h.stack.is_empty() { return .None }
+    let got = h.stack.pop() catch { NotFound { .. } => return .None }
+    .Some(got)
+}
+
+/// How many things can still be taken back.
+pub fn History.len(h: History) -> u64 { h.stack.len() }
+
+pub fn History.is_empty(h: History) -> bool { h.len() == 0 }
+
+pub fn History.clear(mut h: History) { h.stack.clear() }
+
+/// What the latest thing is called, without taking it, for a menu such as `Undo Rename 88.9`.
+pub fn History.peek_label(h: History) -> Option<str> {
+    if h.stack.is_empty() { return .None }
+    .Some(h.stack[h.stack.len() - 1].label())
+}
+
+/// What the whole menu item should say: `Undo Rename 88.9`, or nothing when there is nothing to undo.
+pub fn History.menu_label(h: History) -> Option<str> {
+    if h.peek_label() is .Some(what) { .Some("Undo $what") } else { .None }
+}
+
+/// Names the action for a menu: `Rename 88.9`, `Knot 121.5`, `Turn gain`, `Remove ear 146.52`,
+/// `Clear ears`, `Move home`.
+pub fn Action.label(a: Action) -> str {
+    match a {
+        .Rename { hz, .. } => "Rename ${morcego.dial.mhz(hz)}"
+        .Knot { hz, .. } => "Knot ${morcego.dial.mhz(hz)}"
+        .Knob { knob, .. } => "Turn ${knob.name()}"
+        .RemoveEar { ear } => "Remove ear ${morcego.dial.mhz(ear.station_hz)}"
+        .ClearEars { .. } => "Clear ears"
+        .MoveHome { .. } => "Move home"
+    }
+}
+
+/// What to tell the user once the action has been taken back.
+pub fn Action.undone(a: Action) -> str {
+    match a {
+        .Rename { hz, old_name, .. } => if old_name.is_empty() { "${morcego.dial.mhz(hz)} has lost its name." } else { "${morcego.dial.mhz(hz)} is $old_name." },
+        .Knot { hz, was_knotted } => "${morcego.dial.mhz(hz)} ${if was_knotted { "tied to the wire" } else { "untied" }}.",
+        .Knob { knob, old_val, .. } => "${knob.name()} back to ${if old_val is .Some(at) { knob.text(at) } else { "usual" }}.",
+        .RemoveEar { ear } => "one ear is back on ${morcego.dial.mhz(ear.station_hz)}.",
+        .ClearEars { ears } => if ears.len() == 1 { "the ear is back." } else { "the ears are back." },
+        .MoveHome { .. } => "the bat is back where he was.",
+    }
+}
+
+/// Puts the book back for a rename or a knot, leaving anything else alone.
+pub fn restore_book(mut b: morcego.book.Book, a: Action) {
+    match a {
+        .Rename { hz, old_name, was_knotted } => {
+            b.call(hz, old_name)
+            if b.knotted(hz) != was_knotted { let _ = b.knot(hz) }
+        },
+        .Knot { hz, was_knotted } => {
+            if b.knotted(hz) != was_knotted { let _ = b.knot(hz) }
+        },
+        _ => {},
+    }
+}
+
+/// Puts the band's knob back for a turn, leaving anything else alone.
+pub fn restore_knob(mut p: morcego.knobs.Picks, a: Action) {
+    match a {
+        .Knob { knob, old_val, .. } => p.set(knob, old_val),
+        _ => {},
+    }
+}
+
+/// Puts removed ears back, without adding the same station twice.
+pub fn restore_ears(mut ears: Vec<morcego.wire.Ear>, a: Action) {
+    match a {
+        .RemoveEar { ear } => if !ears.any({ e => e.station_hz == ear.station_hz }) { ears.push(ear.clone()) },
+        .ClearEars { ears: before } => for ear in before {
+            if !ears.any({ e => e.station_hz == ear.station_hz }) { ears.push(ear.clone()) }
+        },
+        _ => {},
+    }
+}
+
+/// Puts the sky's home back where it was, and marks it unsaved like a move home does.
+pub fn restore_chart(mut c: morcego.chart.Chart, a: Action) {
+    match a {
+        .MoveHome { old_lat, old_lon, was_settled } => {
+            c.cancel_place()
+            c.settle((old_lat, old_lon), was_settled)
+            c.unsaved = true
+        },
+        _ => {},
+    }
+}

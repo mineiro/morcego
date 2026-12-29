@@ -1,0 +1,52 @@
+namespace morcego.stations
+
+test "pinned lists knots across bands, lowest first, once each" {
+    let a = morcego.app.App.new("test", .Some(88_900_000))
+    a.book = morcego.demo.stations()
+    let air = morcego.demo.voice_carriers(.Air)[0].hz
+    let _ = a.book.knot(90_500_000)
+    let _ = a.book.knot(air)
+    a.book.knots.push(90_500_000)
+    let rows = list(a, true)
+    assert rows.len() == 2
+    assert rows[0] == Row { hz: 90_500_000, name: "FM DEMO", pinned: true }
+    assert rows[1] == Row { hz: air, name: a.book.name(air), pinned: true }
+}
+
+test "the current band lists its knots and discovered stations, lowest first, once each" {
+    let a = morcego.app.App.new("test", .Some(89_300_000))
+    a.book = morcego.demo.stations()
+    let _ = a.book.knot(89_300_000)
+    a.book.knots.push(89_300_000)
+    let rows = list(a, false)
+    assert rows.len() == 6
+    assert rows[0] == Row { hz: 88_100_000, name: "MORCEGO", pinned: false }
+    assert rows[2] == Row { hz: 89_300_000, name: "RADIO 89", pinned: true }
+    assert rows[5] == Row { hz: 96_900_000, name: "LONGE FM", pinned: false }
+    for i in 1..rows.len() { assert rows[i - 1].hz < rows[i].hz }
+    for r in rows { assert r.name == a.book.name(r.hz) && morcego.dial.of(r.hz) is .Fm }
+}
+
+test "a voice band shows what was heard there, not FM stations" {
+    let a = morcego.app.App.new("test", .Some(121_500_000))
+    a.book = morcego.demo.stations()
+    let rows = list(a, false)
+    let carriers = morcego.demo.voice_carriers(.Air)
+    assert rows.len() == carriers.len() && rows.len() == 4
+    for r in rows { assert morcego.dial.of(r.hz) is .Air && !r.pinned && r.name == a.book.name(r.hz) }
+    for i in 1..rows.len() { assert rows[i - 1].hz < rows[i].hz }
+}
+
+test "a band with nothing shows the tuned station, even unpinned" {
+    let a = morcego.app.App.new("test", .Some(98_300_000))
+    assert list(a, false) == [Row { hz: 98_300_000, name: "", pinned: false }]
+    assert list(a, true) == [Row { hz: 98_300_000, name: "", pinned: false }]
+}
+
+test "a pinned station in another band stays out of an empty current band" {
+    let a = morcego.app.App.new("test", .Some(146_520_000))
+    let _ = a.book.learn(88_900_000, "MANIA FM")
+    let _ = a.book.knot(88_900_000)
+    assert list(a, false) == [Row { hz: 146_520_000, name: "", pinned: false }]
+    assert list(a, true) == [Row { hz: 88_900_000, name: "MANIA FM", pinned: true }]
+}

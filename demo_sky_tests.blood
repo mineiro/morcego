@@ -1,0 +1,159 @@
+namespace morcego.demo
+
+priv const SKY_HOMES: [(f64, f64); 5] = [
+    (-23.5505, -46.6333),
+    (51.5074, -0.1278),
+    (37.7749, -122.4194),
+    (35.6762, 139.6503),
+    (0.0, 179.95),
+]
+
+priv fn sky_turn_gap(a: f64, b: f64) -> f64 {
+    let d = (a - b).abs()
+    if d > 180.0 { 360.0 - d } else { d }
+}
+
+test "demo sky puts a believable fleet around any home" {
+    for home in SKY_HOMES {
+        let flock = Flock.around(home)
+        let planes = flock.report()
+        assert planes.len() == COUNT && planes.len() >= 12 && planes.len() <= 16
+        assert flock.messages == COUNT
+        let seen: Vec<u32> = []
+        let (jets, heavies, lights, helicopters, alarms): (u64, u64, u64, u64, u64) = (0, 0, 0, 0, 0)
+        for p in planes {
+            assert p.icao >= BASE_ICAO && !seen.contains(p.icao)
+            seen.push(p.icao)
+            assert !p.flight.is_empty() && p.kind != .Unknown
+            assert p.lat.is_some() && p.lon.is_some()
+            let at = p.at() ?? home
+            assert at.0.abs() <= 85.0 && at.1.abs() <= 180.0
+            let d = morcego.sky.km(home, at)
+            assert d > 1.0 && d < 80.0
+            assert p.alt_ft is .Some(ft) && ft >= 1_000 && ft <= 45_000
+            assert p.knots is .Some(k) && k >= 60.0 && k <= 520.0
+            assert p.track is .Some(t) && t >= 0.0 && t < 360.0
+            assert p.climb.is_some()
+            assert p.squawk.len() == 4
+            for k in 0..4u64 {
+                let b = p.squawk.byte(k)
+                assert b >= '0' && b <= '7'
+            }
+            assert p.heard == 0.0 && p.placed == 0.0 && p.messages == 1
+            match p.kind {
+                .Jet => jets += 1,
+                .Heavy => heavies += 1,
+                .Light => lights += 1,
+                .Helicopter => helicopters += 1,
+                _ => {},
+            }
+            if p.alarm { alarms += 1 }
+        }
+        assert jets >= 4 && heavies >= 1 && lights >= 2 && helicopters == 1 && alarms == 1
+    }
+}
+
+test "demo aircraft move along their headings, speeds and climb rates" {
+    for home in [SKY_HOMES[0], SKY_HOMES[1], SKY_HOMES[3], SKY_HOMES[4]] {
+        let flock = Flock.around(home)
+        let before = flock.report()
+        flock.advance(1.0)
+        let after = flock.planes()
+        assert after.len() == before.len() && (flock.seconds - 1.0).abs() < 1.0e-9
+        for i in 0..before.len() {
+            let a = before[i]
+            let b = after[i]
+            assert a.icao == b.icao
+            let (pa, pb) = (a.at() ?? home, b.at() ?? home)
+            let moved = morcego.sky.km(pa, pb)
+            let want = (a.knots ?? 0.0) * KNOT_KMS
+            assert (moved - want).abs() < 0.02
+            assert sky_turn_gap(morcego.sky.bearing(pa, pb), a.track ?? 0.0) < 0.5
+            let da = (b.alt_ft ?? 0) - (a.alt_ft ?? 0)
+            let expected = ((a.climb ?? 0).to_f64() / 60.0).round().to_i32()
+            assert (da - expected).abs() <= 1
+        }
+    }
+}
+
+test "climbs and descents stop at their level" {
+    let flock = Flock.around(SKY_HOMES[0])
+    flock.advance(700.0)
+    let planes = flock.planes()
+    // GABCD climbs from 3,200 to 4,500 ft at 300 fpm: 260 s.
+    assert planes[10].flight == "GABCD" && planes[10].alt_ft == .Some(4_500) && planes[10].climb == .Some(0)
+    // PPKLM descends from 7,500 to 3,000 ft at 400 fpm: 675 s.
+    assert planes[9].flight == "PPKLM" && planes[9].alt_ft == .Some(3_000) && planes[9].climb == .Some(0)
+    // TAM3321 is still coming down from 28,000 to 11,000 ft at 1,200 fpm.
+    assert planes[1].flight == "TAM3321" && planes[1].climb == .Some(-1_200)
+    assert planes[1].alt_ft == .Some(14_000)
+    // AAL104 was already cruising.
+    assert planes[2].flight == "AAL104" && planes[2].alt_ft == .Some(37_000) && planes[2].climb == .Some(0)
+}
+
+test "the demo emergency is labeled DEMO and squawks 7700" {
+    let flock = Flock.around(SKY_HOMES[0])
+    let planes = flock.report()
+    let found = false
+    for p in planes {
+        if p.icao == EMERGENCY_ICAO {
+            found = true
+            assert p.flight == EMERGENCY_FLIGHT && p.flight.contains("DEMO")
+            assert p.squawk == EMERGENCY_SQUAWK && p.squawk == "7700"
+            assert p.alarm && p.at().is_some()
+        } else {
+            assert !p.alarm && p.squawk != "7700" && p.squawk != "7600" && p.squawk != "7500"
+        }
+    }
+    assert found
+}
+
+test "demo aircraft stay near home for as long as the demo runs" {
+    for home in [SKY_HOMES[0], SKY_HOMES[1], SKY_HOMES[2], SKY_HOMES[3]] {
+        let flock = Flock.around(home)
+        flock.advance(360.0)
+        for p in flock.planes() {
+            let d = morcego.sky.km(home, p.at() ?? home)
+            assert d <= 95.0
+            assert p.alt_ft is .Some(ft) && ft >= 1_000 && ft <= 45_000
+        }
+    }
+}
+
+test "demo sky streams live reports and stops when the desk leaves" {
+    let desk = morcego.desk.Desk.new()
+    let first = morcego.desk.Want { device: 0, station_hz: 98_000_000, gain: .Auto, deemphasis_us: 75, muted: false }
+    desk.want = .Some(first)
+    desk.sky = true
+    desk.demo = true
+    let id = desk.join()
+    desk.receive(id, std.bytes.of_str(morcego.wire.encode(morcego.wire.Request.Hello { protocol: morcego.wire.PROTOCOL, name: "watcher" })))
+    desk.receive(id, std.bytes.of_str(morcego.wire.encode(morcego.wire.Request.Watch { on: true })))
+    let turns = std.cell.Cell.new<u64>(0)
+    provide { std.sys.Clock.Test } {
+        watch_sky(mut desk, SKY_HOMES[0]) { mut d =>
+            std.sys.Clock.Test.advance(std.time.millis(25))
+            turns.set(turns.get() + 1)
+            if turns.get() == 30 { d.swap = true }
+        }
+    }
+    assert turns.get() == 30
+    assert desk.now.sky && desk.now.playing && !desk.now.missing
+    assert desk.now.station_hz == 98_000_000 && desk.now.centre_hz == morcego.adsb.FREQ_HZ
+    assert !desk.changed
+    let reports = std.cell.Cell.new<u64>(0)
+    for line in (desk.clients[0].output.to_str() ?? "").split("\n") {
+        if line.contains(r#""is":"planes""#) { reports.set(reports.get() + 1) }
+    }
+    assert reports.get() == 2
+}
+
+test "demo sky with nothing to play does not claim the desk" {
+    let desk = morcego.desk.Desk.new()
+    desk.sky = true
+    desk.demo = true
+    provide { std.sys.Clock.Test } {
+        watch_sky(mut desk, SKY_HOMES[0]) { mut _d => () }
+    }
+    assert !desk.now.playing && !desk.now.sky
+}

@@ -1,0 +1,106 @@
+namespace morcego.journal
+
+test "clocks format and parse as HH:MM:SS" {
+    assert(clock_of(0) == "00:00:00")
+    assert(clock_of(3661) == "01:01:01")
+    assert(clock_of(86_399) == "23:59:59")
+    assert(clock_of(86_400 + 59) == "00:00:59")
+    assert(parse_clock("00:00:00") == .Some(0u64))
+    assert(parse_clock("01:01:01") == .Some(3661u64))
+    assert(parse_clock("23:59:59") == .Some(86_399u64))
+    assert(parse_clock("24:00:00").is_none())
+    assert(parse_clock("12:60:00").is_none())
+    assert(parse_clock("12:00:60").is_none())
+    assert(parse_clock("1:02:03").is_none())
+    assert(parse_clock("ab:cd:ef").is_none())
+}
+
+test "identical RDS RadioText frames do not flood the log" {
+    let j = Journal.new()
+    assert(j.rds("20:00:00", 88_900_000, "MANIA FM", "Song A"))
+    assert(!j.rds("20:00:03", 88_900_000, "MANIA FM", "Song A"))
+    assert(!j.rds("20:00:09", 88_900_000, "MANIA", "Song A"))
+    assert(j.rds("20:00:12", 88_900_000, "MANIA FM", "Song B"))
+    assert(j.rds("20:00:30", 88_900_000, "MANIA FM", "Song A"))
+    assert(j.rds("20:00:30", 101_300_000, "GLOBO", "Song A"))
+    assert(!j.rds("20:00:31", 88_900_000, "MANIA FM", ""))
+    assert(j.len() == 4)
+    assert(j.entries[0].station_hz == 101_300_000)
+    assert(j.entries[1].detail == "Song A" && j.entries[1].station_hz == 88_900_000)
+}
+
+test "rapid voice chatter collapses and keeps its burst start" {
+    let j = Journal.new()
+    let window = REPLAY_WINDOW
+    assert(j.voice("22:00:00", 462_562_500, "Ana", "voice", .Some(1_000_000)))
+    assert(j.voice("22:00:02", 467_712_500, "Bob", "other channel", .None))
+    assert(!j.voice("22:00:03", 462_562_500, "Ana", "voice again", .Some(2_000_000)))
+    assert(!j.voice("22:00:08", 462_562_500, "Ana", "still", .Some(3_000_000)))
+    assert(j.voice("22:00:09", 462_562_500, "Ana", "new burst", .Some(4_000_000)))
+    assert(j.len() == 3)
+    assert(j.entries[2].kind == .Voice && j.entries[2].behind_at_start == .Some(1_000_000u64))
+    assert(j.entries[2].replay_behind(1_000_000u64 + window) == .Some(window))
+    assert(j.entries[2].replay_behind(1_000_000u64 + window + 1).is_none())
+    assert(j.entries[2].replay_behind(999_999u64).is_none())
+    assert(j.entries[1].replay_behind(500_000u64).is_none())
+    assert(j.entries[0].behind_at_start == .Some(4_000_000u64))
+}
+
+test "voice chatter dedup survives midnight" {
+    let j = Journal.new()
+    assert(j.voice("23:59:58", 156_800_000, "Ch 16", "Mayday?", .None))
+    assert(!j.voice("00:00:02", 156_800_000, "Ch 16", "Mayday?", .None))
+    assert(j.voice("00:00:07", 156_800_000, "Ch 16", "Mayday?", .None))
+    assert(j.len() == 2)
+}
+
+test "recovery handles are attached to the lines that can act on them" {
+    let j = Journal.new()
+    assert(j.agent("21:00:00", 156_800_000, "Claude #7f3a", "Leased tuner for Marine Ch 16", .Some(88_900_000)))
+    assert(j.saved("21:00:05", 88_900_000, "Song A", "saved 0:12 of air", "/Users/me/Music/Morcego/a.wav"))
+    assert(j.emergency("21:00:10", 0, "AZU9293", "7700 emergency", 0x00E4_8123))
+    assert(j.knot("21:00:15", 101_300_000, "GLOBO", "knotted"))
+    assert(j.len() == 4)
+    assert(j.entries[3].kind == .Agent && j.entries[3].prev_hz == .Some(88_900_000u32))
+    assert(j.entries[3].path == "" && j.entries[3].icao.is_none())
+    assert(j.entries[2].kind == .Saved && j.entries[2].path == "/Users/me/Music/Morcego/a.wav")
+    assert(j.entries[2].prev_hz.is_none() && j.entries[2].icao.is_none())
+    assert(j.entries[1].kind == .Emergency && j.entries[1].icao == .Some(0x00E4_8123u32))
+    assert(j.entries[1].path == "" && j.entries[1].prev_hz.is_none())
+    assert(j.entries[0].kind == .Knot && j.entries[0].prev_hz.is_none() && j.entries[0].icao.is_none())
+}
+
+test "the log keeps only the newest 120 lines, newest first" {
+    let j = Journal.new()
+    for i in 0..150u64 {
+        assert(j.knot(clock_of(i % 60), 88_900_000, "Station", "line $i"))
+    }
+    assert(j.len() == MAX_ENTRIES)
+    assert(j.entries[0].id == 150 && j.entries[0].detail == "line 149")
+    assert(j.entries[MAX_ENTRIES - 1].id == 31 && j.entries[MAX_ENTRIES - 1].detail == "line 30")
+    assert(j.entries[0].id == 150)
+    assert(j.entries[119].id == 31)
+    assert(j.entries.get_cloned(120).is_none())
+}
+
+test "record assigns ids and ignores a caller's id" {
+    let j = Journal.new()
+    assert(j.record(Entry { id: 900, clock: "19:00:00", kind: .Knot, station_hz: 95_000_000, title: "Cultura", detail: "knotted" }))
+    assert(j.entries[0].id == 1)
+    assert(j.entries[0].prev_hz.is_none() && j.entries[0].path == "" && j.entries[0].icao.is_none() && j.entries[0].behind_at_start.is_none())
+}
+
+test "lines are findable by id and searchable for the palette" {
+    let j = Journal.new()
+    assert(j.rds("20:00:00", 88_900_000, "MANIA FM", "Feel It Still"))
+    assert(j.agent("20:00:05", 156_800_000, "Claude", "switched to Marine", .Some(88_900_000)))
+    assert(j.find(1) is .Some(e) && e.detail == "Feel It Still")
+    assert(j.find(99).is_none())
+    assert(j.search("feel").len() == 1 && j.search("CLAUDE").len() == 1)
+    assert(j.search("marine").len() == 1 && j.search("agent").len() == 1)
+    assert(j.search("").len() == 2 && j.search("voice").is_empty())
+    j.clear()
+    assert(j.is_empty() && j.len() == 0 && j.find(1).is_none())
+    assert(j.knot("20:01:00", 88_900_000, "MANIA FM", "knotted"))
+    assert(j.entries[0].id == 3)
+}

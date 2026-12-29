@@ -1,0 +1,321 @@
+namespace morcego.omni
+
+priv const W: f32 = 720.0
+priv const H: f32 = 520.0
+
+priv fn sample() -> morcego.book.Book {
+    let b = morcego.book.Book {}
+    b.call(88_900_000, "Nossa FM")
+    let _ = b.learn(95_000_000, "Cultura")
+    let _ = b.knot(121_500_000)
+    b.found = [morcego.find.Found { hz: 146_520_000, db: 12.0 }, morcego.find.Found { hz: 98_000_000, db: 9.0 }]
+    let _ = b.voice(462_562_500, 10.0)
+    b
+}
+
+priv fn back_id() -> ui.Id { ui.key("frame").child("back") }
+
+test "a frequency written any way is the first hit, and says how it listens" {
+    for text in ["88,9", "889", "88.9"] {
+        let hits = search(text, morcego.book.Book {})
+        assert hits.len() > 0 && hits[0] == Hit.Tune { hz: 88_900_000, label: "Tune 88.9 MHz · FM" }
+    }
+    let air = search("118025", morcego.book.Book {})
+    assert air[0] == Hit.Tune { hz: 118_025_000, label: "Tune 118.025 MHz · aircraft" }
+    let walkie = search("462.5625", morcego.book.Book {})
+    assert walkie[0] == Hit.Tune { hz: 462_562_500, label: "Tune 462.5625 MHz · walkies" }
+    let none = search("not a frequency", morcego.book.Book {})
+    assert !none.any({ h => h is .Tune { .. } })
+    assert search("110", morcego.book.Book {}).all({ h => !(h is .Tune { .. }) })
+}
+
+test "the frequency preview names the channel the selected grid will tune" {
+    let book = morcego.book.Book {}
+    assert search("118.00833", book)[0].hz() == .Some(118_000_000)
+    assert search("118.00833", book, Context { fine_air: true })[0].hz() == .Some(118_008_333)
+    assert search("446.0", book)[0] == Hit.Tune { hz: 446_006_250, label: "Tune 446.00625 MHz · PMR" }
+}
+
+test "stations in the book are found by name and by frequency, once each" {
+    let b = sample()
+    let named = search("nossa", b)
+    assert named.len() == 1 && named[0] == Hit.Station { hz: 88_900_000, label: "Nossa FM · 88.9 MHz · FM" }
+    let upper = search("NOSSA fm", b)
+    assert upper.len() == 1 && upper[0].hz() == .Some(88_900_000)
+    let learned = search("cultur", b)
+    assert learned.any({ h => h is .Station { hz: 95_000_000, .. } })
+    // A knot without a name is still a station, found by its frequency.
+    let knot = search("121.5", b)
+    assert knot.any({ h => h is .Station { hz: 121_500_000, label } && label == "121.5 MHz · aircraft" })
+    // Heard stations and voices too.
+    assert search("146.52", b).any({ h => h is .Station { hz: 146_520_000, .. } })
+    assert search("462.5625", b).any({ h => h is .Station { hz: 462_562_500, .. } })
+    // Called and names lists do not double it.
+    let both = search("88.9", b)
+    assert both.len() == 2 && (both[0] is .Tune { hz: 88_900_000, .. }) && (both[1] is .Station { hz: 88_900_000, .. })
+}
+
+test "every band answers by its name" {
+    let b = morcego.book.Book {}
+    let fm = search("fm", b)
+    assert fm[0] == Hit.Band { home: 98_000_000, label: "Band FM · 98.0 MHz" }
+    let air = search("aircraft", b)
+    assert air[0] == Hit.Band { home: 121_500_000, label: "Band aircraft · 121.5 MHz" }
+    let ham = search("ham", b)
+    assert ham.len() == 2 && ham[0] == Hit.Band { home: 146_520_000, label: "Band ham · 146.52 MHz" }
+    assert ham[1] == Hit.Band { home: 433_500_000, label: "Band ham UHF · 433.5 MHz" }
+    assert search("uhf", b)[0] == Hit.Band { home: 433_500_000, label: "Band ham UHF · 433.5 MHz" }
+    assert search("marine", b)[0].hz() == .Some(156_800_000)
+    assert search("walkies", b)[0].hz() == .Some(462_562_500)
+    assert search("pmr", b)[0] == Hit.Band { home: 446_006_250, label: "Band PMR446 · 446.00625 MHz" }
+    assert search("PMR446", b)[0].hz() == .Some(446_006_250)
+}
+
+test "every core command is found by its words" {
+    let b = morcego.book.Book {}
+    for (needle, command, label) in [
+        ("watch", Command.WatchSky, "Watch Sky"),
+        ("find", Command.FindStations, "Find Stations"),
+        ("library", Command.OpenLibrary, "Open Library"),
+        ("settings", Command.Settings, "Settings"),
+        ("waterfall", Command.PauseWaterfall, "Pause Waterfall"),
+        ("dongle", Command.Sleep, "Sleep & Release Dongle"),
+        ("demo", Command.DemoAir, "Play Demo Air"),
+        ("inspector", Command.Inspector, "Show Inspector"),
+        ("echo", Command.EchoSweep, "Echo Sweep"),
+    ] {
+        let hits = search(needle, b)
+        assert hits[0] == Hit.Command { command, label: label.clone() }
+    }
+    assert search("", b).len() == 9
+    assert search("", b).all({ h => h is .Command { .. } })
+}
+
+test "a leading > looks only at commands" {
+    let b = sample()
+    let sky = search(">watch", b)
+    assert sky.len() == 1 && sky[0] == Hit.Command { command: Command.WatchSky, label: "Watch Sky" }
+    let all = search(">", b)
+    assert all.len() == 9 && all.all({ h => h is .Command { .. } })
+    // Even a frequency or a station name is ignored behind >.
+    let zero = search(">88.9", b)
+    assert zero.is_empty()
+    let stations = search(">nossa", b)
+    assert stations.is_empty()
+    let spaced = search("  >  echo ", b)
+    assert spaced.len() == 1 && spaced[0].command() == .Some(Command.EchoSweep)
+}
+
+test "prefixes come before substrings, and in the sky the sky commands come first" {
+    let b = morcego.book.Book {}
+    b.call(88_900_000, "Sky Radio")
+    let hits = search("sky", b)
+    assert hits.len() == 2 && (hits[0] is .Station { hz: 88_900_000, .. }) && (hits[1] is .Command { command: Command.WatchSky, .. })
+    let radio = search("", b)
+    assert radio[0].command() == .Some(Command.WatchSky) && radio[1].command() == .Some(Command.FindStations)
+    let sky = search("", b, Context { sky: true })
+    assert sky[0].label() == "Return to Radio" && sky[1].label() == "Refit All Aircraft"
+    assert sky.all({ h => h.command() != .Some(Command.EchoSweep) && h.command() != .Some(Command.PauseWaterfall) })
+}
+
+test "command search offers the right action and accepts the original query too" {
+    let b = morcego.book.Book {}
+    let ctx = Context { demo: true, paused: true, inspector: true, voice: true }
+    assert search("exit", b, ctx)[0].label() == "Exit Demo Air"
+    assert search("pause", b, ctx)[0].label() == "Resume Waterfall"
+    assert search("resume", b, ctx)[0].command() == .Some(Command.PauseWaterfall)
+    assert search("inspector", b, ctx)[0].label() == "Hide Inspector"
+    assert search("hunt", b, ctx)[0].label() == "Hunt Voices"
+    assert search("hunt", b, Context { hunting: true, scanning: true })[0].label() == "Stop Hunting"
+    assert search("sky", b, Context { sky: true })[0].label() == "Return to Radio"
+    assert search("wake", b, Context { asleep: true })[0].label() == "Wake Radio"
+    assert search("find", b, Context { asleep: true }).is_empty()
+    assert search("find", b, Context { raw: true }).is_empty()
+    assert search("find", b, Context { scanning: true }).is_empty()
+}
+
+test "the hit accessors read what each hit is" {
+    assert (Hit.Tune { hz: 88_900_000, label: "x" }).hz() == .Some(88_900_000)
+    assert (Hit.Station { hz: 95_000_000, label: "y" }).hz() == .Some(95_000_000)
+    assert (Hit.Band { home: 146_520_000, label: "z" }).hz() == .Some(146_520_000)
+    assert (Hit.Command { command: Command.Settings, label: "Settings" }).hz().is_none()
+    assert (Hit.Command { command: Command.Settings, label: "Settings" }).command() == .Some(Command.Settings)
+    assert (Hit.Station { hz: 95_000_000, label: "y" }).command().is_none()
+    assert (Hit.Tune { hz: 88_900_000, label: "x" }).kind() == "tune" && (Hit.Station { hz: 1, label: "x" }).kind() == "station"
+    assert (Hit.Band { home: 1, label: "x" }).kind() == "band" && (Hit.Command { command: Command.Sleep, label: "x" }).kind() == "command"
+}
+
+test "moving wraps, and choosing with nothing there does nothing" {
+    let o = Omni {}
+    o.show(ui.NO_KEY, morcego.book.Book {})
+    assert o.open && o.hits.len() == 9 && o.picked == 0
+    o.nudge(1)
+    assert o.picked == 1
+    o.nudge(-1)
+    assert o.picked == 0
+    o.nudge(-1)
+    assert o.picked == 8
+    o.nudge(1)
+    assert o.picked == 0
+    assert o.choose()
+    assert !o.open && o.hits.is_empty()
+    assert o.take() == .Some(Hit.Command { command: Command.WatchSky, label: "Watch Sky" })
+    assert o.take().is_none()
+    // Empty query with > and nonsense leaves nothing to choose.
+    o.show(ui.NO_KEY, morcego.book.Book {})
+    o.query = ">zzz"
+    o.sync(morcego.book.Book {})
+    assert o.hits.is_empty() && !o.choose() && o.open
+    o.query = ""
+    o.sync(morcego.book.Book {})
+    assert o.hits.len() == 9
+}
+
+@derive(Eq)
+priv enum HostMsg {
+    FocusBack,
+    Base
+    Omni { msg: Msg }
+}
+
+priv struct Demo {
+    omni: Omni = Omni {}
+    book: morcego.book.Book = sample()
+    base: u64 = 0
+    executed: Vec<Hit> = []
+}
+
+priv struct Rig { demo: Demo, scene: ui.Scene<HostMsg>, shell: ui.FakeShell }
+
+priv fn demo_draw(d: Demo, mut v: ui.View<HostMsg>) {
+    let look = morcego.paint.look(false, .None)
+    let root = v.style(ui.Style { bg: .Some(ui.Color.from_rgb(look.ground, 1.0)) })
+    v.col("frame", ui.Box { w: .Fill, h: .Fill, style: root }, |mut v| {
+        v.button("back", "Back", .FocusBack)
+        v.key(.Char { ch: 'x' }, ui.Mods {}, .Base)
+        if d.omni.open {
+            v.scope("omni", |move m: Msg| -> HostMsg { .Omni { msg: move m } }, |mut v| {
+                draw(mut v, d.omni, look)
+            })
+        }
+    })
+}
+
+priv fn demo_on(mut d: Demo, move m: HostMsg, move cmds: ui.Cmds<HostMsg>) -> ui.Cmds<HostMsg> {
+    match m {
+        .FocusBack => cmds.focus(back_id()),
+        .Base => d.base += 1,
+        .Omni { msg } => {
+            d.omni.on(move msg, d.book, mut cmds)
+            if d.omni.take() is .Some(hit) { d.executed.push(hit) }
+        }
+    }
+    cmds
+}
+
+priv fn rig() -> Rig {
+    let r = Rig { demo: Demo {}, scene: ui.Scene.open<HostMsg>(256, W, H), shell: ui.FakeShell {} }
+    r.settle()
+    r
+}
+
+priv fn Rig.settle(mut r: Rig) {
+    r.scene.invalidate()
+    let _ = r.scene.step_with(r.demo, mut r.shell, ui.OutlineText {}, demo_draw)
+}
+
+priv fn Rig.input(mut r: Rig, i: ui.Input) {
+    r.scene.input_with(mut r.demo, i, demo_draw, demo_on)
+    r.settle()
+}
+
+priv fn Rig.dispatch(mut r: Rig, move m: HostMsg) {
+    ui.dispatch_with(mut r.scene, mut r.demo, move m, demo_draw, demo_on)
+    r.settle()
+}
+
+test "the palette focuses its field, filters with arrows and return, and escapes back to where it was" {
+    let r = rig()
+    r.dispatch(.FocusBack)
+    assert r.scene.focused() == back_id()
+    r.dispatch(.Omni { msg: .Open { from: back_id() } })
+    assert r.demo.omni.open && r.scene.focused() == field_id()
+    assert r.demo.omni.hits.len() == 9
+    // The field holds the query, and a frequency jumps to the top.
+    r.input(.Commit { text: "88.9" })
+    assert r.demo.omni.query == "88.9" && r.scene.focused() == field_id()
+    assert r.demo.omni.hits[0] == Hit.Tune { hz: 88_900_000, label: "Tune 88.9 MHz · FM" }
+    assert r.demo.omni.hits.len() > 1 && (r.demo.omni.hits[1] is .Station { hz: 88_900_000, .. })
+    // Down and up move the selection even while the field has focus.
+    r.input(.Key { key: .Down })
+    assert r.demo.omni.picked == 1
+    r.input(.Key { key: .Up })
+    assert r.demo.omni.picked == 0
+    r.input(.Key { key: .Up })
+    assert r.demo.omni.picked == r.demo.omni.hits.len() - 1
+    r.input(.Key { key: .Down })
+    assert r.demo.omni.picked == 0
+    // Return runs the chosen hit, closes, and gives focus back.
+    r.input(.Key { key: .Enter })
+    assert !r.demo.omni.open && r.scene.focused() == back_id()
+    assert r.demo.executed.len() == 1 && r.demo.executed[0] == Hit.Tune { hz: 88_900_000, label: "Tune 88.9 MHz · FM" }
+    assert r.demo.omni.take().is_none()
+}
+
+test "escape dismisses the palette without running anything, and restores focus" {
+    let r = rig()
+    r.dispatch(.FocusBack)
+    r.dispatch(.Omni { msg: .Open { from: back_id() } })
+    r.input(.Commit { text: "watch" })
+    assert r.demo.omni.hits[0] == Hit.Command { command: Command.WatchSky, label: "Watch Sky" }
+    r.input(.Key { key: .Escape })
+    assert !r.demo.omni.open && r.scene.focused() == back_id()
+    assert r.demo.executed.is_empty()
+    assert r.demo.omni.query.is_empty()
+    // Clicking a row chooses it at once.
+    r.dispatch(.Omni { msg: .Open { from: back_id() } })
+    r.input(.Commit { text: "sky" })
+    r.dispatch(.Omni { msg: .Pick { ix: 0 } })
+    assert !r.demo.omni.open && r.scene.focused() == back_id()
+    assert r.demo.executed.len() == 1 && r.demo.executed[0] == Hit.Command { command: Command.WatchSky, label: "Watch Sky" }
+}
+
+test "while the palette is open the radio's keys are blocked, and the field takes the letters" {
+    let r = rig()
+    r.dispatch(.FocusBack)
+    r.dispatch(.Omni { msg: .Open { from: back_id() } })
+    r.input(.Key { key: .Char { ch: 'x' } })
+    assert r.demo.base == 0 && r.demo.omni.query == "x"
+    r.input(.Key { key: .Escape })
+    assert r.demo.executed.is_empty()
+    r.dispatch(.FocusBack)
+    r.input(.Key { key: .Char { ch: 'x' } })
+    assert r.demo.base == 1
+}
+
+test "the row window keeps the picked hit visible and handles empty lists" {
+    assert palette_window(0, 9) == (0, 8)
+    assert palette_window(7, 9) == (0, 8)
+    assert palette_window(8, 9) == (1, 9)
+    assert palette_window(5, 6) == (0, 6)
+    assert palette_window(0, 0) == (0, 0)
+    assert palette_window(99, 12) == (4, 12)
+}
+
+test "the palette renders full, scrolled and empty states while keeping its keys" {
+    let r = rig()
+    r.dispatch(.FocusBack)
+    r.dispatch(.Omni { msg: .Open { from: back_id() } })
+    // Nine commands: wrapping up to the last one scrolls the visible window by one row.
+    r.input(.Key { key: .Up })
+    assert r.demo.omni.picked == 8
+    assert palette_window(r.demo.omni.picked, r.demo.omni.hits.len()) == (1, 9)
+    // A query with no matches shows the empty state and ignores Return.
+    r.input(.Commit { text: ">zzz" })
+    assert r.demo.omni.hits.is_empty() && r.demo.omni.open && r.scene.focused() == field_id()
+    r.input(.Key { key: .Enter })
+    assert r.demo.omni.open && r.demo.executed.is_empty()
+    // Escape still closes and returns focus.
+    r.input(.Key { key: .Escape })
+    assert !r.demo.omni.open && r.scene.focused() == back_id()
+}

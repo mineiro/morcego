@@ -1,0 +1,129 @@
+/// Receiver toolbar and replay deck. These share the same actions as the menu and keyboard.
+namespace morcego.screen
+
+priv const TOOLBAR_H: f32 = 52.0
+
+priv fn toolbar(a: morcego.app.App, g: Icons, mut v: ui.View<morcego.app.Msg>) {
+    let w = stage_width(a, v.vp().w)
+    let folded = sidebar_width(a, v.vp().w) == 0.0
+    let narrow = w < 760.0
+    let normal = action_style(a, mut v, false)
+    let selected = action_style(a, mut v, true)
+    let name = v.style(ui.Style { color: .Some(ui.Color.from_rgb(a.look.ink, 1.0)), font: font(16.0, ui.FACE_SEMIBOLD) })
+    let quiet = v.style(ui.Style { color: .Some(ui.Color.from_rgb(a.look.dim, 1.0)), font: font(13.0, ui.FACE_REGULAR) })
+    let label = v.style(ui.Style {
+        color: .Some(ui.Color.from_rgb(a.look.dim, 1.0)), hover_bg: .Some(lift(a, 0.10)), radius: 6.0,
+        font: ui.Font { align: .Center, ..font(13.0, ui.FACE_MEDIUM) },
+    })
+    let rule = line_style(a, mut v)
+    let pad = ui.Insets { left: if folded { 84.0 } else { 22.0 }, top: 5.0, right: 14.0, bottom: 0.0 }
+    v.row("toolbar", ui.Box { h: .Fixed(TOOLBAR_H - 1.0), pad, align: .Center, gap: 5.0 }) { mut v =>
+        if folded {
+            tool(a, mut v, "expand", g.sidebar, "", "Show Sidebar, Command B", 32.0, normal, .Sidebar { compact: !sidebar_fits(a, v.vp().w) })
+        }
+        v.text("page", if a.state.sky { "Sky" } else { "Receiver" }, name)
+        v.text("divider", " / ", quiet)
+        let band = morcego.dial.of(a.station_hz)
+        if a.state.sky { v.text("band", "ADS-B", quiet) }
+        else {
+            let title = if band is .Fm && !narrow { "FM broadcast" } else { band.name() }
+            v.button_box("band", "$title  ⌄", .Fixed(if narrow { 82.0 } else { 122.0 }), .Fixed(32.0), label, .Bands)
+            v.describe(0, "$title, choose a band")
+        }
+        v.spacer("gap", .Fill, .Hug)
+        if folded { tool(a, mut v, "jump", g.search, "", "Search, Command K", 30.0, normal, .Jump) }
+        if a.state.sky {
+            tool(a, mut v, "home", g.radio, if a.chart.placing_home { "Cancel" } else { "Set home" }, if a.chart.placing_home { "Cancel antenna placement" } else { "Set antenna home, H" }, 96.0, if a.chart.placing_home { selected } else { normal }, .Perch)
+            tool(a, mut v, "all", g.scan, "Fit all", "Fit all aircraft, F", 74.0, normal, .Find)
+        } else if a.state.playing {
+            if a.state.showing.is_none() && (!a.state.scanning || a.state.hunting) {
+                let scan = if a.state.hunting { "Stop" } else if band.speaks() { "Hunt" } else { "Scan" }
+                tool(a, mut v, "scan", g.scan, scan, "$scan, F", 68.0, normal, .Find)
+            }
+            tool(a, mut v, "controls", g.controls, if narrow { "" } else { "Controls" }, "Receiver controls, G", if narrow { 32.0 } else { 96.0 }, if a.chosen().is_some() { selected } else { normal }, .Knobs)
+        }
+        v.rect("rule", ui.Box { w: .Fixed(1.0), h: .Fixed(18.0), style: rule })
+        tool(a, mut v, "inspector", g.inspector, "", "Toggle inspector", 32.0, if a.inspector { selected } else { normal }, .Inspect)
+        toggle(mut v, a, .Inspector)
+        v.button_box("mini", if narrow { "Mini" } else { "Mini player" }, .Fixed(if narrow { 56.0 } else { 102.0 }), .Fixed(32.0), label, .Mini)
+        v.describe(0, "Open mini player and show Morcego in menu bar")
+        v.button_box("more", "•••", .Fixed(38.0), .Fixed(32.0), label, .More)
+        v.describe(0, "Commands and keyboard shortcuts")
+    }
+    v.rect("rule", ui.Box { h: .Fixed(1.0), style: rule })
+}
+
+/// Deck padding 44, seven gaps of 5, previous/mute/next 96, status 70, record 122.
+pub fn trace_width(w: f32) -> f32 {
+    std.f32.max(40.0, w - 367.0 - (if w >= 800.0 { 178.0 } else { 72.0 }))
+}
+
+/// Both the main deck and the mini player use this timeline and input mapping.
+pub fn history(a: morcego.app.App, trace: ui.ImageId, mut v: ui.View<morcego.app.Msg>, width: f32) {
+    let marker = v.style(ui.Style { bg: .Some(ui.Color.from_rgb(a.look.accent, 1.0)), overlay: true, blocks_input: false })
+    v.stack("history", ui.Box { w: .Fixed(width), h: .Fixed(30.0) }) { mut v =>
+        v.image("trace", ui.Size { w: width, h: 30.0 }, trace)
+        v.decorative()
+        let left = a.history_position() * (width - 2.0)
+        v.col("position", ui.Box { h: .Fill, pad: ui.Insets { left, right: 0.0, top: 0.0, bottom: 0.0 } }) { mut v =>
+            v.rect("mark", ui.Box { w: .Fixed(1.5), h: .Fill, style: marker })
+        }
+    }
+    if a.can_seek() {
+        v.on_input({ (move e: ui.InputEvent) -> ui.Reply<morcego.app.Msg> => {
+            let x = if e.x >= e.rect.w - 2.0 { 1.0f32 } else { std.f32.max(e.x / e.rect.w, 0.0) }
+            match e.kind {
+                .Down { button: .Left, .. } => .Send(.Seek { fraction: x }),
+                .Move => if a.seeking { .Send(.Seek { fraction: x }) } else { .Pass },
+                .Up { .. } | .Cancel | .Leave => if a.seeking { .Send(.EndSeek) } else { .Pass },
+                _ => .Pass,
+            }
+        } })
+    }
+    v.describe(0, morcego.a11y.history_label(a))
+}
+
+priv fn transport(a: morcego.app.App, art: Art, mut v: ui.View<morcego.app.Msg>) {
+    let g = art.icons
+    let w = stage_width(a, v.vp().w)
+    let wide = w >= 800.0
+    let normal = action_style(a, mut v, false)
+    let selected = action_style(a, mut v, true)
+    let deck = v.style(ui.Style {
+        bg: .Some(lift(a, 0.067)), border_w: 1.0, border: .Some(lift(a, if a.look.high_contrast { 0.48 } else { 0.145 })), radius: 11.0,
+    })
+    let center = v.style(ui.Style { bg: .Some(ui.Color.from_rgb(a.look.ink, 1.0)), hover_bg: .Some(lift(a, 0.78)), radius: 18.0 })
+    let replaying = a.echo.is_some() || a.state.echo.is_some()
+    let recording = a.state.taping.is_some()
+    v.row("foot", ui.Box { h: .Fixed(FOOT_H), align: .Center, pad: ui.Insets { left: 12.0, right: 12.0, top: 0.0, bottom: 6.0 } }) { mut v =>
+        v.row("deck", ui.Box { h: .Fixed(48.0), align: .Center, gap: 5.0, pad: ui.Insets.xy(10.0, 0.0), style: deck }) { mut v =>
+            if !a.state.playing {
+                if !a.deaf() { tool(a, mut v, "wake", g.power, "Listen", "Wake receiver", 86.0, normal, .Mute) }
+                tool(a, mut v, "demo", g.radio, "Demo Air", "Play Demo Air", 102.0, normal, .Demo)
+                tool(a, mut v, "files", g.library, "Recordings", "Open recordings", 122.0, normal, .Browse)
+                v.spacer("gap", .Fill, .Hug)
+                tool(a, mut v, "settings", g.gear, "Settings", "Open Settings", 100.0, normal, .Settings)
+                return
+            }
+            tool(a, mut v, "previous", g.previous, "", "Previous station, Shift left", 30.0, normal, .Leap { up: false })
+            let muted = a.state.silenced()
+            tool(a, mut v, "mute", if muted { g.muted } else { g.speaker }, "", if muted { "Unmute, Space" } else { "Mute, Space" }, 36.0, center, .Mute)
+            toggle(mut v, a, .Mute)
+            tool(a, mut v, "next", g.next, "", "Next station, Shift right", 30.0, normal, .Leap { up: true })
+            let paused = a.paused_fall
+            tool(a, mut v, "freeze", if paused { g.play } else { g.pause }, if !wide { "" } else if paused { "Resume" } else { "Freeze" }, if paused { "Resume waterfall, W" } else { "Freeze waterfall, W" }, if wide { 90.0 } else { 36.0 }, if paused { selected } else { normal }, .PauseFall)
+            if !a.state.scanning {
+                tool(a, mut v, "replay", g.replay, if !wide { "" } else if replaying { "Live" } else { "Replay" }, if replaying { "Return to live" } else { "Replay, R" }, if wide { 88.0 } else { 36.0 }, if replaying { selected } else { normal }, if replaying { .Live } else { .LatchReplay })
+            } else { v.spacer("busy", .Fixed(if wide { 88.0 } else { 36.0 }), .Hug) }
+            history(a, art.trace, mut v, trace_width(w))
+            let live = v.style(ui.Style { color: .Some(ui.Color.from_rgb(if replaying { a.look.accent_text } else { a.look.ink }, 1.0)), font: font(12.0, ui.FACE_MEDIUM) })
+            v.row("status", ui.Box { w: .Fixed(70.0), h: .Fixed(32.0), gap: 6.0, align: .Center, justify: .Center, style: if replaying { selected } else { normal } }) { mut v =>
+                if replaying { v.on_click(.Live); v.describe(0, "Return to live") }
+                let color = if replaying { a.look.accent } else if a.look.day { 0x087844 } else { 0x64D698 }
+                v.rect("dot", ui.Box { w: .Fixed(6.0), h: .Fixed(6.0), style: v.style(ui.Style { bg: .Some(ui.Color.from_rgb(color, 1.0)), radius: 3.0 }) })
+                v.text("text", if replaying { "Go live" } else if a.state.showing.is_some() { "File" } else if a.state.scanning { "Scan" } else if a.state.demo { "Demo" } else { "Live" }, live)
+            }
+            tool(a, mut v, "record", g.record, if recording { "Save WAV" } else { "Record −8s" }, if recording { "Stop and save WAV, S" } else { "Record including the previous eight seconds, S" }, 122.0, selected, .Tape)
+        }
+    }
+}

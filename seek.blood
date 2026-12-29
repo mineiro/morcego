@@ -1,0 +1,53 @@
+/// Transport scrubbing across the radio's last 8 seconds, in the same units as replay.
+namespace morcego.app
+
+/// Clamps a fraction to the playback cursor, newest at 1.0, and returns how many samples behind live it is.
+priv fn history_behind(fraction: f32) -> u64 {
+    let raw = (1.0 - fraction.to_f64()) * morcego.past.LONGEST.to_f64()
+    std.num.min(std.f64.clamp(raw, 0.0, morcego.past.LONGEST.to_f64()).round().to_u64(), morcego.past.LONGEST)
+}
+
+/// Where the history cursor stands from 0 to 1: 1.0 is live and 0.0 is the oldest saved sample.
+pub fn App.history_position(a: App) -> f32 {
+    let echo: Option<morcego.wire.Echo> = if a.echo is .Some(e) {
+        .Some(e)
+    } else if a.outbox.any({ r => (r is .Live) || (r is .ReleaseReplay) }) {
+        .None
+    } else {
+        a.state.echo
+    }
+    let .Some(e) = echo else { return 1.0 }
+    let behind = std.num.min(e.behind, morcego.past.LONGEST)
+    (1.0 - behind.to_f64() / morcego.past.LONGEST.to_f64()).to_f32()
+}
+
+pub fn App.can_seek(a: App) -> bool {
+    !(a.radio is .Off) && a.state.playing && !a.state.sky && !a.state.scanning &&
+        !a.state.hunting && a.state.showing.is_none() && a.station_hz != 0 &&
+        a.wanted_hz.is_none() && !a.slicing
+}
+
+/// Stay on the displayed channel when scrubbing a replay from elsewhere in the waterfall.
+pub fn App.seek_history(mut a: App, fraction: f32) {
+    if !(fraction >= 0.0 && fraction <= 1.0) { return }
+    if !a.can_seek() { return }
+    if fraction >= 1.0 {
+        a.go_live()
+        return
+    }
+    let behind = std.num.min(history_behind(fraction), a.received)
+    if behind == 0 {
+        a.go_live()
+        return
+    }
+    let e = morcego.wire.Echo { station_hz: a.here_hz(), behind }
+    if a.slice is .Some(s) {
+        // The loop and a moving replay can share a starting offset. The helper still
+        // needs a new Replay request to leave the loop.
+        if s.station_hz == e.station_hz && s.behind_from == e.behind { a.echo = .None }
+        a.slice = .None
+    }
+    a.recall(e)
+    a.echo_latched = true
+    a.dirty = true
+}

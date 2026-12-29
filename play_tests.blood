@@ -30,6 +30,73 @@ test "the correction is never large enough to hear" {
     for _ in 0..1000 { assert pace.speed(65_536) <= 1.005 }
 }
 
+test "gain ramps mute and unmute without a step and settle in ten milliseconds" {
+    let ramp = Ramp {}
+    let worst: f32 = 0.0
+    let was: f32 = 0.0
+    let half: f32 = 0.0
+    // Two blocks audible, two muted, then audible again. One block is exactly 10 ms.
+    for turn in 0..6 {
+        let next: Vec<f32> = Vec.filled(480 * 2, 1.0)
+        ramp.apply(mut next, turn < 2 || turn >= 4)
+        if turn == 2 { half = next[240 * 2] }
+        for x in next {
+            let jump = (x - was).abs()
+            if jump > worst { worst = jump }
+            was = x
+        }
+        let end = next[next.len() - 1]
+        if turn == 1 || turn == 4 || turn == 5 { assert end == 1.0 }
+        if turn == 2 || turn == 3 { assert end == 0.0 }
+    }
+    // The largest sample-to-sample step is the ramp itself, never a click.
+    assert worst <= 0.005
+    // Halfway through the mute the gain is halfway down (raised cosine: 0.5), not a hard cut.
+    assert (half - 0.5).abs() < 0.01
+}
+
+test "a gain ramp reverses mid-fade and respects its rate" {
+    let ramp = Ramp {}
+    let first: Vec<f32> = Vec.filled(240 * 2, 1.0)
+    ramp.apply(mut first, true)
+    let held = first[first.len() - 1]
+    assert held > 0.4 && held < 0.6
+    // Turning back mid-flight continues from where it is and reaches exact silence.
+    let back: Vec<f32> = Vec.filled(240 * 2, 1.0)
+    ramp.apply(mut back, false)
+    assert back[back.len() - 1] == 0.0
+    let jump = (back[0] - held).abs()
+    assert jump <= 0.005
+    // At 24 kHz, 10 ms is 240 frames, and the end is exactly full volume again.
+    let fast: Vec<f32> = Vec.filled(240 * 2, 0.75)
+    ramp.apply(mut fast, true, 24_000)
+    assert fast[fast.len() - 2] == 0.75 && fast[fast.len() - 1] == 0.75
+    // Once muted, the ramp really is silent, so leftovers cannot leak into a scan or retune.
+    let silent: Vec<f32> = Vec.filled(600 * 2, 0.9)
+    ramp.apply(mut silent, false)
+    let gone: u64 = 480 * 2
+    for i in gone..silent.len() { assert silent[i] == 0.0 }
+}
+
+test "the clip meter smooths blocks, trips at 0.2% and clears only at 0.05%" {
+    // Under the limit, however long it runs.
+    let low = Clip {}
+    for _ in 0..100u64 { assert !low.add(0.001) }
+    assert !low.over
+    // One block with 5% clipped takes the meter 15% of the way up, past 0.2%.
+    let c = Clip {}
+    assert c.add(0.05) && c.over && (c.share - 0.0075).abs() < 1.0e-12
+    // Between the two limits it holds its state and announces nothing.
+    for _ in 0..50u64 { assert !c.add(0.001) }
+    assert c.over
+    // Clean blocks decay it smoothly until it falls through 0.05%, once.
+    let clears: u64 = 0
+    for _ in 0..100u64 { if c.add(0.0) { clears += 1 } }
+    assert clears == 1 && !c.over && c.share < CLIPPED_CLEAR
+    // Coming back up has to cross 0.2% again.
+    assert c.add(0.05) && c.over
+}
+
 test "the dongle stays put for stations it already hears well" {
     assert centre_for(98_300_000, 98_000_000) == 98_000_000
     assert centre_for(97_200_000, 98_000_000) == 98_000_000
@@ -81,6 +148,26 @@ test "playing follows the desk until it wants silence, then closes everything" {
     assert got.ok && got.heard > 0 && desk.now.frames == got.heard
     assert desk.now.station_hz == 104_000_000 && desk.now.centre_hz == 103_700_000
     assert got.radio == (1, 1) && got.speaker == (1, 1)
+}
+
+test "starting and saving a raw pre-roll in the last block before Sky finishes both exports" {
+    let desk = morcego.desk.Desk.new()
+    let id = desk.join()
+    request(mut desk, id, .Hello { protocol: morcego.wire.PROTOCOL, name: "window" })
+    let turns = std.cell.Cell.new<u64>(0)
+    let got = rehearse(morcego.radio.Fault.None, false, mut desk) { mut d =>
+        turns.set(turns.get() + 1)
+        if turns.get() == 30 {
+            request(mut d, id, .Keep { on: true })
+            request(mut d, id, .Keep { on: false })
+            request(mut d, id, .Slice { station_hz: 98_000_000, behind_from: 65_536, behind_to: 32_768, at: 0, looping: false })
+            request(mut d, id, .Sky { on: true, station_hz: 98_000_000 })
+        }
+        if turns.get() > 30 { d.want = .None }
+    }
+    assert got.ok && desk.sky && desk.swap && desk.keep.is_none()
+    assert desk.can.ending && desk.can.taken > 0 && desk.can.taken == desk.can.before
+    assert desk.sliced is .Some(s) && s.trouble.is_empty() && !s.sound.is_empty()
 }
 
 test "a failure anywhere still closes what was opened" {
@@ -181,6 +268,59 @@ priv layer morcego.speaker.Speaker.Ear(pitch: view std.cell.Cell<u64>, least: vi
 }
 
 priv fn about(pitch: u64, hz: u64) -> bool { pitch + 100 > hz && pitch < hz + 100 }
+
+test "a delayed slice repeats both ends and exports precisely the same audio after the ring moves on" {
+    let desk = morcego.desk.Desk.new()
+    let turn = std.cell.Cell.new<u64>(0)
+    let sent = std.cell.Cell.new<u64>(0)
+    let pitch = std.cell.Cell.new<u64>(0)
+    let least = std.cell.Cell.new<u64>(100_000)
+    let first = morcego.desk.Want { device: 0, station_hz: 98_000_000, gain: .Auto, deemphasis_us: 75, muted: false }
+    desk.want = .Some(first)
+    // The line was read at block 70. The chosen blocks 58..66 straddle the change at 1 s.
+    let job = morcego.desk.SliceJob { at: 70 * 32_768, looping: false, station_hz: first.station_hz, behind_from: 12 * 32_768, behind_to: 4 * 32_768 }
+    provide { morcego.radio.Radio.Whistles(sent), morcego.speaker.Speaker.Ear(pitch, least) } {
+        play(mut desk, first) { mut d =>
+            turn.set(turn.get() + 1)
+            let t = turn.get()
+            if t == 90 { d.slice = .Some(job) }
+            if t == 91 {
+                let .Some(original) = d.sliced else { assert false; return }
+                assert original.trouble.is_empty() && original.sound.len() == 8 * 768 * 2
+                // Use the tape as the reference PCM for the eventual WAV.
+                d.tape.cut()
+                d.tape.start("reference")
+                d.tape.push(original.sound)
+                d.tape.stop()
+                d.sliced = .None
+                d.slice = .Some(morcego.desk.SliceJob { looping: true, ..job })
+                d.echo = .Some(morcego.wire.Echo { station_hz: job.station_hz, behind: job.behind_from })
+                d.looping = true
+                d.changed = true
+            }
+            if t > 91 && t <= 570 {
+                let block = (t - 92) % 8
+                if block == 1 { assert about(pitch.get(), 1_000) }
+                if block == 6 { assert about(pitch.get(), 3_000) }
+            }
+            if t == 570 { d.slice = .Some(job) }
+            if t == 571 {
+                assert d.sliced is .Some(saved) && saved.trouble.is_empty()
+                d.echo = .None
+                d.looping = false
+                d.changed = true
+            }
+            if t == 574 { assert about(pitch.get(), 3_000); d.want = .None }
+        }?
+    }
+    let .Some(saved) = desk.sliced else { assert false; return }
+    provide { std.sys.MemFs, std.sys.Clock.Live } {
+        let wav = morcego.tape.save(saved.sound, "selection", "/music")
+        let bytes = std.sys.Fs.read(wav.path)?
+        assert bytes.slice(44, bytes.len()) == desk.tape.fresh
+    }
+    assert least.get() > 700
+}
 
 test "a replay is the right moment of the right station, and the present comes back after it" {
     let desk = morcego.desk.Desk.new()
@@ -402,14 +542,38 @@ test "several stations fit around a centre that is clear of all of them" {
     assert (98_300_000 - c.to_i64()).abs() >= 200_000 && (98_000_000 - c.to_i64()).abs() >= 200_000
 }
 
-test "the lowest station comes from the left and the highest from the right" {
-    let all: Vec<u32> = [462_600_000, 462_562_500, 462_700_000]
-    let (l, r) = placed(all, 462_562_500)
-    assert l > r * 4.0
-    let (ml, mr) = placed(all, 462_600_000)
-    assert (ml - mr).abs() < 0.001
-    let (hl, hr) = placed(all, 462_700_000)
-    assert hr > hl * 4.0
+test "creation order fixes azimuth slots and adding an ear never moves the others" {
+    let table: [f32; 8] = [0.0, -45.0, 45.0, -25.0, 25.0, -60.0, 60.0, -12.0]
+    for slot in 0..8u64 {
+        assert (azimuth(slot) - table[slot]).abs() < 0.001
+        assert azimuth(slot) >= -SLOT_LIMIT && azimuth(slot) <= SLOT_LIMIT
+    }
+    let (center_l, center_r) = placed(0, 1.0)
+    assert (center_l - center_r).abs() < 0.001
+    assert (center_l * center_l + center_r * center_r - 1.0).abs() < 0.001
+    let (l1, r1) = placed(1, 1.0)
+    let (l2, r2) = placed(2, 1.0)
+    assert l1 > r1 * 2.0 && r2 > l2 * 2.0
+    let (l3, r3) = placed(3, 1.0)
+    assert l3 > r3 && l3 < l1
+    let (l5, r5) = placed(5, 1.0)
+    assert l5 > r5 && l5 > l3
+    // Even-power at every slot, and the same gains no matter what other ears exist.
+    for slot in 0..8u64 {
+        let (l, r) = placed(slot, 1.0)
+        assert (l * l + r * r - 1.0).abs() < 0.001
+    }
+}
+
+test "secondary voice ears duck 6 dB while the lead voice is open" {
+    let other = Channel { secondary: true, voice: true, active: true }
+    let full = other.level(false, 2)
+    let half = other.level(true, 2)
+    assert (half / full - DUCK).abs() < 0.001
+    // Music, silent ears and the lead itself are not ducked.
+    for c in [Channel { voice: false, ..other }, Channel { active: false, ..other }, Channel { secondary: false, ..other }] {
+        assert (c.level(true, 2) - c.level(false, 2)).abs() < 0.001
+    }
 }
 
 /// Speakers that notice the pitch on each side.
@@ -430,7 +594,92 @@ priv layer morcego.speaker.Speaker.Ears(left: view std.cell.Cell<u64>, right: vi
     fn close(move out: morcego.speaker.Output) { let morcego.speaker.Output { .. } = out }
 }
 
-test "an ear stays on one station while the other plays, each on its side, and changing places breaks nothing" {
+/// A dongle whose ADC clips on high gain and is clean on low gain. The samples are a quiet ramp,
+/// so the receiver stays out of the way.
+priv layer morcego.radio.Radio.Clippy(sent: view std.cell.Cell<u64>, hot: view std.cell.Cell<bool>): morcego.radio.Radio {
+    fn list() -> Vec<morcego.radio.Info> { [] }
+    fn open(_index: u32) -> morcego.radio.Device { morcego.radio.Device { handle: 1 } }
+    fn configure(_dev: morcego.radio.Device, want: morcego.radio.Settings) -> morcego.radio.Tuned {
+        hot.set(over_gain(want.gain))
+        morcego.radio.Tuned { freq_hz: want.freq_hz, rate_hz: want.rate_hz, gain: want.gain }
+    }
+    fn tune(_dev: morcego.radio.Device, freq_hz: u32) -> u32 { freq_hz }
+    fn set_gain(_dev: morcego.radio.Device, want: morcego.radio.Gain) -> morcego.radio.Gain {
+        hot.set(over_gain(want))
+        want
+    }
+    fn start(_dev: morcego.radio.Device) -> morcego.radio.Stream { morcego.radio.Stream { handle: 1 } }
+    fn take(_stream: morcego.radio.Stream, mut into: [u8]) -> u64 {
+        let at = sent.get()
+        let on = hot.get()
+        for i in 0..into.len() {
+            let clip = on && (i + at) % 20 == 0
+            into[i] = if clip { if (i + at) % 40 == 0 { 0 } else { 255 } } else { (122 + (i + at) % 11).to_u8() }
+        }
+        sent.set(at + into.len())
+        into.len()
+    }
+    fn dropped(_stream: morcego.radio.Stream) -> u64 { 0 }
+    fn stop(move stream: morcego.radio.Stream) { let morcego.radio.Stream { .. } = stream }
+    fn close(move dev: morcego.radio.Device) { let morcego.radio.Device { .. } = dev }
+}
+
+priv fn over_gain(g: morcego.radio.Gain) -> bool { match g { .Tenths(t) => t > 200, .Auto => false } }
+
+test "a gain spike after the first second overloads, and lowering the gain clears it without chatter" {
+    let desk = morcego.desk.Desk.new()
+    let watcher = desk.join()
+    desk.receive(watcher, std.bytes.of_str(morcego.wire.encode(morcego.wire.Request.Hello { protocol: morcego.wire.PROTOCOL, name: "w" })))
+    desk.receive(watcher, std.bytes.of_str(morcego.wire.encode(morcego.wire.Request.Watch { on: true })))
+    let sent = std.cell.Cell.new<u64>(0)
+    let hot = std.cell.Cell.new<bool>(false)
+    let heard = std.cell.Cell.new<u64>(0)
+    let opens = std.cell.Cell.new<u64>(0)
+    let closes = std.cell.Cell.new<u64>(0)
+    let turn = std.cell.Cell.new<u64>(0)
+    let over_notified = std.cell.Cell.new<bool>(false)
+    let clear_notified = std.cell.Cell.new<bool>(false)
+    let flips = std.cell.Cell.new<u64>(0)
+    let was_over = std.cell.Cell.new<bool>(false)
+    let first = morcego.desk.Want { device: 0, station_hz: 98_000_000, gain: .Tenths(100), deemphasis_us: 75, muted: false }
+    desk.want = .Some(first)
+    provide { morcego.radio.Radio.Clippy(sent, hot), morcego.speaker.Speaker.Fake(false, heard, opens, closes) } {
+        play(mut desk, first) { mut d =>
+            turn.set(turn.get() + 1)
+            let t = turn.get()
+            let was = was_over.get()
+            let said = d.clients[0].output.to_str() ?? ""
+            d.clients[0].output.clear()
+            for line in said.lines() {
+                if line.contains(r#""overloaded":true"#) && !was { over_notified.set(true) }
+                if line.contains(r#""overloaded":false"#) && was { clear_notified.set(true) }
+            }
+            if d.now.overloaded != was { flips.set(flips.get() + 1) }
+            was_over.set(d.now.overloaded)
+            // 70 blocks is 1.1 seconds: the old one-second meter would already be frozen.
+            if t == 70 && d.want is .Some(w) {
+                assert !d.now.overloaded && d.now.clipped == 0.0
+                d.want = .Some(morcego.desk.Want { gain: .Tenths(300), ..w })
+                d.changed = true
+            }
+            if t == 82 && d.want is .Some(w) {
+                assert d.now.overloaded && d.now.clipped > 0.004
+                d.want = .Some(morcego.desk.Want { gain: .Tenths(100), ..w })
+                d.changed = true
+            }
+            if t == 130 { d.want = .None }
+        }?
+    }
+    // One State on the way up and one on the way down, despite dozens of blocks in between.
+    assert over_notified.get() && clear_notified.get() && flips.get() == 2
+    assert !desk.now.overloaded && desk.now.clipped <= CLIPPED_CLEAR
+}
+
+priv fn request(mut d: morcego.desk.Desk, id: u64, r: morcego.wire.Request) {
+    d.receive(id, std.bytes.of_str(morcego.wire.encode(r)))
+}
+
+test "an ear stays on one station while the other plays, and changing places breaks nothing" {
     let desk = morcego.desk.Desk.new()
     let turn = std.cell.Cell.new<u64>(0)
     let sent = std.cell.Cell.new<u64>(0)
@@ -440,30 +689,102 @@ test "an ear stays on one station while the other plays, each on its side, and c
     let good = std.cell.Cell.new<u64>(0)
     let first = morcego.desk.Want { device: 0, station_hz: 98_000_000, gain: .Auto, deemphasis_us: 75, muted: false }
     desk.want = .Some(first)
+    let id = desk.join()
+    request(mut desk, id, .Hello { protocol: morcego.wire.PROTOCOL, name: "window" })
+    // Like returning from Sky, the ear already exists before this stream opens.
+    request(mut desk, id, .Ear { station_hz: 97_400_000, on: true })
     provide { morcego.radio.Radio.Whistles(sent), morcego.speaker.Speaker.Ears(left, right, least) } {
         play(mut desk, first) { mut d =>
             turn.set(turn.get() + 1)
             let t = turn.get()
             let apart = about(left.get(), 2_000) && about(right.get(), 3_000)
             let ok = match t {
+                80 => apart,
                 89 => about(left.get(), 3_000) && about(right.get(), 3_000),
-                100 => apart && d.now.ears.len() == 1 && !d.now.ears[0].quiet,
+                // The ear in slot one dominates the left, the centred lead the right.
+                100 => apart && d.now.ears.len() == 1 && !d.now.ears[0].quiet && d.now.ears[0].slot == 1,
+                104 | 108 => about(left.get(), 2_000) && about(right.get(), 2_000),
                 // Right after changing places too.
                 112 | 113 | 119 => apart && d.now.station_hz == 97_400_000 && d.now.ears.len() == 2,
                 130 => about(left.get(), 2_000) && about(right.get(), 2_000),
                 _ => false,
             }
             if ok { good.set(good.get() + 1) }
-            if t == 90 { d.ears = [97_400_000] }
-            if t == 110 && d.want is .Some(w) {
-                d.ears = [97_400_000, 98_000_000]
-                d.want = .Some(morcego.desk.Want { station_hz: 97_400_000, ..w })
+            if t == 80 || t == 90 { request(mut d, id, .Ear { station_hz: 97_400_000, on: true, muted: .Some(t == 80) }) }
+            if t == 100 || t == 104 { request(mut d, id, .MuteLead { station_hz: 98_000_000, on: t == 100 }) }
+            if t == 104 || t == 108 { request(mut d, id, .Ear { station_hz: 97_400_000, on: true, solo: .Some(t == 104) }) }
+            if t == 110 {
+                request(mut d, id, .Ear { station_hz: 98_000_000, on: true })
+                request(mut d, id, .Tune { station_hz: 97_400_000 })
             }
-            if t == 120 { d.ears = [] }
-            if t == 90 || t == 110 || t == 120 { d.changed = true }
+            if t == 120 { request(mut d, id, .Alone) }
             if t == 132 { d.want = .None }
         }?
     }
-    assert good.get() == 6
+    assert good.get() == 9
     assert least.get() > 700
+}
+
+/// Records an FM station `offset` Hz from the centre, whistling `tone` Hz, into `past`.
+priv fn broadcast(mut past: morcego.past.Past, centre_hz: u32, station_hz: u32, samples: u64, tone: f64) {
+    let bytes: Vec<u8> = Vec.with_capacity(samples * morcego.iq.CU8_BYTES)
+    let offset = station_hz.to_f64() - centre_hz.to_f64()
+    let r = RATE.to_f64()
+    let turns: f64 = 0.0
+    for i in 0..samples {
+        let t = i.to_f64() / r
+        let audio = 0.6 * (std.f64.TAU * tone * t).sin() + 0.09 * (std.f64.TAU * 19_000.0 * t).sin()
+        turns = (turns + (offset + 75_000.0 * audio) / r).fract()
+        let (s, c) = (std.f64.TAU * turns).sin_cos()
+        bytes.push((127.5 + 40.0 * c).to_u8())
+        bytes.push((127.5 + 40.0 * s).to_u8())
+    }
+    past.push(bytes, centre_hz)
+}
+
+test "a past burst slices into sound and a valid non-empty wav in under 50 ms" {
+    provide { std.sys.MemFs, std.sys.Clock.Live } {
+        let total: u64 = 24_576
+        let past = morcego.past.Past.new()
+        broadcast(mut past, 98_000_000, 98_300_000, total, 1_000.0)
+        let want = morcego.desk.Want { device: 0, station_hz: 98_300_000, gain: .Auto, deemphasis_us: 75, muted: false }
+        let before = std.sys.Clock.now()
+        let sound = slice(past, want, 98_300_000, total, total / 4)?
+        let elapsed_ms = (std.sys.Clock.now() - before).to_f64() / 1.0e6
+        assert elapsed_ms < 50.0
+        // About 9 ms of 48 kHz stereo.
+        assert sound.len() > 600 && sound.len() < 1_000
+        let peak: f32 = 0.0
+        for x in sound { peak = std.f32.max(peak, x.abs()) }
+        assert peak > 0.05
+        // The burst is there, not silence.
+        let loud = sound.any({ x => x.abs() > 0.01 })
+        assert loud
+        let saved = morcego.tape.save(sound.clone(), "98.3 MHz slice", "/m/Morcego")
+        assert saved.trouble.is_empty() && saved.seconds > 0.006 && saved.seconds < 0.015
+        assert saved.path.starts_with("/m/Morcego/98.3 MHz slice ") && saved.path.ends_with(".wav")
+        let bytes = std.sys.Fs.read(saved.path)?
+        assert bytes.len() == 44 + sound.len() * 2 && bytes.len() > 44
+        assert bytes[0] == 82 && bytes[1] == 73 && bytes[2] == 70 && bytes[3] == 70
+        assert bytes[8] == 87 && bytes[9] == 65 && bytes[10] == 86 && bytes[11] == 69
+        assert bytes[36] == 100 && bytes[37] == 97 && bytes[38] == 116 && bytes[39] == 97
+        let body: u64 = bytes[40].to_u64() + bytes[41].to_u64() * 256 + bytes[42].to_u64() * 65_536 + bytes[43].to_u64() * 16_777_216
+        assert body == sound.len() * 2 && body > 0
+    }
+}
+
+test "a slice that is gone, backwards or crosses a retune is empty" {
+    let past = morcego.past.Past.new(1_024)
+    broadcast(mut past, 98_000_000, 98_300_000, 400, 1_000.0)
+    let want = morcego.desk.Want { device: 0, station_hz: 98_300_000, gain: .Auto, deemphasis_us: 75, muted: false }
+    assert slice(past, want, 98_300_000, 100, 400)?.is_empty()
+    // No station there before the dongle started.
+    assert slice(past, want, 98_300_000, 9_000, 800)?.is_empty()
+    // A different station, now from a retune inside the slice.
+    broadcast(mut past, 99_000_000, 99_300_000, 400, 1_000.0)
+    assert slice(past, want, 98_300_000, 800, 0)?.is_empty()
+    // A station outside what the dongle heard can't be sliced.
+    let near = morcego.past.Past.new(10_000)
+    broadcast(mut near, 98_000_000, 98_300_000, 400, 1_000.0)
+    assert (try slice(near, want, 5, 400, 0)) is .Err(morcego.fm.Error.OutOfBand)
 }

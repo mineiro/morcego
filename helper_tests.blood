@@ -48,7 +48,7 @@ test "a second client retunes what the first one hears, and the helper tidies up
                     saw == .Some(true)
                 }
             }
-            provide { morcego.raw.DiskSys, morcego.radio.Radio.Fake(morcego.radio.Fault.None, opens, closes, sent, running), morcego.speaker.Speaker.Fake(false, heard, sopens, scloses) } {
+            provide { morcego.radio.RtlSys, morcego.raw.DiskSys, morcego.radio.Radio.Fake(morcego.radio.Fault.None, opens, closes, sent, running), morcego.speaker.Speaker.Fake(false, heard, sopens, scloses) } {
                 ended = try run(Place { dir: dir.clone() }, 500_000_000)
             }
             went_well = std.tasks.Task.join_ok(move guest)

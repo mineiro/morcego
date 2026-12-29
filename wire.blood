@@ -4,15 +4,26 @@ namespace morcego.wire
 
 /// Raise this when a message changes meaning. `Hello`, `Quit` and `Welcome` must never change,
 /// because versions use them to replace each other.
-pub const PROTOCOL: u32 = 12
+pub const PROTOCOL: u32 = 13
 
 /// Longer lines are a mistake or an attack.
 pub const MAX_LINE: u64 = 65_536
+
+/// A second launch hands its options to the window that owns this receiver.
+@derive(Copy, Eq, Show, std.Json)
+pub struct Launch {
+    pub station_hz: Option<u32> = .None
+    pub sky: bool = false
+    pub demo: bool = false
+    pub inspector: bool = false
+    pub settings: bool = false
+}
 
 @derive(Eq, Show, std.Json)
 @std.Json(tag: "do", rename_all: "snake_case")
 pub enum Request {
     Hello { protocol: u32, name: str }
+    Raise { launch: Launch }
     /// Listen to a station. The sound lasts while at least one listener stays connected. Settings
     /// left out keep their current value.
     Play { station_hz: u32, gain_tenths: Option<i32>, deemphasis_us: Option<u32>, device: Option<u32>, muted: Option<bool> }
@@ -23,22 +34,39 @@ pub enum Request {
     Status
     /// Silence the speakers for everyone, but keep receiving.
     Mute { on: bool }
+    /// Silence only the centre channel in a mix. Ignore stale clicks after tuning.
+    MuteLead { station_hz: u32, on: bool }
+    /// Set FM de-emphasis in microseconds: 75 in the Americas, 50 in Europe. Stays until changed.
+    Deemphasis { us: u32 }
     /// Also get a `Reply.Row` for each moment received.
     Watch { on: bool }
     /// Play what was heard `behind` samples ago, on any station that was in reach then. It goes on
     /// that far behind until `Live`, or until this client leaves. Nobody's station changes.
     Replay { station_hz: u32, behind: u64 }
-    /// End a replay.
+    /// Release a held replay only if this client still owns it.
+    ReleaseReplay
+    /// Explicitly end the shared replay, from any human surface.
     Live
+    /// Offsets measured at the selected waterfall row's sample clock. A zero
+    /// clock means now. Loop until Live, or save once and answer with Saved.
+    Slice { station_hz: u32, behind_from: u64, behind_to: u64, at: u64, looping: bool }
+    /// Show a saved file in Finder.
+    Reveal { path: str }
     /// Look for stations across the whole band. The sound pauses for about 4 seconds, and `Finds`
     /// arrive as it goes. Choosing a station ends it early.
     Scan
     /// Sweep the station's band until someone speaks, listen until they are done, and go on. Among FM
     /// stations that means the aircraft. Choosing a
     /// station ends it, and so does `on: false`.
-    Hunt { on: bool }
-    /// Turn a knob for the band of the station, and keep it there from now on. `None` is the usual place.
-    Turn { knob: morcego.knobs.Knob, to: Option<i32> }
+    Hunt { on: bool, fine_air: bool = false }
+    /// Never stop the hunt on `station_hz`, such as a noisy carrier or an ATIS channel, or let it stop
+    /// there again. Session-scoped: it lasts until `ClearAvoid` or the helper ends.
+    Avoid { station_hz: u32, on: bool }
+    /// Let the hunt stop on every channel again.
+    ClearAvoid
+    /// Turn a knob for the current band, or for the band of an earlier edit during Undo.
+    /// A missing value restores the usual setting.
+    Turn { knob: morcego.knobs.Knob, to: Option<i32>, station_hz: Option<u32> = .None }
     /// Start a recording, with the last 8 seconds in it, or finish it. The answer to `on: false` comes
     /// once the file is written, and says where it is.
     Record { on: bool }
@@ -51,17 +79,37 @@ pub enum Request {
     /// Go back from the raw recording to the dongle, and the station it was on.
     Shut
     /// Keep an ear on a station, for everyone, wherever else nearby the radio goes, or take it back.
-    Ear { station_hz: u32, on: bool }
+    /// `muted` silences it without taking it back; `solo` hears only the soloed ears. Left out, each
+    /// keeps its current value. Undo requests the old stereo slot if still free.
+    Ear { station_hz: u32, on: bool, muted: Option<bool> = .None, solo: Option<bool> = .None, slot: u64 = 0 }
     /// Take back all of them.
     Alone
     /// Watch the aircraft around instead of playing, for everyone, becoming a listener. `on: false` goes back
     /// to the station, or to this one if there was none. Choosing any station does the same.
     Sky { on: bool, station_hz: u32 }
+    /// Play the simulated Demo Air, for everyone, becoming a listener, or leave it for the real air.
+    Demo { on: bool }
     /// Stop the sound for everyone.
     Stop
+    /// Set what agents may do: `copilot` (default), `ask` per action, or read-only `observe`.
+    Policy { mode: str }
+    /// Resolve exactly the request shown to the user. A stale response cannot grant a new request.
+    Decide { id: u64, allow: bool }
+    /// A human reclaims the radio from an agent, ending its lease immediately. With `revert`, also
+    /// go back to `prev_station_hz` when there is one.
+    TakeOver { revert: bool = true }
     /// Stop the sound and end the helper.
     Quit
 }
+
+/// The agent may steer the radio, within the human's rules.
+pub const COPILOT: str = "copilot"
+/// Agents ask before changing anything; the human decides.
+pub const ASK: str = "ask"
+/// The human has locked the tuner; agents may only look.
+pub const OBSERVE: str = "observe"
+/// What an agent is told when it tries to change the radio in Observe mode.
+pub const OBSERVE_WHY: str = "Morcego is in Observe mode — human has locked the tuner"
 
 /// What a replay plays.
 @derive(Copy, Eq, Show, std.Json)
@@ -69,11 +117,11 @@ pub struct Echo { pub station_hz: u32, pub behind: u64 }
 
 /// A recording under way.
 @derive(Eq, Show, std.Json)
-pub struct Taping { pub seconds: f64, pub by: str }
+pub struct Taping { pub seconds: f64, pub by: str, pub path: str = "" }
 
 /// A raw recording under way.
 @derive(Eq, Show, std.Json)
-pub struct Keeping { pub bytes: u64, pub by: str }
+pub struct Keeping { pub bytes: u64, pub by: str, pub path: str = "" }
 
 /// A raw recording that is playing, and how far it has got.
 @derive(Eq, Show, std.Json)
@@ -102,24 +150,34 @@ pub struct Card {
 @derive(Eq, Show, std.Json)
 pub struct Ear {
     pub station_hz: u32
+    pub slot: u64 = 0
     pub quiet: bool = false
     pub card: Card = Card {}
+    /// Silenced while still tuned.
+    pub muted: bool = false
+    /// When any ear is soloed, only soloed ears (not muted) are heard and the lead is silent.
+    pub solo: bool = false
 }
 
 @derive(Eq, Show, std.Json)
 pub struct State {
+    @std.Json(omit_empty: true)
+    pub warning: str = ""
     pub playing: bool = false
     pub station_hz: u32 = 0
     /// Where the dongle is tuned. The band it hears is `play.RATE` wide around this.
     pub centre_hz: u32 = 0
     /// `None` is automatic.
     pub gain_tenths: Option<i32> = .None
+    /// FM de-emphasis in microseconds: 75 in the Americas, 50 in Europe.
+    pub deemphasis_us: u32 = 75
     /// Where the other knobs stand, which ones someone picked, and the gains this dongle has.
     pub squelch_db: i32 = 0
     pub width_hz: u32 = 0
     pub picked: morcego.knobs.Picks = morcego.knobs.Picks {}
     pub gains: Vec<i32> = []
     pub muted: bool = false
+    pub lead_muted: bool = false
     /// Looking for stations, so nothing is heard for now.
     pub scanning: bool = false
     /// Watching aircraft instead of playing. The station is the one to go back to.
@@ -129,8 +187,19 @@ pub struct State {
     /// Nobody speaks on this channel. FM stations are never quiet.
     pub quiet: bool = false
     pub card: Card = Card {}
-    /// The stations that stay, lowest first. The one the radio is on can be among them.
+    /// The stations that stay, in creation order. The one the radio is on can be among them.
     pub ears: Vec<Ear> = []
+    /// Channels the hunt leaves alone, lowest first. Shown whenever it is not empty.
+    pub avoided: Vec<u32> = []
+    /// Agent access: `copilot`, `ask` per action, or read-only `observe`.
+    pub agent_policy: str = "copilot"
+    pub agent_request: str = ""
+    pub agent_request_id: u64 = 0
+    pub agent_by: str = ""
+    /// How many seconds of the agent's lease remain; 0 when no agent holds the radio.
+    pub agent_lease_s: f64 = 0.0
+    /// The station the human had before an agent took over, for one-click Revert. 0 means none.
+    pub prev_station_hz: u32 = 0
     /// The past is heard instead of the present.
     pub echo: Option<Echo> = .None
     pub taping: Option<Taping> = .None
@@ -150,18 +219,28 @@ pub struct State {
     pub lost_samples: u64 = 0
     /// How many millionths too fast the dongle's crystal runs, going by the FM stations heard.
     pub ppm: i32 = 0
-    /// The clipped share of the first second.
+    /// The smoothed share of samples clipped now, from 0 to 1. Only live blocks at the station
+    /// count, not retune-in-flight, scan or hunt blocks.
     pub clipped: f64 = 0.0
+    /// The dongle is clipping: `clipped` reached `play.CLIPPED_OVER` and has not yet fallen to
+    /// `play.CLIPPED_CLEAR`.
+    pub overloaded: bool = false
     /// Why the sound stopped, if something went wrong.
     pub trouble: Option<str> = .None
     /// There is no dongle. Those who watch hear when there is one.
     pub missing: bool = false
+    /// Demo Air is running: a simulated signal, not live radio.
+    pub demo: bool = false
 }
+
+/// Replaying a moment is audible even when the live output was muted.
+pub fn State.silenced(s: State) -> bool { s.muted && s.echo.is_none() }
 
 @derive(Eq, Show, std.Json)
 @std.Json(tag: "is", rename_all: "snake_case")
 pub enum Reply {
     Welcome { protocol: u32, playing: bool }
+    Raise { launch: Launch }
     State { state: State }
     Refused { why: str }
     Row { row: Row }
@@ -170,6 +249,8 @@ pub enum Reply {
     Planes { planes: Vec<morcego.sky.Plane>, seconds: f64, messages: u64 }
     /// Every station a scan has found below `reached_hz`, lowest first.
     Finds { reached_hz: u32, stations: Vec<morcego.find.Found>, done: bool }
+    /// A slice of the past was saved, or why it wasn't. The client can `Request.Reveal` its path.
+    Saved { saved: Saved }
 }
 
 /// Where a knob stands now.
@@ -191,6 +272,8 @@ pub struct Row {
     pub ears: Vec<u32> = []
     /// Base64 of one byte per bin, lowest frequency first: half-decibels below full scale.
     pub levels: str
+    /// Envelope of the demodulated main channel before mixing or muting.
+    pub audio_level: Option<u8> = .None
 }
 
 priv const HALF_DB: f32 = 2.0

@@ -1,7 +1,14 @@
 namespace morcego.seat
 
+priv fn drop_lock(move maybe: Option<std.sys.Fs.Lock>) needs { std.sys.Fs } {
+    match move maybe {
+        .Some(l) => std.sys.Fs.Lock.release(move l),
+        .None => {},
+    }
+}
+
 test "the theme is remembered, and nonsense means the system's" {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, morcego.raw.DiskSys, morcego.library.LibrarySys } {
         let place = morcego.helper.Place { dir: "/tmp/morcego-seat-${std.sys.Process.pid()}" }
         std.sys.Fs.make_dir_all(place.dir)?
         defer std.sys.Fs.remove_tree(place.dir)?
@@ -10,26 +17,174 @@ test "the theme is remembered, and nonsense means the system's" {
         app.dress(true, .None)
         let _ = app.act(.Dress)
         save(place, mut app)
-        assert !app.theme_unsaved && (open(place, "t", .None).theme is .Dark)
-        std.sys.write_text(wardrobe(place), "plaid")?
+        assert !app.theme_unsaved && !app.prefs_unsaved && (open(place, "t", .None).theme is .Dark)
+        std.sys.write_text(prefs_path(place), "{\"theme\":\"plaid\"}\n")?
         assert open(place, "t", .None).theme is .System
     }
 }
 
-test "a name given in one window shows in another, and neither loses anything" {
-    provide { std.sys.Host } {
-        let place = morcego.helper.Place { dir: "/tmp/morcego-seat-b${std.sys.Process.pid()}" }
+test "Demo Air cannot overwrite a real name, scan or remembered station" {
+    provide { std.sys.Host, morcego.raw.DiskSys, morcego.library.LibrarySys } {
+        let place = morcego.helper.Place { dir: "/tmp/morcego-seat-demo-${std.sys.Process.pid()}" }
         std.sys.Fs.make_dir_all(place.dir)?
         defer std.sys.Fs.remove_tree(place.dir)?
-        let a = open(place, "a", .Some(88_900_000))
-        let b = open(place, "b", .Some(95_000_000))
-        for m in [morcego.app.Msg.Name, .Call { name: "Ana" }, .Go] { let _ = a.act(m) }
+        let app = open(place, "window", .Some(98_300_000))
+        app.book.call(88_900_000, "Local")
+        app.book.found = [morcego.find.Found { hz: 98_300_000, db: 26.0 }]
+        app.remember(121_500_000)
+        app.unsaved = true
+        save(place, mut app)
+        leave(place, app)?
+        let original = app.book.clone()
+        let demo = morcego.wire.State { playing: true, demo: true, station_hz: 88_900_000, centre_hz: 88_600_000, card: morcego.wire.Card { name: "DEMO FM" } }
+        app.hear(.State { state: demo })
+        assert app.book.name(88_900_000) != "Local"
+        app.hear(.Finds { reached_hz: 108_000_000, stations: [morcego.find.Found { hz: 89_300_000, db: 35.0 }], done: true })
+        app.remember(119_100_000)
+        assert app.act(.Knot) && app.act(.Name) && app.naming.is_none()
+        app.shelf_age = 2.0
+        save(place, mut app)
+        leave(place, app)?
+        let other = open(place, "panel", .None)
+        assert other.book == original && other.station_hz == 98_300_000 && other.last_in(.Air) == .Some(121_500_000)
+        app.hear(.State { state: morcego.wire.State { missing: true } })
+        assert app.book == original && app.station_hz == 98_300_000 && app.last_in(.Air) == .Some(121_500_000)
+    }
+}
+
+test "undoing the first placement leaves no manual antenna location on disk" {
+    provide { std.sys.MemFs, morcego.earth.EarthSys } {
+        let place = morcego.helper.Place { dir: "/receiver" }
+        let app = morcego.app.App.new("window", .Some(98_300_000))
+        app.chart.settle((40.0, -73.0), true)
+        app.chart.unsaved = true
+        chart(place, mut app)
+        assert morcego.earth.home(place) == .Some((40.0, -73.0))
+        morcego.undo.restore_chart(mut app.chart, .MoveHome { old_lat: 38.7, old_lon: -9.1, was_settled: false })
+        chart(place, mut app)
+        assert morcego.earth.home(place).is_none()
+    }
+}
+
+test "old theme and menu-bar files seed prefs, and bad values fall back" {
+    provide { std.sys.Host, morcego.raw.DiskSys, morcego.library.LibrarySys } {
+        let place = morcego.helper.Place { dir: "/tmp/morcego-seat-old-${std.sys.Process.pid()}" }
+        std.sys.Fs.make_dir_all(place.dir)?
+        defer std.sys.Fs.remove_tree(place.dir)?
+        std.sys.write_text(std.path.join(place.dir, "theme"), "dark\n")?
+        std.sys.write_text(std.path.join(place.dir, "menu-bar"), "on\n")?
+        let first = prefs_read(place)
+        assert first.theme is .Dark && first.in_bar && first.deemphasis_us == 75 && first.bar_freq == 98_000_000
+        std.sys.write_text(prefs_path(place), "{\"theme\":\"dark\",\"bare_keys\":true,\"deemphasis_us\":33,\"bar_freq\":123}\n")?
+        let bad = prefs_read(place)
+        assert bad.theme is .Dark && bad.bare_keys && bad.deemphasis_us == 75 && bad.bar_freq == 98_000_000 && !bad.in_bar
+    }
+}
+
+test "a change in one front end reaches the others on the 250 ms cadence" {
+    provide { std.sys.Host, morcego.raw.DiskSys, morcego.library.LibrarySys } {
+        let place = morcego.helper.Place { dir: "/tmp/morcego-seat-live-${std.sys.Process.pid()}" }
+        std.sys.Fs.make_dir_all(place.dir)?
+        defer std.sys.Fs.remove_tree(place.dir)?
+        let a = open(place, "window", .Some(98_000_000))
+        let b = open(place, "bar", .Some(98_000_000))
+        b.dress(true, .None)
+        b.dirty = false
+        a.dress(true, .None)
+        let _ = a.act(.Dress)
         save(place, mut a)
-        let _ = b.act(.Knot)
+        assert prefs_read(place).theme is .Dark
+        // Before the quarter second is up, the bar has not looked at the file.
+        b.prefs_at = std.sys.Clock.now() + 10_000_000_000
         save(place, mut b)
-        assert b.book.name(88_900_000) == "Ana" && !a.book.knotted(95_000_000)
-        a.advance(1.5)
+        assert b.theme is .System && !b.dirty
+        // Once due, it takes the change in one go and needs no repaint afterwards.
+        b.prefs_at = 0
+        save(place, mut b)
+        assert b.theme is .Dark && b.dirty
+        b.dirty = false
+        b.prefs_at = 0
+        save(place, mut b)
+        assert !b.dirty
+    }
+}
+
+test "theme, bare keys, de-emphasis and bar frequency reach both surfaces at once" {
+    provide { std.sys.Host, morcego.raw.DiskSys, morcego.library.LibrarySys } {
+        let place = morcego.helper.Place { dir: "/tmp/morcego-seat-settings-${std.sys.Process.pid()}" }
+        std.sys.Fs.make_dir_all(place.dir)?
+        defer std.sys.Fs.remove_tree(place.dir)?
+        let win = open(place, "window", .Some(98_000_000))
+        let bar = open(place, "bar", .Some(98_000_000))
+        let state = morcego.wire.State { playing: true, station_hz: 98_000_000, centre_hz: 98_000_000, tuned_by: "morcego bar" }
+        win.hear(.State { state: state.clone() })
+        bar.hear(.State { state: state.clone() })
+        std.mem.take(mut win.outbox)
+        std.mem.take(mut bar.outbox)
+        win.dress(true, .None)
+        bar.dress(true, .None)
+        win.set_prefs(morcego.app.Prefs { theme: .Dark, bare_keys: false, deemphasis_us: 50, bar_freq: 105_500_000 })
+        assert win.theme is .Dark && !win.hints("g") && win.sky_keys().is_empty()
+        let asks = std.mem.take(mut win.outbox)
+        assert asks.any({ q => q is .Deemphasis { us: 50 } })
+        assert asks.any({ q => q is .Tune { station_hz: 105_500_000 } })
+        save(place, mut win)
+        // The panel sees nothing until its 250 ms look, then sees every field and applies it.
+        bar.prefs_at = std.sys.Clock.now() + 10_000_000_000
+        save(place, mut bar)
+        assert !(bar.theme is .Dark) && bar.hints("g")
+        bar.prefs_at = 0
+        save(place, mut bar)
+        assert bar.theme is .Dark && !bar.hints("g") && bar.sky_keys().is_empty()
+        let got = std.mem.take(mut bar.outbox)
+        assert got.any({ q => q is .Deemphasis { us: 50 } })
+        assert got.any({ q => q is .Tune { station_hz: 105_500_000 } })
+    }
+}
+
+test "two surfaces changing different settings keep both, and the menu bar switch is shared" {
+    provide { std.sys.Host, morcego.raw.DiskSys, morcego.library.LibrarySys } {
+        let place = morcego.helper.Place { dir: "/tmp/morcego-seat-merge-${std.sys.Process.pid()}" }
+        std.sys.Fs.make_dir_all(place.dir)?
+        defer std.sys.Fs.remove_tree(place.dir)?
+        let a = open(place, "window", .Some(98_000_000))
+        let b = open(place, "bar", .Some(98_000_000))
+        a.set_prefs(morcego.app.Prefs { theme: .Dark, ..a.prefs })
         save(place, mut a)
-        assert a.book.knotted(95_000_000) && morcego.book.load(place) == a.book
+        // b has not polled yet, so its theme is stale; its own change must not erase a's.
+        b.set_prefs(morcego.app.Prefs { bare_keys: true, ..b.prefs })
+        save(place, mut b)
+        let both = prefs_read(place)
+        assert both.theme is .Dark && both.bare_keys
+        // Another process toggling the menu bar keeps the same fields.
+        morcego.dock.set_in_bar(place, true)?
+        assert morcego.dock.in_bar(place) && prefs_read(place).theme is .Dark && prefs_read(place).bare_keys
+        b.prefs_at = 0
+        save(place, mut b)
+        assert b.prefs.in_bar
+        b.prefs.in_bar = false
+        b.prefs_unsaved = true
+        save(place, mut b)
+        assert !prefs_read(place).in_bar && prefs_read(place).theme is .Dark && prefs_read(place).bare_keys
+    }
+}
+
+test "only one window opens, and it joins whatever mode is playing" {
+    provide { std.sys.Host } {
+        let place = morcego.helper.Place { dir: "/tmp/morcego-seat-window-${std.sys.Process.pid()}" }
+        std.sys.Fs.make_dir_all(place.dir)?
+        defer std.sys.Fs.remove_tree(place.dir)?
+        let first = morcego.dock.claim_window(place)
+        assert first.is_some()
+        let second = morcego.dock.claim_window(place)
+        assert second.is_none()
+        drop_lock(move first)
+        drop_lock(move second)
+        let again = morcego.dock.claim_window(place)
+        assert again.is_some()
+        drop_lock(move again)
+        // No `--tune`, so joining the helper keeps Sky or Radio as it is.
+        let words = morcego.dock.window_words()
+        assert words.len() == 1 && words[0] == "window"
     }
 }

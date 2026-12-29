@@ -1,0 +1,171 @@
+namespace morcego.a11y
+
+priv const NAME: str = "morcego window"
+
+priv fn playing() -> morcego.app.App {
+    let a = morcego.app.App.new(NAME, .Some(98_300_000))
+    a.hear(.State { state: morcego.wire.State { playing: true, station_hz: 98_300_000, centre_hz: 98_000_000, listeners: 1, tuned_by: NAME, card: morcego.wire.Card { name: "MANIA FM", stereo: true } } })
+    a.strength = 24.0
+    a
+}
+
+priv fn jet(icao: u32, at: (f64, f64), flight: str = "") -> morcego.sky.Plane {
+    morcego.sky.Plane { icao, flight: flight.clone(), kind: .Jet, lat: .Some(at.0), lon: .Some(at.1), alt_ft: .Some(36_000), knots: .Some(400.0), track: .Some(90.0) }
+}
+
+test "retune announcements hold 300 ms, speak politely once, and restart while stepping" {
+    let an = Announcer.new()
+    assert an.poll(0, .None).is_none()
+    assert an.poll(1_000_000_000, .Some(98_300_000)).is_none()
+    assert an.announce_due_ns == 1_300_000_000
+    // Moving on before the hold expires restarts the timer; no speech yet.
+    assert an.poll(1_150_000_000, .Some(98_500_000)).is_none()
+    assert an.announce_due_ns == 1_450_000_000 && an.pending_hz == 98_500_000
+    assert an.poll(1_449_999_999, .Some(98_500_000)).is_none()
+    let .Some(said) = an.poll(1_450_000_000, .Some(98_500_000)) else { assert false; return }
+    assert said.text == "98.5 megahertz" && said.polite
+    assert an.said_hz == 98_500_000 && an.pending_hz == 0 && an.announce_due_ns == 0
+    // Staying put says nothing more.
+    assert an.poll(2_000_000_000, .Some(98_500_000)).is_none()
+    // Returning to what was last said cancels the pending announcement.
+    assert an.poll(2_100_000_000, .Some(99_100_000)).is_none()
+    assert an.poll(2_200_000_000, .Some(98_500_000)).is_none()
+    assert an.pending_hz == 0 && an.announce_due_ns == 0
+    // Silence or the sky clears a pending frequency too.
+    assert an.poll(2_300_000_000, .Some(99_100_000)).is_none()
+    assert an.poll(2_350_000_000, .None).is_none()
+    assert an.pending_hz == 0
+    assert an.poll(2_700_000_000, .Some(99_100_000)).is_none()
+    let .Some(s) = an.poll(3_000_000_000, .Some(99_100_000)) else { assert false; return }
+    assert s.text == "99.1 megahertz" && s.polite
+}
+
+test "status speech reads frequency, name, SNR, stereo and ear count" {
+    let a = playing()
+    let one = status_speech(a)
+    assert one.contains("98.3 megahertz") && one.contains("FM") && one.contains("MANIA FM")
+    assert one.contains("playing") && one.contains("24 dB above the noise") && one.contains("stereo") && one.contains("1 ear")
+    // A second ear and mono change the announcement.
+    a.state.card.stereo = false
+    a.state.ears = [morcego.wire.Ear { station_hz: 98_300_000 }, morcego.wire.Ear { station_hz: 101_500_000 }]
+    assert ear_count(a) == 2
+    let two = status_speech(a)
+    assert two.contains("mono") && two.contains("2 ears")
+    // Muted is still reported with the facts.
+    a.state.muted = true
+    let hush = status_speech(a)
+    assert hush.contains("muted") && hush.contains("stereo") == false && hush.contains("2 ears")
+    // Unnamed radio still says where it is.
+    let b = playing()
+    b.book.names.clear()
+    b.state.card.name = ""
+    assert status_speech(b).contains("unnamed")
+    // Asleep and sky get short sentences.
+    let c = morcego.app.App.new(NAME, .Some(98_300_000))
+    c.rest()
+    assert status_speech(c).contains("asleep")
+    let sky = playing()
+    let s = sky.state.clone()
+    s.sky = true
+    sky.state = s
+    assert status_speech(sky) == "watching the sky. no aircraft yet."
+    sky.chart.hear([jet(1, (-19.8, -43.94))], 1.0, 1)
+    assert status_speech(sky) == "watching the sky. 1 aircraft."
+}
+
+test "knob labels and ranges cover gain, squelch and width on FM and voices" {
+    let a = playing()
+    // Gain auto reads 0 with a label that says auto.
+    let (now, low, high) = knob_range(a, .Gain)
+    assert now == 0.0 && low == 0.0 && high == 60.0 && knob_label(a, .Gain) == "Gain, auto"
+    let s = a.state.clone()
+    s.gain_tenths = .Some(402)
+    s.squelch_db = 6
+    s.width_hz = 180_000
+    a.state = s
+    let (g, _, _) = knob_range(a, .Gain)
+    assert (g - 40.2).abs() < 0.001 && knob_label(a, .Gain) == "Gain, 40.2 dB"
+    let (q, qlow, qhigh) = knob_range(a, .Squelch)
+    assert q == 6.0 && qlow == 0.0 && qhigh == 30.0 && knob_label(a, .Squelch) == "Squelch, 6 dB"
+    let (w, wlow, whigh) = knob_range(a, .Width)
+    assert w == 180.0 && wlow == 100.0 && whigh == 200.0 && knob_label(a, .Width) == "Width, 180 kHz"
+    let v = morcego.app.App.new(NAME, .Some(146_520_000))
+    let s = v.state.clone()
+    s.width_hz = 16_000
+    v.state = s
+    let (vw, vl, vh) = knob_range(v, .Width)
+    assert vw == 16.0 && vl == 6.0 && vh == 25.0 && knob_label(v, .Width) == "Width, 16 kHz"
+}
+
+test "toggle chips expose names, actions and switch state" {
+    let a = playing()
+    assert Chip.label(.Mute) == "Mute" && Chip.label(.PauseWaterfall) == "Pause Waterfall"
+    assert Chip.label(.Sky) == "Sky" && Chip.label(.Inspector) == "Inspector" && Chip.label(.DemoAir) == "Demo Air"
+    assert Chip.action(.Mute).contains("silence") && Chip.action(.PauseWaterfall).contains("freeze")
+    assert Chip.action(.Sky).contains("aircraft") && Chip.action(.Inspector).contains("inspector") && Chip.action(.DemoAir).contains("demo")
+    let off = ChipState.from(a)
+    assert !Chip.checked(.Mute, off) && !Chip.checked(.Sky, off) && !Chip.checked(.Inspector, off)
+    let s = a.state.clone()
+    s.muted = true
+    s.sky = false
+    a.state = s
+    assert Chip.checked(.Mute, ChipState.from(a))
+    let custom = ChipState { muted: true, paused: true, sky: true, inspector: true, demo: true }
+    for c in [Chip.Mute, Chip.PauseWaterfall, Chip.Sky, Chip.Inspector, Chip.DemoAir] { assert Chip.checked(c, custom) }
+}
+
+test "header, dialogs and band summary have unambiguous speech" {
+    let a = playing()
+    assert header_label(a) == "98.3 megahertz, MANIA FM"
+    assert HEADER_CLICK == "Edit or jump to frequency"
+    assert Dialog.title(.Omni) == "Jump to frequency or station"
+    assert dialog_speech(.Library, "") == "Library dialog. ${Dialog.hint(.Library)}"
+    assert dialog_speech(.Confirm, "Delete recording?") == "Delete recording? dialog. ${Dialog.hint(.Confirm)}"
+    assert Dialog.hint(.Settings).contains("Escape")
+    assert band_summary(a) == "the whole band, 0 stations found"
+}
+
+test "station nodes list every discovered station with name, strength, knot and ear state" {
+    let a = playing()
+    a.book.found = [morcego.find.Found { hz: 101_100_000, db: 12.0 }, morcego.find.Found { hz: 95_100_000, db: 18.0 }]
+    a.book.knots = [101_100_000]
+    a.book.names = [morcego.book.Named { hz: 95_100_000, name: "SUSI FM" }]
+    let list = stations(a)
+    // Lowest first, with the current station added even when the book does not know it yet.
+    assert list.len() == 3
+    assert list[0].key == "station-95100000" && list[0].label == "95.1 megahertz, SUSI FM"
+    assert list[0].value.contains("18 dB above the noise")
+    assert list[1].key == "station-98300000" && list[1].value.contains("24 dB above the noise") && list[1].value.contains("current station")
+    assert list[2].key == "station-101100000" && list[2].value.contains("tied to the wire") && list[2].click.contains("tune to 101.1")
+    assert list[1].click.contains("already tuned")
+    assert list[0].speech().contains("95.1 megahertz, SUSI FM, FM")
+    // Staying on a station is called out.
+    a.state.ears = [morcego.wire.Ear { station_hz: 95_100_000 }]
+    let again = stations(a)
+    assert again[0].value.contains("staying")
+}
+
+test "aircraft nodes step through every tracked aircraft nearest first with full details" {
+    let a = playing()
+    a.chart.settle((-19.59, -43.94), true)
+    a.chart.rise()
+    let near = jet(1, (-19.7, -43.94), "AZU9293")
+    near.alarm = true
+    near.squawk = "7700"
+    let far = jet(2, (-21.0, -43.94))
+    far.kind = .Helicopter
+    let lost = morcego.sky.Plane { icao: 3, lat: .None, lon: .None }
+    a.chart.hear([far, lost, near], 1.0, 3)
+    let list = aircraft(a)
+    assert list.len() == 3
+    assert list[0].label == "Azul 9293"
+    assert list[0].value.contains("emergency") && list[0].value.contains("squawk 7700")
+    assert list[0].value.contains("36,000 ft") && list[0].value.contains("km/h, going east")
+    assert list[0].value.contains("away") && list[0].click == "follow Azul 9293"
+    assert list[1].label == "000002" && list[1].value.contains("helicopter")
+    assert list[2].label == "000003" && list[2].value.contains("hasn't said where it is")
+    // Following an aircraft is marked without changing its label.
+    a.chart.chosen = .Some(1)
+    let chosen = aircraft(a)
+    assert chosen[0].label == "Azul 9293" && chosen[0].value.contains("followed")
+}

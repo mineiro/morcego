@@ -1,0 +1,93 @@
+/// Native sidebar and inspector layout around the receiver stage.
+namespace morcego.screen
+
+priv const INSPECTOR_W: f32 = 352.0
+priv const MIN_STAGE: f32 = 620.0
+
+priv fn near(got: f32, want: f32) -> bool {
+    let d = got - want
+    d < 0.001 && d > -0.001
+}
+
+priv fn app(inspector: bool, hide_sidebar: bool) -> morcego.app.App {
+    let a = morcego.app.App.new("morcego layout tests", .None)
+    a.inspector = inspector
+    a.prefs.hide_sidebar = hide_sidebar
+    a
+}
+
+test "sidebar defaults on and hides on narrow windows or by preference" {
+    let a = morcego.app.App.new("morcego layout tests", .None)
+    assert !a.prefs.hide_sidebar
+    assert sidebar_width(a, 1024.0) > 0.0
+    assert sidebar_width(a, 1180.0) > 0.0
+    for w in [620.0f32, 700.0, 760.0, 820.0] {
+        assert sidebar_width(a, w) == 0.0
+        assert near(stage_width(a, w), w)
+    }
+    assert sidebar_width(a, 821.0) > 0.0
+    let hidden = app(false, true)
+    for w in [821.0f32, 1024.0, 1180.0, 1600.0] {
+        assert sidebar_width(hidden, w) == 0.0
+        assert near(stage_width(hidden, w), w)
+    }
+}
+
+test "inspector docks from 992 and takes 352 without starving the stage" {
+    for inspector in [false, true] {
+        let off = app(inspector, false)
+        assert inspector_docked(off, 991.5) == false
+        assert near(stage_width(off, 991.5), 991.5 - sidebar_width(off, 991.5))
+        let on = app(inspector, true)
+        assert !inspector_docked(on, 991.5)
+        assert near(stage_width(on, 991.5), 991.5)
+        assert sidebar_width(on, 991.5) >= 0.0
+        let d = app(inspector, true)
+        assert inspector_docked(d, 992.0) == inspector
+        if inspector {
+            assert near(992.0 - stage_width(d, 992.0), INSPECTOR_W)
+            assert sidebar_width(d, 992.0) == 0.0
+            // The preference only hides the sidebar; it never undocks the inspector.
+            assert near(stage_width(d, 1180.0), 1180.0 - INSPECTOR_W)
+        } else {
+            assert near(stage_width(d, 992.0), 992.0)
+        }
+    }
+}
+
+test "both panels fit at 1180 but the sidebar yields to protect 620" {
+    let a = app(true, false)
+    assert inspector_docked(a, 992.0)
+    assert sidebar_width(a, 992.0) == 0.0
+    assert near(stage_width(a, 992.0), 992.0 - INSPECTOR_W)
+    assert inspector_docked(a, 1180.0)
+    assert sidebar_width(a, 1180.0) > 0.0
+    let s = sidebar_width(a, 1180.0)
+    assert near(stage_width(a, 1180.0), 1180.0 - INSPECTOR_W - s)
+    assert stage_width(a, 1180.0) >= MIN_STAGE
+}
+
+test "stage, sidebar and inspector always add up to the window width" {
+    for inspector in [false, true] {
+        for hide_sidebar in [false, true] {
+            let a = app(inspector, hide_sidebar)
+            for step in 0..981 {
+                let w = 620.0 + step.to_f32()
+                let stage = stage_width(a, w)
+                let side = sidebar_width(a, w)
+                let ins = if inspector_docked(a, w) { INSPECTOR_W } else { 0.0 }
+                assert near(stage + side + ins, w)
+                assert stage >= MIN_STAGE
+                assert side == 0.0 || (side > 0.0 && w > 820.0 + ins)
+                if hide_sidebar {
+                    assert side == 0.0
+                }
+                if inspector && w >= 992.0 {
+                    assert inspector_docked(a, w)
+                } else {
+                    assert !inspector_docked(a, w)
+                }
+            }
+        }
+    }
+}

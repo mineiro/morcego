@@ -1,0 +1,31 @@
+namespace morcego.window
+
+test "the Dock pose follows receiver power even when muted or recording" {
+    let a = morcego.app.App.new("window", .Some(98_300_000))
+    a.state.playing = true
+    a.state.muted = true
+    assert !menu(a, 1180.0).asleep && menu(a, 1180.0).muted
+    a.state.taping = .Some(morcego.wire.Taping { by: "window", seconds: 8.0, path: "a.wav" })
+    assert !menu(a, 1180.0).asleep && menu(a, 1180.0).taping
+    a.state.playing = false
+    assert menu(a, 1180.0).asleep && menu(a, 1180.0).taping
+    a.state.taping = .None
+    a.state.muted = false
+    assert menu(a, 1180.0).asleep && !menu(a, 1180.0).muted
+}
+
+test "the band map ignores new spectrum rows but follows the book, view, theme and size" {
+    let a = morcego.app.App.new("window", .Some(98_300_000))
+    let map = BandMap {}
+    assert map.refresh(a, a.view, 1280, 96)
+    let db = morcego.band.scenery(98_000_000, 98_300_000, 30.0)
+    a.hear(.Row { row: morcego.wire.Row.new(98_000_000, 98_300_000, false, 32_768, db) })
+    assert !map.refresh(a, a.view, 1280, 96)
+    let _ = a.book.knot(98_300_000)
+    assert map.refresh(a, a.view, 1280, 96)
+    a.view.lo += 100_000.0
+    assert map.refresh(a, a.view, 1280, 96)
+    a.dress(!a.look.day, .None)
+    assert map.refresh(a, a.view, 1280, 96)
+    assert map.refresh(a, a.view, 640, 52) && !map.refresh(a, a.view, 640, 52)
+}

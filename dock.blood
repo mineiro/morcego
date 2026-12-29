@@ -2,32 +2,218 @@
 namespace morcego.dock
 
 pub extern service DockSys {
+    pub fn prepare() = "morcego_dock_prepare";
+    priv fn document() -> std.ffi.CStr = "morcego_dock_document";
+    priv fn undo(text: [u8]) = "morcego_dock_undo";
     /// Once a window is open.
     pub fn open() = "morcego_dock_open";
-    priv fn show(listening: i32, still: i32) = "morcego_dock_show";
+    pub fn settings() = "morcego_dock_settings";
+    pub fn attention() = "morcego_dock_attention";
+    priv fn show(awake: i32, recording: i32) = "morcego_dock_show";
     priv fn tick(on: i32) = "morcego_dock_tick";
     priv fn switched() -> i32 = "morcego_dock_switched";
     pub fn quit_others() = "morcego_dock_quit_others";
     priv fn front() -> i32 = "morcego_dock_front";
+    /// Next command chosen from the main menu, or 0.
+    priv fn cmd() -> i32 = "morcego_dock_cmd";
+    /// The live state the main menu checks and enables.
+    priv fn sync(band: i32, sky: i32, muted: i32, asleep: i32, taping: i32, keeping: i32, paused: i32, inspector: i32, demo: i32, can_undo: i32, theme: i32, raw: i32, hunting: i32, scanning: i32, replaying: i32, sidebar: i32) = "morcego_dock_sync";
 }
 
-/// The light in the Dock.
-@derive(Copy)
-pub enum Light { Out, Steady, Pulsing }
+pub fn document() -> str needs { DockSys } { DockSys.document().to_str() ?? "" }
 
-pub fn show(light: Light) needs { DockSys } {
-    match light {
-        .Out => DockSys.show(0, 0),
-        .Steady => DockSys.show(1, 1),
-        .Pulsing => DockSys.show(1, 0),
-    }
-}
+pub fn undo(label: str) needs { DockSys } { DockSys.undo(std.bytes.of_str(label)) }
 
 /// Shows in the app's menu whether it is also in the menu bar.
 pub fn tick(on: bool) needs { DockSys } { DockSys.tick(if on { 1 } else { 0 }) }
 
 /// Whether the user just used that menu item.
 pub fn switched() -> bool needs { DockSys } { DockSys.switched() != 0 }
+
+/// A command from the main menu. The same numbers as in native/dock_macos.m.
+pub const CMD_NONE: i32 = 0;
+pub const CMD_SETTINGS: i32 = 1;
+pub const CMD_OPEN_LIBRARY: i32 = 10;
+pub const CMD_PLAY_DEMO: i32 = 11;
+pub const CMD_RECORD_WAV: i32 = 12;
+pub const CMD_RECORD_ALL: i32 = 13;
+pub const CMD_REVEAL_RECORDINGS: i32 = 14;
+pub const CMD_CLOSE_WINDOW: i32 = 15;
+pub const CMD_UNDO: i32 = 20;
+pub const CMD_RENAME_STATION: i32 = 21;
+pub const CMD_COPY_STATION: i32 = 22;
+pub const CMD_COMMAND_JUMP: i32 = 30;
+pub const CMD_TOGGLE_INSPECTOR: i32 = 31;
+pub const CMD_TOGGLE_KNOBS: i32 = 32;
+pub const CMD_TOGGLE_PAUSE: i32 = 33;
+pub const CMD_ZOOM_IN: i32 = 34;
+pub const CMD_ZOOM_OUT: i32 = 35;
+pub const CMD_ACTUAL_SPAN: i32 = 36;
+pub const CMD_THEME_SYSTEM: i32 = 37;
+pub const CMD_THEME_DARK: i32 = 38;
+pub const CMD_THEME_LIGHT: i32 = 39;
+pub const CMD_MUTE: i32 = 40;
+pub const CMD_SLEEP: i32 = 41;
+pub const CMD_FIND: i32 = 42;
+pub const CMD_KNOT: i32 = 43;
+pub const CMD_REPLAY: i32 = 44;
+pub const CMD_ECHO_SWEEP: i32 = 45;
+pub const CMD_BAND_FM: i32 = 50;
+pub const CMD_BAND_AIR: i32 = 51;
+pub const CMD_BAND_HAM: i32 = 52;
+pub const CMD_BAND_SEA: i32 = 53;
+pub const CMD_BAND_HAM_HIGH: i32 = 54;
+pub const CMD_BAND_WALKIE: i32 = 55;
+pub const CMD_WATCH_SKY: i32 = 60;
+pub const CMD_SET_HOME: i32 = 61;
+pub const CMD_REFIT_AIRCRAFT: i32 = 62;
+pub const CMD_KEYBOARD_SHORTCUTS: i32 = 70;
+pub const CMD_TOGGLE_SIDEBAR: i32 = 71;
+
+/// A choice made in the main menu.
+@derive(Copy, Eq, Show)
+pub enum Cmd {
+    Settings
+    OpenLibrary
+    PlayDemo
+    RecordWav
+    RecordAll
+    RevealRecordings
+    CloseWindow
+    Undo
+    RenameStation
+    CopyStation
+    CommandJump
+    ToggleInspector
+    ToggleKnobs
+    TogglePause
+    ZoomIn
+    ZoomOut
+    ActualSpan
+    ThemeSystem
+    ThemeDark
+    ThemeLight
+    Mute
+    Sleep
+    Find
+    Knot
+    Replay
+    EchoSweep
+    BandFm
+    BandAir
+    BandHam
+    BandSea
+    BandHamHigh
+    BandWalkie
+    BandPmr
+    WatchSky
+    SetHome
+    RefitAircraft
+    KeyboardShortcuts
+    ToggleSidebar
+}
+
+/// The same numbers as in native/dock_macos.m.
+priv fn named(code: i32) -> Option<Cmd> {
+    match code {
+        0 => .None,
+        1 => .Some(.Settings),
+        10 => .Some(.OpenLibrary),
+        11 => .Some(.PlayDemo),
+        12 => .Some(.RecordWav),
+        13 => .Some(.RecordAll),
+        14 => .Some(.RevealRecordings),
+        15 => .Some(.CloseWindow),
+        20 => .Some(.Undo),
+        21 => .Some(.RenameStation),
+        22 => .Some(.CopyStation),
+        30 => .Some(.CommandJump),
+        31 => .Some(.ToggleInspector),
+        32 => .Some(.ToggleKnobs),
+        33 => .Some(.TogglePause),
+        34 => .Some(.ZoomIn),
+        35 => .Some(.ZoomOut),
+        36 => .Some(.ActualSpan),
+        37 => .Some(.ThemeSystem),
+        38 => .Some(.ThemeDark),
+        39 => .Some(.ThemeLight),
+        40 => .Some(.Mute),
+        41 => .Some(.Sleep),
+        42 => .Some(.Find),
+        43 => .Some(.Knot),
+        44 => .Some(.Replay),
+        45 => .Some(.EchoSweep),
+        50 => .Some(.BandFm),
+        51 => .Some(.BandAir),
+        52 => .Some(.BandHam),
+        53 => .Some(.BandSea),
+        54 => .Some(.BandHamHigh),
+        55 => .Some(.BandWalkie),
+        56 => .Some(.BandPmr),
+        60 => .Some(.WatchSky),
+        61 => .Some(.SetHome),
+        62 => .Some(.RefitAircraft),
+        70 => .Some(.KeyboardShortcuts),
+        71 => .Some(.ToggleSidebar),
+        _ => .None,
+    }
+}
+
+/// Takes the next command from the main menu, if the user chose one.
+pub fn command() -> Option<Cmd> needs { DockSys } { named(DockSys.cmd()) }
+
+/// What the main menu shows as a checkmark or as available now.
+@derive(Copy, Eq, Show)
+pub struct MenuState {
+    pub band: morcego.dial.Band
+    pub sky: bool
+    pub muted: bool
+    pub asleep: bool
+    pub taping: bool
+    pub keeping: bool
+    pub paused: bool
+    pub inspector: bool
+    pub sidebar: bool = false
+    pub demo: bool
+    pub can_undo: bool
+    pub theme: morcego.app.Theme
+    pub raw: bool
+    pub hunting: bool
+    pub scanning: bool
+    pub replaying: bool
+}
+
+priv fn flag(on: bool) -> i32 { if on { 1 } else { 0 } }
+
+priv fn band_number(b: morcego.dial.Band) -> i32 {
+    match b {
+        .Fm => 0,
+        .Air => 1,
+        .Ham => 2,
+        .Sea => 3,
+        .HamHigh => 4,
+        .Walkie => 5,
+        .Pmr => 6,
+    }
+}
+
+priv fn theme_number(t: morcego.app.Theme) -> i32 {
+    match t {
+        .System => 0,
+        .Dark => 1,
+        .Light => 2,
+    }
+}
+
+/// Keeps the main menu's checkmarks and enabled states in step with the window.
+pub fn sync(s: MenuState) needs { DockSys } {
+    let recording = s.taping || s.keeping
+    // A muted receiver still owns the radio and fills the replay buffer.
+    DockSys.show(flag(!s.asleep), flag(recording))
+    DockSys.sync(band_number(s.band), flag(s.sky), flag(s.muted), flag(s.asleep),
+        flag(s.taping), flag(s.keeping), flag(s.paused), flag(s.inspector), flag(s.demo),
+        flag(s.can_undo), theme_number(s.theme), flag(s.raw), flag(s.hunting), flag(s.scanning), flag(s.replaying), flag(s.sidebar))
+}
 
 /// Runs this program again as something else, in a process of its own.
 pub fn launch(words: [str]) needs { std.sys.Process } fails { std.sys.IoError } {
@@ -44,20 +230,57 @@ pub fn launch(words: [str]) needs { std.sys.Process } fails { std.sys.IoError } 
     }
 }
 
-/// Brings the window forward, or opens one.
-pub fn window(station_hz: u32) needs { DockSys, std.sys.Process } fails { std.sys.IoError } {
-    if DockSys.front() == 0 { launch(["window", "--tune", "$station_hz"])? }
+/// Shows a file in Finder.
+pub fn reveal(path: str) needs { std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero } {
+    let cmd = std.sys.command("/usr/bin/open")
+    std.sys.arg(mut cmd, "-R")
+    std.sys.arg(mut cmd, path)
+    let _ = std.sys.Process.run(cmd)?
 }
 
-priv fn memory(place: morcego.helper.Place) -> str { std.path.join(place.dir, "menu-bar") }
+priv fn window_lock(place: morcego.helper.Place) -> str { std.path.join(place.dir, "window.lock") }
+priv fn launch_lock(place: morcego.helper.Place) -> str { std.path.join(place.dir, "window-launch.lock") }
+
+/// Brings an existing window forward. Whether there was one.
+pub fn activate() -> bool needs { DockSys } { DockSys.front() != 0 }
+
+/// Claims the one window. A second window cannot claim it while the first holds it.
+pub fn claim_window(place: morcego.helper.Place) -> Option<std.sys.Fs.Lock> needs { std.sys.Fs } {
+    try { std.sys.Fs.try_lock_path(window_lock(place))? } catch { std.sys.IoError { .. } => .None }
+}
+
+/// What opens a window. No `--tune`: the window joins what is playing, so Sky or Radio stays as it was.
+pub fn window_words() -> Vec<str> { ["window"].to_vec() }
+
+pub fn window_open(place: morcego.helper.Place) -> bool needs { std.sys.Fs } {
+    match claim_window(place) {
+        .Some(l) => { std.sys.Fs.Lock.release(move l); false },
+        .None => true,
+    }
+}
+
+/// Brings the window forward, or opens one. Only one is ever opened, and it joins the current mode.
+pub fn window(place: morcego.helper.Place, settings: bool = false) needs { DockSys, std.sys.Process, std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
+    if DockSys.front() != 0 { if settings { DockSys.settings() }; return }
+    std.sys.Fs.make_dir_all(place.dir)?
+    let gate = std.sys.Fs.lock_path_within(launch_lock(place), std.time.seconds(2))?
+    defer std.sys.Fs.Lock.release(move gate)
+    if window_open(place) || DockSys.front() != 0 {
+        let _ = DockSys.front()
+        if settings { DockSys.settings() }
+        return
+    }
+    if settings { launch(["window", "--resting", "--settings"])? } else { launch(window_words())? }
+    // Hold the gate until the new window owns its lock, so a quick second click does not start another.
+    for _ in 0..100u64 {
+        if window_open(place) { break }
+        std.sys.Clock.sleep(std.time.millis(5))
+    }
+}
 
 /// Whether the user wants the bat in the menu bar.
-pub fn in_bar(place: morcego.helper.Place) -> bool needs { std.sys.Fs } {
-    let text: Option<str> = try std.sys.Fs.read_text(memory(place))
-    (text ?? "").trim() == "on"
-}
+pub fn in_bar(place: morcego.helper.Place) -> bool needs { std.sys.Fs } { morcego.seat.prefs_read(place).in_bar }
 
-pub fn set_in_bar(place: morcego.helper.Place, on: bool) needs { std.sys.Fs } fails { std.sys.IoError } {
-    std.sys.Fs.make_dir_all(place.dir)?
-    std.sys.write_text(memory(place), if on { "on\n" } else { "off\n" })?
+pub fn set_in_bar(place: morcego.helper.Place, on: bool) needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
+    morcego.seat.set_in_bar(place, on)?
 }

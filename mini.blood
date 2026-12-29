@@ -1,0 +1,33 @@
+/// Opens the menu-bar mini player from the window, starting the bat if it is not running.
+namespace morcego.dock
+
+priv fn running(place: morcego.helper.Place) -> bool needs { std.sys.Fs } fails { std.sys.IoError } {
+    match std.sys.Fs.try_lock_path(std.path.join(place.dir, "menu-bar.lock"))? {
+        .Some(lock) => {
+            std.sys.Fs.Lock.release(move lock)
+            false
+        },
+        .None => true,
+    }
+}
+
+/// Shows the existing panel, or starts the bat with its panel open. Never toggles it off.
+pub fn open_mini(place: morcego.helper.Place) needs { morcego.bar.BarSys, std.sys.Clock, std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all(place.dir)?
+    let gate = std.sys.Fs.lock_path_within(std.path.join(place.dir, "menu-bar-launch.lock"), std.time.seconds(2))?
+    defer std.sys.Fs.Lock.release(move gate)
+    morcego.dock.set_in_bar(place, true)?
+    if running(place)? {
+        morcego.bar.BarSys.summon()
+        return
+    }
+    morcego.dock.launch(["bar", "--resting"])?
+    // Hold the gate until the new bat owns its lock, so a quick second click does not start another.
+    for _ in 0..100u64 {
+        if running(place)? {
+            morcego.bar.BarSys.summon()
+            return
+        }
+        std.sys.Clock.sleep(std.time.millis(5))
+    }
+}

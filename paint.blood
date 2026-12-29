@@ -6,27 +6,98 @@ namespace morcego.paint
 pub struct Look {
     pub ground: u32
     pub ink: u32
-    /// For words that can wait.
+    /// For words that can wait. WCAG AA and APCA readable in both themes.
     pub dim: u32
-    /// Marks what you are listening to, and nothing else.
+    /// Marks what you are listening to, and nothing else. A fill, not for words.
     pub accent: u32
     pub day: bool
+    /// The accent as readable words on `ground`; WCAG AA and APCA safe.
+    pub accent_text: u32
+    /// Emergencies and overload chips: `7700`, ADC `CLIP !`.
+    pub danger: u32
+    /// Raised cards, fields and chips.
+    pub surface: u32
+    /// Non-text edges around `surface`, at least 3:1 on `ground`.
+    pub border: u32
+    /// Stronger `ink`, `dim` and `border`, and spacing-independent contrast.
+    pub high_contrast: bool
 }
 
-/// Morcego's own accent, by night and by day.
-priv const FRUIT: u32 = 0xFF7A3D
-priv const RIPE_FRUIT: u32 = 0xE2520F
+/// Anomaly's graphite and garnet palette. `accent` fills shapes; `accent_text` is for words.
+/// `dim` and `accent_text` are lifted a few steps above the CSS sketch by night so they keep
+/// the APCA margins the rest of the window relies on.
+priv const FRUIT: u32 = 0xFA7B8F
+priv const RIPE_FRUIT: u32 = 0xC33652
+priv const FRUIT_TEXT: u32 = 0xFF90A0
+priv const RIPE_FRUIT_TEXT: u32 = 0xA92140
+
+/// Alarm colour for `7700` emergencies and ADC `CLIP !` overload chips.
+priv const NIGHT_DANGER: u32 = 0xFF5A52
+priv const DAY_DANGER: u32 = 0xC4261D
+
+priv const NIGHT_GROUND: u32 = 0x141414
+priv const DAY_GROUND: u32 = 0xFDFDFD
+priv const NIGHT_INK: u32 = 0xF0F0F0
+priv const NIGHT_INK_HIGH: u32 = 0xFFFFFF
+priv const DAY_INK: u32 = 0x151517
+priv const DAY_INK_HIGH: u32 = 0x000000
+priv const NIGHT_DIM: u32 = 0xAAAAAA
+priv const NIGHT_DIM_HIGH: u32 = 0xDADADA
+priv const DAY_DIM: u32 = 0x64646B
+priv const DAY_DIM_HIGH: u32 = 0x292929
+priv const NIGHT_SURFACE: u32 = 0x1C1C1C
+priv const DAY_SURFACE: u32 = 0xFAFAFB
+priv const NIGHT_BORDER: u32 = 0x74747A
+priv const NIGHT_BORDER_HIGH: u32 = 0xDADADA
+priv const DAY_BORDER: u32 = 0x7A7A7E
+priv const DAY_BORDER_HIGH: u32 = 0x292929
+/// A red that stays apart from the ground, day or night, and from the garnet accent.
+pub const DANGER: u32 = 0xF04A4E
 
 /// Greyer than this, an accent would look like any other signal.
 priv const LEAST_COLOUR: u32 = 60
 /// An accent darker than this would sink into the night, and one lighter than the other into the day.
-priv const NIGHT_LIGHT: f32 = 110.0
+priv const NIGHT_LIGHT: f32 = 112.0
 priv const DAY_LIGHT: f32 = 115.0
+/// Contrast words need against their ground when the user picks the accent. AA is 4.5; keep margin.
+priv const TEXT_CONTRAST: f64 = 5.5
+
+@derive(Copy)
+pub enum Contrast { Standard, High }
 
 /// The light or the dark theme, with the accent the user picked in the system's settings, if any.
-pub fn look(day: bool, picked: Option<u32>) -> Look {
-    let accent = accent(day, picked)
-    if day { Look { ground: 0xF4F1EA, ink: 0x1E1C19, dim: 0x6E6A62, accent, day } } else { Look { ground: 0x0B0B0C, ink: 0xE9E6DF, dim: 0x7D7A75, accent, day } }
+/// High contrast strengthens `ink`, `dim` and `border` without changing the hues.
+pub fn look(day: bool, picked: Option<u32>, strength: Contrast = .Standard) -> Look {
+    let high_contrast = strength is .High
+    let fill = accent(day, picked)
+    let words = readable_accent(day, picked, fill)
+    if day {
+        Look {
+            ground: DAY_GROUND,
+            ink: if high_contrast { DAY_INK_HIGH } else { DAY_INK },
+            dim: if high_contrast { DAY_DIM_HIGH } else { DAY_DIM },
+            accent: fill,
+            day,
+            accent_text: words,
+            danger: DAY_DANGER,
+            surface: DAY_SURFACE,
+            border: if high_contrast { DAY_BORDER_HIGH } else { DAY_BORDER },
+            high_contrast,
+        }
+    } else {
+        Look {
+            ground: NIGHT_GROUND,
+            ink: if high_contrast { NIGHT_INK_HIGH } else { NIGHT_INK },
+            dim: if high_contrast { NIGHT_DIM_HIGH } else { NIGHT_DIM },
+            accent: fill,
+            day,
+            accent_text: words,
+            danger: NIGHT_DANGER,
+            surface: NIGHT_SURFACE,
+            border: if high_contrast { NIGHT_BORDER_HIGH } else { NIGHT_BORDER },
+            high_contrast,
+        }
+    }
 }
 
 priv fn accent(day: bool, picked: Option<u32>) -> u32 {
@@ -39,6 +110,74 @@ priv fn accent(day: bool, picked: Option<u32>) -> u32 {
     let light = 0.2126 * r.to_f32() + 0.7152 * g.to_f32() + 0.0722 * b.to_f32()
     if day { return if light > DAY_LIGHT { mix(0x000000, rgb, DAY_LIGHT / light) } else { rgb } }
     mix(rgb, 0xFFFFFF, (NIGHT_LIGHT - light) / (255.0 - light))
+}
+
+/// The accent as readable words: Morcego's own by default, or the picked fill clamped for AA text.
+priv fn readable_accent(day: bool, picked: Option<u32>, fill: u32) -> u32 {
+    let own = if day { RIPE_FRUIT_TEXT } else { FRUIT_TEXT }
+    let .Some(rgb) = picked else { return own }
+    let r = (rgb >> 16) & 255
+    let g = (rgb >> 8) & 255
+    let b = rgb & 255
+    if std.num.max(r, std.num.max(g, b)) - std.num.min(r, std.num.min(g, b)) < LEAST_COLOUR { return own }
+    readable(fill, if day { DAY_GROUND } else { NIGHT_GROUND }, day)
+}
+
+/// `rgb`, pushed toward black by day or white by night until its words clear `TEXT_CONTRAST`.
+priv fn readable(rgb: u32, ground: u32, day: bool) -> u32 {
+    if contrast(rgb, ground) >= TEXT_CONTRAST && apca_lc(rgb, ground).abs() >= 55.0 { return rgb }
+    let toward: u32 = if day { 0x000000 } else { 0xFFFFFF }
+    for i in 1..65u32 {
+        let mixed = mix(rgb, toward, i.to_f32() / 64.0)
+        if contrast(mixed, ground) >= TEXT_CONTRAST && apca_lc(mixed, ground).abs() >= 55.0 { return mixed }
+    }
+    toward
+}
+
+/// Relative luminance from 0 to 1, as WCAG 2.2 defines it.
+pub fn luminance(rgb: u32) -> f64 {
+    let r = lift(channel(rgb, 16).to_f64() / 255.0)
+    let g = lift(channel(rgb, 8).to_f64() / 255.0)
+    let b = lift(channel(rgb, 0).to_f64() / 255.0)
+    0.2126 * r + 0.7152 * g + 0.0722 * b
+}
+
+priv fn lift(c: f64) -> f64 {
+    if c <= 0.04045 { c / 12.92 } else { std.f64.pow((c + 0.055) / 1.055, 2.4) }
+}
+
+/// WCAG 2.2 contrast ratio between two colours, from 1 to 21.
+pub fn contrast(a: u32, b: u32) -> f64 {
+    let la = luminance(a)
+    let lb = luminance(b)
+    (std.f64.max(la, lb) + 0.05) / (std.f64.min(la, lb) + 0.05)
+}
+
+/// APCA 0.0.98G-4g perceptual lightness contrast, -108 to +106.
+/// Positive is dark words on a light ground; negative is light words on a dark ground.
+pub fn apca_lc(text_rgb: u32, ground_rgb: u32) -> f32 {
+    let text = softened(perceived(text_rgb))
+    let ground = softened(perceived(ground_rgb))
+    if ground > text {
+        let sapc = (std.f64.pow(ground, 0.56) - std.f64.pow(text, 0.57)) * 1.14
+        let out = if sapc < 0.1 { 0.0 } else { sapc - 0.027 }
+        (out * 100.0).to_f32()
+    } else {
+        let sapc = (std.f64.pow(ground, 0.65) - std.f64.pow(text, 0.62)) * 1.14
+        let out = if sapc > -0.1 { 0.0 } else { sapc + 0.027 }
+        (out * 100.0).to_f32()
+    }
+}
+
+priv fn perceived(rgb: u32) -> f64 {
+    let r = channel(rgb, 16).to_f64() / 255.0
+    let g = channel(rgb, 8).to_f64() / 255.0
+    let b = channel(rgb, 0).to_f64() / 255.0
+    0.2126729 * std.f64.pow(r, 2.4) + 0.7151522 * std.f64.pow(g, 2.4) + 0.0721750 * std.f64.pow(b, 2.4)
+}
+
+priv fn softened(y: f64) -> f64 {
+    if y > 0.022 { y } else { y + std.f64.pow(0.022 - y, 1.414) }
 }
 
 /// `from` moved towards `to`, by 0 to 1.
@@ -82,7 +221,8 @@ pub fn Pix.dot(mut p: Pix, x: i64, y: i64, size: i64, rgb: u32, a: f32) {
     }
 }
 
-/// The rows of a character, 5 dots wide.
+/// The rows of a character, 5 dots wide. `.` and `,` are drawn compactly by `digits`, but
+/// keep a centred 2×2 point here for the terminal.
 pub fn glyph(c: u8) -> [u8; 7] {
     match c {
         '0' => [14, 27, 27, 27, 27, 27, 14],
@@ -97,26 +237,68 @@ pub fn glyph(c: u8) -> [u8; 7] {
         '9' => [14, 27, 27, 15, 3, 3, 14],
         '_' => [0, 0, 0, 0, 0, 0, 31],
         '-' => [0, 0, 0, 31, 0, 0, 0],
+        '.' => [0, 0, 0, 0, 0, 12, 12],
+        ',' => [0, 0, 0, 0, 12, 12, 8],
         _ => [0, 0, 0, 0, 0, 12, 12],
     }
 }
 
+/// The rows of a compact point, 2 dots wide: the point itself, or a comma with its tail.
+priv fn mark(c: u8) -> [u8; 7] {
+    if c == ',' { [0, 0, 0, 0, 3, 3, 2] } else { [0, 0, 0, 0, 0, 3, 3] }
+}
+
 priv const DIGIT_CELL: u64 = 14
+/// Digits, `-` and `_` take six columns; `.` and `,` take three.
+priv const DIGIT_COLS: u64 = 6
+priv const MARK_COLS: u64 = 3
+/// The widest big number: eight typed characters and the cursor.
+priv const VFO_DIGIT_COLS: u64 = 9 * DIGIT_COLS
 pub const DIGITS_H: f32 = 49.0
 
-/// Big digits made of dots, each `cell` pixels apart.
+priv fn digit_cols(c: u8) -> u64 { if c == '.' || c == ',' { MARK_COLS } else { DIGIT_COLS } }
+
+/// Big digits made of dots, each `cell` pixels apart. Digits, `-` and `_` are tabular, six
+/// columns wide; `.` and `,` are compact, three columns wide, with a centred 2×2 dot.
 pub fn digits(text: str, rgb: u32, cell: u64 = DIGIT_CELL) -> Pix {
-    let p = Pix.new(std.num.max(text.len(), 1) * 6 * cell, 7 * cell)
+    let cols: u64 = 0
+    for i in 0..text.len() { cols += digit_cols(text.byte(i)) }
+    let p = Pix.new((if text.is_empty() { DIGIT_COLS } else { cols }) * cell, 7 * cell)
+    let size: u64 = cell - (if cell > 10 { 2 } else { 1 })
+    let at: u64 = 0
     for i in 0..text.len() {
-        let g = glyph(text.byte(i))
+        let c = text.byte(i)
+        if c == '.' || c == ',' {
+            // The 2-dot-wide mark sits in a 3-column slot, with equal ink margins each side.
+            let rows = mark(c)
+            let left = at * cell + (2 * cell - size) / 2
+            for y in 0..7u64 {
+                for x in 0..2u64 {
+                    if (rows[y] >> (1 - x).to_u8()) & 1 == 0 { continue }
+                    p.dot((left + x * cell).to_i64(), (y * cell).to_i64(), size.to_i64(), rgb, 1.0)
+                }
+            }
+            at += MARK_COLS
+            continue
+        }
+        let g = glyph(c)
         for y in 0..7u64 {
             for x in 0..5u64 {
                 if (g[y] >> (4 - x).to_u8()) & 1 == 0 { continue }
-                p.dot(((i * 6 + x) * cell).to_i64(), (y * cell).to_i64(), cell.to_i64() - (if cell > 10 { 2 } else { 1 }), rgb, 1.0)
+                p.dot(((at + x) * cell).to_i64(), (y * cell).to_i64(), size.to_i64(), rgb, 1.0)
             }
         }
+        at += DIGIT_COLS
     }
     p
+}
+
+/// The room the big number must always have, in points, so the words beside it stay still when
+/// the station changes. `compact` is the panel's six-pixel dots; otherwise the window's
+/// `DIGIT_CELL`. Wide enough for the longest number: eight typed digits and the cursor.
+pub fn vfo_min_width(compact: bool) -> f32 {
+    let cell: u64 = if compact { 6 } else { DIGIT_CELL }
+    (VFO_DIGIT_COLS * cell).to_f32() / 2.0
 }
 
 /// The bat's box in points. Its pictures are twice as fine.
@@ -193,33 +375,194 @@ pub fn Pup.specks(b: Pup, k: Look) -> Vec<Speck> {
     out
 }
 
-pub fn bat(mut p: Pix, pose: Pose, k: Look) {
+/// Its picture's size in pixels, twice its points, at `cell` pixels from one dot to the next.
+pub fn bat_size(cell: i64) -> (u64, u64) {
+    let c = std.num.max(cell, 1).to_u64()
+    (BAT_W * 2 * c / 10, BAT_H * 2 * c / 10)
+}
+
+/// Draws the bat with dots `cell` pixels apart, in a picture made for `bat_size(cell)`.
+pub fn bat_with(mut p: Pix, pose: Pose, k: Look, cell: i64) {
     p.clear()
-    let top: i64 = match pose { .WingsUp => 40, .WingsDown => 26, _ => 0 }
-    for s in specks(pose, k) { p.dot(BAT_W.to_i64() + s.x * BAT_CELL, top + s.y * BAT_CELL, BAT_CELL - 2, s.rgb, s.light) }
+    let c = std.num.max(cell, 1)
+    let mid = p.w.to_i64() / 2
+    let top: i64 = match pose { .WingsUp => 40 * c / 10, .WingsDown => 26 * c / 10, _ => 0 }
+    let size = if c <= 4 { std.num.max(c - 1, 1) } else { c - 2 }
+    for s in specks(pose, k) { p.dot(mid + s.x * c, top + s.y * c, size, s.rgb, s.light) }
 }
 
 priv fn channel(rgb: u32, shift: u32) -> f32 { ((rgb >> shift) & 255).to_f32() }
 
 /// Two 256-step RGBA ramps out of the ground: the ink, then the accent. By night the top fifth glows
 /// white, and by day it darkens.
+/// sRGB to linear light, 0 to 1.
+priv fn linear_light(c: f32) -> f32 {
+    let v = c / 255.0
+    if v <= 0.04045 { v / 12.92 } else { std.f32.pow((v + 0.055) / 1.055, 2.4) }
+}
+
+/// Linear light back to sRGB, 0 to 1.
+priv fn srgb_light(v: f32) -> f32 {
+    let x = std.f32.clamp(v, 0.0, 1.0)
+    if x <= 0.0031308 { x * 12.92 } else { 1.055 * std.f32.pow(x, 1.0 / 2.4) - 0.055 }
+}
+
+/// OKLab lightness and colour axes: equal steps here are equal steps to the eye.
+@derive(Copy)
+priv struct Lab { l: f32, a: f32, b: f32 }
+
+priv fn to_lab(rgb: u32) -> Lab {
+    let r = linear_light(channel(rgb, 16))
+    let g = linear_light(channel(rgb, 8))
+    let b = linear_light(channel(rgb, 0))
+    let l = std.f32.cbrt(0.4122214708 * r + 0.5363325363 * g + 0.0514459929 * b)
+    let m = std.f32.cbrt(0.2119034982 * r + 0.6806995451 * g + 0.1073969566 * b)
+    let s = std.f32.cbrt(0.0883024619 * r + 0.2817188376 * g + 0.6299787005 * b)
+    Lab {
+        l: 0.2104542553 * l + 0.7936177850 * m - 0.0040720468 * s,
+        a: 1.9779984951 * l - 2.4285922050 * m + 0.4505937099 * s,
+        b: 0.0259040371 * l + 0.7827717662 * m - 0.8086757660 * s,
+    }
+}
+
+priv fn lab_byte(v: f32) -> u32 { std.f32.round(srgb_light(v) * 255.0).to_u32() }
+
+priv fn from_lab(c: Lab) -> u32 {
+    let l = c.l + 0.3963377774 * c.a + 0.2158037573 * c.b
+    let m = c.l - 0.1055613458 * c.a - 0.0638541728 * c.b
+    let s = c.l - 0.0894841775 * c.a - 1.2914855480 * c.b
+    let l3 = l * l * l
+    let m3 = m * m * m
+    let s3 = s * s * s
+    let r = lab_byte(4.0767416621 * l3 - 3.3077115913 * m3 + 0.2309699292 * s3)
+    let g = lab_byte(-1.2684380046 * l3 + 2.6097574011 * m3 - 0.3413193965 * s3)
+    let b = lab_byte(-0.0041960863 * l3 - 0.7034186147 * m3 + 1.7076147010 * s3)
+    (r << 16) | (g << 8) | b
+}
+
+/// Relative luminance, scaled by 10000 so shade order is exact in integers.
+priv fn weighted_light(rgb: u32) -> u32 {
+    2126 * ((rgb >> 16) & 255) + 7152 * ((rgb >> 8) & 255) + 722 * (rgb & 255)
+}
+
+/// One 8-bit notch further into the light (night) or dark (day), preferring the
+/// heaviest channel that still has room toward the hue.
+priv fn notch(rgb: u32, ground: u32, hue: u32, day: bool) -> u32 {
+    let picks = [8u32, 16, 0]
+    for shift in picks {
+        let c = (rgb >> shift) & 255
+        let from = (ground >> shift) & 255
+        let to = (hue >> shift) & 255
+        let toward = if day { to < from && c > to } else { to > from && c < to }
+        if toward { return if day { rgb - (1u32 << shift) } else { rgb + (1u32 << shift) } }
+    }
+    for shift in picks {
+        let c = (rgb >> shift) & 255
+        if (if day { c > 0 } else { c < 255 }) { return if day { rgb - (1u32 << shift) } else { rgb + (1u32 << shift) } }
+    }
+    rgb
+}
+
+/// One 8-bit notch back toward the ground's light, for shades that would pass the hue or
+/// tie the one before.
+priv fn recede(rgb: u32, ground: u32, hue: u32, day: bool) -> u32 {
+    let picks = [0u32, 16, 8]
+    for shift in picks {
+        let c = (rgb >> shift) & 255
+        let from = (ground >> shift) & 255
+        let to = (hue >> shift) & 255
+        let toward = if day { to < from && c < from } else { to > from && c > from }
+        if toward { return if day { rgb + (1u32 << shift) } else { rgb - (1u32 << shift) } }
+    }
+    for shift in picks {
+        let c = (rgb >> shift) & 255
+        if (if day { c < 255 } else { c > 0 }) { return if day { rgb + (1u32 << shift) } else { rgb - (1u32 << shift) } }
+    }
+    rgb
+}
+
+/// Two 256-step RGBA ramps out of the ground: the ink, then the accent. Lightness is shaped
+/// monotonically in OKLab, keeping chroma and the full range of texture up to the last shade.
 pub fn ramps(k: Look) -> Vec<u8> {
     let out: Vec<u8> = []
     for hue in [k.ink, k.accent] {
-        for i in 0..256u32 {
+        let g = to_lab(k.ground)
+        let h = to_lab(hue)
+        let colors: Vec<u32> = []
+        colors.push(k.ground)
+        let prev: u32 = k.ground
+        for i in 1..255u32 {
             let t = i.to_f32() / 255.0
-            let hot = std.f32.max(t - 0.8, 0.0) * 5.0
-            let rgb = mix(mix(k.ground, hue, t * 1.25), if k.day { 0x000000 } else { 0xFFFFFF }, hot * (if k.day { 0.35 } else { 0.8 }))
+            let u = std.f32.pow(t, 0.8)
+            let c = Lab { l: g.l + (h.l - g.l) * u, a: g.a + (h.a - g.a) * u, b: g.b + (h.b - g.b) * u }
+            let next = from_lab(c)
+            let tries: u32 = 0
+            while tries < 16 && (if k.day { weighted_light(next) >= weighted_light(prev) } else { weighted_light(next) <= weighted_light(prev) }) {
+                let bumped = notch(next, k.ground, hue, k.day)
+                if bumped == next { break }
+                next = bumped
+                tries += 1
+            }
+            colors.push(next)
+            prev = next
+        }
+        colors.push(hue)
+        // A rounded shade can tie its neighbour or pass the hue; walk back from the top
+        // until every shade is strictly on its side of the next.
+        for back in 0..254u32 {
+            let at = 254 - back
+            let tries: u32 = 0
+            while tries < 2048 && (if k.day { weighted_light(colors[at]) <= weighted_light(colors[at + 1]) } else { weighted_light(colors[at]) >= weighted_light(colors[at + 1]) }) {
+                let lower = recede(colors[at], k.ground, hue, k.day)
+                if lower == colors[at] { break }
+                colors[at] = lower
+                tries += 1
+            }
+        }
+        for rgb in colors {
             for c in [rgb >> 16, rgb >> 8, rgb, 255] { out.push(c.to_u8()) }
         }
     }
     out
 }
 
+/// Lines in the 8.0 seconds the waterfall shows: `play` makes 62.5 lines a second.
+pub const FALL_TARGET_LINES: u64 = 500;
+
+/// How tall the waterfall picture is in pixels, and how many lines blend into each of its rows,
+/// for a waterfall `pt` points tall. `px_h * every == FALL_TARGET_LINES` at every height, so the picture
+/// always spans the whole 8.0 seconds, and `px_h` stays close to its 2x height on screen. A short
+/// window blends more lines into a row; a tall one stretches the same 8 seconds, never showing
+/// time that can no longer be heard again.
+pub fn fall_shape(pt: f32) -> (u64, u64) {
+    let target = std.f32.max(pt, 1.0) * 2.0
+    let choices = [1u64, 2, 4, 5, 10, 20, 25, 50, 100, 125, 250, 500]
+    let every: u64 = 1
+    let closest: f32 = std.f32.MAX
+    for choice in choices {
+        let px_h = FALL_TARGET_LINES / choice
+        let ratio = px_h.to_f32() / target
+        let off = std.f32.max(ratio, 1.0 / ratio)
+        if off < closest {
+            closest = off
+            every = choice
+        }
+    }
+    (FALL_TARGET_LINES / every, every)
+}
+
+/// The line of the waterfall at `y`, from 0 at its top to 1 at its bottom: 0 to `FALL_TARGET_LINES - 1`.
+pub fn fall_line(y: f32) -> u64 { std.num.min((std.f32.max(y, 0.0) * FALL_TARGET_LINES.to_f32()).to_u64(), FALL_TARGET_LINES - 1) }
+
+/// Where line `line` of the waterfall sits from its top (0) to its bottom (1). `fall_line` is its
+/// other half, so the pointer and the playhead name the same line for the same place.
+pub fn fall_spot(line: u64) -> f32 { (std.num.min(line, FALL_TARGET_LINES - 1).to_f32() + 0.5) / FALL_TARGET_LINES.to_f32() }
+
 /// The waterfall. It only draws the lines it hasn't drawn yet, unless the view moved. Each row of
 /// pixels blends `every` lines.
 pub struct Fall {
     pub pix: Pix
+    /// The neutral ink ramp, then the garnet passband ramp.
     priv ramp: Vec<u8>
     priv view: morcego.band.View
     priv every: u64
@@ -227,12 +570,23 @@ pub struct Fall {
     priv count: u64
 }
 
-pub fn Fall.new(k: Look) -> Fall { Fall { pix: Pix.new(1, 1), ramp: ramps(k), view: morcego.band.View.around(0), every: 1, count: 0 } }
+pub fn Fall.new(k: Look) -> Fall {
+    Fall { pix: Pix.new(1, 1), ramp: ramps(k), view: morcego.band.View.around(0), every: 1, count: 0 }
+}
+
+/// Draws the waterfall unless it is paused. Returns whether the picture changed: while paused the
+/// old picture stays, and `heard` keeps taking lines in for when it moves again.
+pub fn Fall.live(mut f: Fall, paused: bool, heard: morcego.band.Heard, v: morcego.band.View, w: u64, h: u64, every: u64) -> bool {
+    if paused { return false }
+    if f.count == heard.count / every && v == f.view && every == f.every && w == f.pix.w && h == f.pix.h { return false }
+    f.draw(heard, v, w, h, every)
+    true
+}
 
 pub fn Fall.draw(mut f: Fall, heard: morcego.band.Heard, v: morcego.band.View, w: u64, h: u64, every: u64) {
     let count = heard.count / every
     let fresh = count - std.num.min(f.count, count)
-    let all = v != f.view || every != f.every || w != f.pix.w || h != f.pix.h || fresh >= h
+    let all = count < f.count || v != f.view || every != f.every || w != f.pix.w || h != f.pix.h || fresh >= h
     if w != f.pix.w || h != f.pix.h { f.pix = Pix.new(w, h) }
     if !all && fresh > 0 { f.pix.px.copy_within(fresh * w * 4, 0, (h - fresh) * w * 4) }
     f.every = every
@@ -248,7 +602,7 @@ priv fn Fall.line(mut f: Fall, heard: morcego.band.Heard, v: morcego.band.View, 
     let youngest = heard.count % f.every + y * f.every
     let lines: Vec<morcego.band.Line> = []
     for i in 0..f.every { if heard.line(youngest + i) is .Some(l) { lines.push(l) } }
-    // Only what was heard at that moment is in the accent.
+    // Only what was heard at that moment is in the garnet passband.
     let spans: Vec<(f64, f64)> = if lines.is_empty() { [] } else { heard.spans(lines[0]) }
     for x in 0..w {
         let hz = v.lo + step * x.to_f64()
@@ -257,19 +611,77 @@ priv fn Fall.line(mut f: Fall, heard: morcego.band.Heard, v: morcego.band.View, 
         shade /= f.every
         // Coarse pixels show the brightest of many bins, which would all glow white.
         if f.every > 1 { shade = shade * 3 / 4 }
-        if spans.any({ s => hz > s.0 && hz < s.1 }) { shade += 256 }
-        let at = (y * w + x) * 4
-        for c in 0..4u64 { f.pix.px[at + c] = f.ramp[shade * 4 + c] }
+        let lit = spans.any({ s => hz > s.0 && hz < s.1 })
+        let index: u64 = shade + (if lit { 256u64 } else { 0u64 })
+        let at_pix = (y * w + x) * 4
+        for c in 0..4u64 { f.pix.px[at_pix + c] = f.ramp[index * 4 + c] }
     }
 }
 
-/// Height of the spectrum in points, and how much of its top belongs to the bat.
-pub const SPECTRUM_H: u64 = 264
-pub const PERCH_H: u64 = 104
+/// The smallest and largest the spectrum gets, in points.
+pub const SPECTRUM_MIN_H: f32 = 108.0
+pub const SPECTRUM_MAX_H: f32 = 264.0
+/// How much of the height left after the fixed bars goes to the spectrum.
+pub const SPEC_RATIO: f32 = 0.45
+/// The perch and bat dot size in a compact window, below `COMPACT_BELOW_H` points tall.
+pub const PERCH_COMPACT_H: f32 = 36.0
+pub const BAT_CELL_COMPACT: i64 = 3
+/// The perch and bat dot size in a standard window, reached at `FULL_AT_H` points tall.
+pub const PERCH_FULL_H: f32 = 51.0
+pub const BAT_CELL_FULL: i64 = 4
+pub const COMPACT_BELOW_H: f32 = 620.0
+pub const FULL_AT_H: f32 = 760.0
 
-priv const PITCH: u64 = 8
+/// How tall the spectrum is, how much of its top belongs to the bat, and how big the bat's dots are.
+@derive(Copy, Eq)
+pub struct Layout {
+    pub spec_h: f32
+    pub perch_h: f32
+    pub bat_cell: i64
+}
+
+/// The layout for a window with `avail` points left for the spectrum and waterfall, `window_h` points tall.
+pub fn layout(avail: f32, window_h: f32) -> Layout {
+    let spec_h = std.f32.clamp(avail * SPEC_RATIO, SPECTRUM_MIN_H, SPECTRUM_MAX_H)
+    // Compact below COMPACT_BELOW_H, then easing up to the full perch at FULL_AT_H.
+    let t = std.f32.clamp((window_h - COMPACT_BELOW_H) / (FULL_AT_H - COMPACT_BELOW_H), 0.0, 1.0)
+    let perch_h = PERCH_COMPACT_H + (PERCH_FULL_H - PERCH_COMPACT_H) * t
+    let cell = BAT_CELL_COMPACT + (t * (BAT_CELL_FULL - BAT_CELL_COMPACT).to_f32()).floor().to_i64()
+    Layout { spec_h, perch_h, bat_cell: std.num.min(std.num.max(cell, BAT_CELL_COMPACT), BAT_CELL_FULL) }
+}
+
+/// Fine dot pitch, twice a 3.5-point lattice.
+priv const PITCH: u64 = 7
 /// The signal that fills the spectrum.
 pub const TALLEST_DB: f32 = 50.0
+/// How close the pointer has to be to the squelch line to grab it, in points.
+pub const SQUELCH_GRAB_PT: f32 = 8.0
+/// Pixels of a dash and of the gap after it on the squelch line, at twice-point resolution.
+priv const DASH_ON: i64 = 8
+priv const DASH_OFF: i64 = 6
+
+pub fn standard() -> Layout { layout(510.0, 760.0) }
+
+/// How many rows of signal the window's spectrum holds.
+pub fn signal_rows(lay: Layout = standard()) -> u64 {
+    let floor = (lay.spec_h * 2.0).to_u64() - PITCH * 2
+    (floor - (lay.perch_h * 2.0).to_u64()) / PITCH
+}
+
+/// Where a squelch in dB sits, in points from the top of the window's spectrum. The twin of the
+/// line `signals` draws.
+pub fn squelch_y(db: i32, lay: Layout = standard()) -> f32 {
+    let floor = lay.spec_h - PITCH.to_f32()
+    floor - (db.to_f32() / TALLEST_DB) * signal_rows(lay).to_f32() * PITCH.to_f32() / 2.0
+}
+
+/// The squelch in dB a pointer at `y` points below the top of the window's spectrum asks for,
+/// from 0 to 30. The inverse of `squelch_y`.
+pub fn squelch_db_at(y: f32, lay: Layout = standard()) -> i32 {
+    let floor = lay.spec_h - PITCH.to_f32()
+    let travel = signal_rows(lay).to_f32() * PITCH.to_f32() / 2.0
+    std.num.clamp(((floor - y) / travel * TALLEST_DB).round().to_i32(), 0, morcego.knobs.MOST_SQUELCH_DB)
+}
 
 /// Height of the band map in points, without its labels.
 pub const MAP_H: u64 = 26
@@ -351,21 +763,43 @@ pub struct Marks {
     /// Asked for, but not confirmed yet.
     pub wanted_hz: Option<u32>
     pub pointed_hz: Option<u32>
+    /// The dongle's own centre, where its local oscillator leaves a spike. 0 leaves it unmarked.
+    pub centre_hz: u32 = 0
     /// The other stations that stay, and whether each is heard now.
     pub ears: Vec<(u32, bool)> = []
     /// The bat as many small ones, while he is.
     pub flock: Vec<Pup> = []
+    /// The station whose passband rails and grip tabs are shown, while the pointer or width knob reveals them.
+    pub rails_hz: Option<u32> = .None
+    /// Which rail is under the pointer or being dragged: 0 is the low edge, 1 the high.
+    pub rail: Option<u8> = .None
+    /// Where the voice squelch stands, in dB, or `None` on a band without voices.
+    pub squelch_db: Option<i32> = .None
 }
 
 /// The wire the bat hangs from, the signals as columns of dots, and the marks. `p` is twice as fine
 /// as points.
-pub fn spectrum(mut p: Pix, heard: morcego.band.Heard, v: morcego.band.View, m: Marks, k: Look) {
-    signals(mut p, heard, v, m, k, PERCH_H * 2)
+pub fn spectrum(mut p: Pix, heard: morcego.band.Heard, v: morcego.band.View, m: Marks, k: Look, lay: Layout) {
+    // Signal columns start below the perch, so no spectrum dot is ever drawn behind the bat.
+    signals(mut p, heard, v, m, k, (lay.perch_h * 2.0).to_u64())
     for cx in 0..p.w / PITCH { p.dot((cx * PITCH).to_i64(), 0, 3, k.ink, 0.35) }
     for b in m.flock {
         let x = (v.across(b.at) * p.w.to_f64()).to_i64()
         let cell = b.cell()
-        for s in b.specks(k) { p.dot(x + s.x * cell - cell / 2, (b.drop * 2.0).to_i64() + s.y * cell, cell - 1, s.rgb, s.light) }
+        // Adjacent voice channels may be just a few pixels apart. Keep each
+        // hanging bat centred over its own channel as the spectrum zooms.
+        if b.hangs() {
+            for other in m.flock {
+                if other.hz == b.hz || !other.hangs() { continue }
+                let gap = ((other.at - b.at) / v.span * p.w.to_f64()).abs()
+                cell = std.num.min(cell, (gap / (if b.lead { 5.0 } else { 6.0 })).to_i64())
+            }
+            if cell < 2 {
+                p.dot(x - 1, 6, 3, if b.pose is .Awake { k.accent } else { k.dim }, 1.0)
+                continue
+            }
+        }
+        for s in b.specks(k) { p.dot(x + s.x * cell - cell / 2, (b.drop * 2.0).to_i64() + s.y * cell, if cell < 4 { cell } else { cell - 1 }, s.rgb, s.light) }
     }
 }
 
@@ -374,28 +808,97 @@ pub fn signals(mut p: Pix, heard: morcego.band.Heard, v: morcego.band.View, m: M
     p.clear()
     let cols = p.w / PITCH
     let floor = p.h - PITCH * 2
-    let rows = (floor - top) / PITCH
+    let rows = if floor > top { (floor - top) / PITCH } else { 0 }
+    // Subtle hairline dB guides behind the dots, at the heights squelch_y and the labels use.
+    for db in [10u32, 20, 30, 40] {
+        let y = (floor.to_f32() - (db.to_f32() / TALLEST_DB) * rows.to_f32() * PITCH.to_f32()).round().to_i64()
+        if y >= top.to_i64() && y + 1 < p.h.to_i64() {
+            for x in 0..p.w {
+                p.dot(x.to_i64(), y, 1, k.ink, 0.065)
+                p.dot(x.to_i64(), y + 1, 1, k.ink, 0.065)
+            }
+        }
+    }
     for cx in 0..cols {
         let x = (cx * PITCH).to_i64()
         let from = v.hz(cx.to_f64() / cols.to_f64())
         let to = v.hz((cx + 1).to_f64() / cols.to_f64())
-        let lit = heard.level_between(from, to) / TALLEST_DB * rows.to_f32()
+        let lit = std.f32.clamp(heard.level_between(from, to) / TALLEST_DB, 0.0, 1.0) * rows.to_f32()
         let mine = (m.playing_hz is .Some(hz) && (from - hz.to_f64()).abs() < m.half_hz) || m.ears.any({ e => e.1 && (from - e.0.to_f64()).abs() < m.half_hz })
-        for r in 0..rows {
-            if r.to_f32() >= lit { break }
-            let near = 1.0 - (lit - r.to_f32()) / (rows.to_f32() * 0.9)
-            p.dot(x, (floor - (r + 1) * PITCH).to_i64(), if mine { 6 } else { 5 }, if mine { k.accent } else { k.ink }, 0.22 + 0.78 * near * near)
+        let tall = lit.ceil().to_u64()
+        if tall == 0 { continue }
+        let dot_x = x + ((PITCH - 5) / 2).to_i64()
+        for r in 0..tall {
+            let scale: f32 = if mine { 1.0 } else { 0.88 }
+            let a: f32 = if r + 1 == tall { scale } else { scale * (0.14 + 0.63 * (r + 1).to_f32() / tall.to_f32()) }
+            p.dot(dot_x, (floor - (r + 1) * PITCH).to_i64(), 5, if mine { k.accent } else { k.ink }, a)
         }
     }
-    let brackets: Vec<(u32, u32)> = []
-    for (hz, awake) in m.ears { brackets.push((hz, if awake { k.accent } else { k.dim })) }
-    if m.playing_hz is .Some(hz) { brackets.push((hz, k.accent)) }
-    for (hz, rgb) in brackets {
+    // The dongle's own local oscillator leaves a spike at its centre. A quiet dashed line names
+    // it, starting below the perch so it never draws under the bat.
+    let dash: i64 = 16
+    if m.centre_hz != 0 {
+        let x = (v.across(m.centre_hz.to_f64()) * p.w.to_f64()).to_i64()
+        if x >= 0 && x < p.w.to_i64() {
+            let y = top.to_i64()
+            while y < floor.to_i64() {
+                p.dot(x - 1, y, 3, k.dim, 0.5)
+                p.dot(x - 1, y + 3, 3, k.dim, 0.35)
+                y += dash
+            }
+        }
+    }
+    // The passband bracket and its triangle keep their silhouette above the bottom edge at any dot pitch.
+    let margin = PITCH.to_i64() * 2
+    let bracket_y = floor.to_i64() + margin - 12
+    let tri_y = floor.to_i64() + margin - 9
+    let cap_y = floor.to_i64() + margin - 20
+    let brackets: Vec<(u32, u32, bool, bool)> = []
+    for (hz, awake) in m.ears { brackets.push((hz, if awake { k.accent } else { k.dim }, false, awake)) }
+    if m.playing_hz is .Some(hz) { brackets.push((hz, k.accent, true, true)) }
+    for (hz, rgb, active, awake) in brackets {
         let half = m.half_hz
         let left = (v.across(hz.to_f64() - half) * p.w.to_f64()).to_i64()
         let right = (v.across(hz.to_f64() + half) * p.w.to_f64()).to_i64()
-        for x in left..right { p.dot(x, floor.to_i64() + 4, 3, rgb, 1.0) }
-        for x in [left, right - 3] { for y in 0..8i64 { p.dot(x, floor.to_i64() - 4 + y, 3, rgb, 1.0) } }
+        let cx = (v.across(hz.to_f64()) * p.w.to_f64()).to_i64()
+        if awake {
+            for x in left..right { p.dot(x, bracket_y, 3, rgb, 1.0) }
+            for x in [left, right - 3] { for y in 0..8i64 { p.dot(x, cap_y + y, 3, rgb, 1.0) } }
+        } else {
+            // Muted or inactive ears use a dashed bracket, a second shape that reads without colour.
+            let x = left
+            while x < right {
+                let end = std.num.min(x + 12, right)
+                for at in x..end { p.dot(at, bracket_y, 3, rgb, 1.0) }
+                x += 20
+            }
+            for ex in [left, right - 3] { for y in [0i64, 1, 6, 7] { p.dot(ex, cap_y + y, 3, rgb, 1.0) } }
+        }
+        if active {
+            // A small downward pyramid under the bracket's centre marks the tuned passband shape
+            // as well as by colour.
+            for (dx, row) in [(-8i64, 0i64), (0, 0), (8, 0), (-4, 1), (4, 1), (0, 2)] {
+                p.dot(cx + dx - 1, tri_y + row * 3, 3, rgb, 1.0)
+            }
+        }
+    }
+    if m.squelch_db is .Some(db) {
+        let y = (floor.to_f32() - (db.to_f32() / TALLEST_DB) * rows.to_f32() * PITCH.to_f32()).round().to_i64()
+        if y >= 0 && y + 1 < p.h.to_i64() {
+            let rgb = if db == 0 { k.accent } else { k.ink }
+            let a = if db == 0 { 0.78 } else { 0.58 }
+            let x: i64 = 0
+            while x < p.w.to_i64() {
+                for dx in 0..DASH_ON {
+                    let xx = x + dx
+                    if xx < p.w.to_i64() {
+                        p.dot(xx, y, 1, rgb, a)
+                        p.dot(xx, y + 1, 1, rgb, a)
+                    }
+                }
+                x += DASH_ON + DASH_OFF
+            }
+        }
     }
     for (hz, rgb, light) in [(m.pointed_hz, k.ink, 0.35f32), (m.wanted_hz, k.accent, 0.9)] {
         let .Some(at) = hz else { continue }
@@ -404,6 +907,38 @@ pub fn signals(mut p: Pix, heard: morcego.band.Heard, v: morcego.band.View, m: M
         while y < p.h.to_i64() {
             p.dot(x - 1, y, 3, rgb, light)
             y += PITCH.to_i64()
+        }
+    }
+    // The tuned station under the bat, while it is really playing: a solid, thin garnet line.
+    if m.playing_hz is .Some(hz) {
+        let x = (v.across(hz.to_f64()) * p.w.to_f64()).round().to_i64()
+        let y = top.to_i64()
+        while y < floor.to_i64() {
+            p.dot(x - 1, y, 1, k.accent, 0.96)
+            p.dot(x, y, 1, k.accent, 0.96)
+            y += 1
+        }
+    }
+    if m.rails_hz is .Some(hz) {
+        let half = m.half_hz
+        let left = (v.across(hz.to_f64() - half) * p.w.to_f64()).to_i64()
+        let right = (v.across(hz.to_f64() + half) * p.w.to_f64()).to_i64()
+        let upper = top.to_i64()
+        let lower = floor.to_i64()
+        let middle = (upper + lower) / 2
+        for (i, x) in [(0u8, left), (1u8, right - 3)] {
+            let hot = m.rail == .Some(i)
+            let rgb = if hot { k.accent } else { k.ink }
+            let light: f32 = if hot { 1.0 } else if m.rail.is_some() { 0.55 } else { 0.75 }
+            let y = upper
+            while y < lower {
+                p.dot(x, y, 3, rgb, light)
+                y += PITCH.to_i64()
+            }
+            // The grip tab, half way up the rail, wider than the rail itself.
+            for dy in -14..14i64 { p.dot(x - 4, middle + dy, 10, rgb, light) }
+            // A notch across it so it reads as a handle.
+            for dx in 0..5i64 { p.dot(x - 4 + dx, middle - 1, if dx == 0 || dx == 4 { 2 } else { 5 }, k.ground, 1.0) }
         }
     }
 }

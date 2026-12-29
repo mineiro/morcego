@@ -6,6 +6,17 @@ priv struct Rig { panel: Panel, scene: ui.Scene<Msg>, shell: ui.FakeShell }
 /// Inside the spectrum, and inside the waterfall.
 priv const AIR: f32 = 100.0
 priv const FALL: f32 = AIR_Y + FALL_Y
+/// The panel's control rail, and the centres of its three controls.
+priv const RAIL: f32 = RAIL_Y + RAIL_H / 2.0
+priv const RAIL_SKY: f32 = 172.0
+priv const RAIL_PIN: f32 = 226.0
+priv const RAIL_OPEN: f32 = 295.0
+/// The rail's replay and live controls.
+priv const RAIL_REPLAY: f32 = 14.0 + 24.0
+priv const RAIL_LIVE: f32 = 14.0 + 21.0
+/// The Try Demo Air button in the empty stage when there is no dongle.
+priv const DEMO_X: f32 = W / 2.0
+priv const DEMO_Y: f32 = AIR_Y + 64.0 + 20.0 + 8.0 + 16.0 + 8.0 + 15.0
 
 priv fn rig() -> Rig {
     let r = Rig { panel: Panel.new(morcego.app.App.new(NAME, .Some(98_300_000))), scene: ui.Scene.open<Msg>(256, W, H), shell: ui.FakeShell {} }
@@ -27,6 +38,12 @@ priv fn Rig.input(mut r: Rig, i: ui.Input) {
 
 priv fn Rig.confirm(mut r: Rig, station_hz: u32, centre_hz: u32, tuned_by: str = NAME) {
     r.panel.app.hear(.State { state: morcego.wire.State { playing: true, station_hz, centre_hz, listeners: 1, tuned_by: tuned_by.clone() } })
+    r.settle()
+}
+
+/// The radio reports there is no dongle at all.
+priv fn Rig.unplug(mut r: Rig) {
+    r.panel.app.hear(.State { state: morcego.wire.State { playing: false, trouble: .Some("no RTL-SDR dongle found"), missing: true } })
     r.settle()
 }
 
@@ -54,6 +71,49 @@ test "the station you hear is in the middle, unless the dongle can't hear that f
     r.wait(2.0)
     // The dongle hears up to 99.024.
     assert r.panel.view.lo + SPAN == 99_024_000.0
+}
+
+test "the short player shares scrubbing, goes live and expands without retuning" {
+    let r = rig()
+    r.panel.mini = true
+    r.panel.app.received = morcego.past.LONGEST
+    r.scene = ui.Scene.open<Msg>(256, W, MINI_H)
+    r.settle()
+    let mini = ui.key("root").child("mini")
+    let deck = mini.child("deck")
+    let .Some(trace) = r.scene.rect_of(deck.child("scrub").child("history")) else { assert false; return }
+    assert trace.w == TRACE_W && trace.y + trace.h <= MINI_H
+    r.click(trace.x + trace.w / 2.0, trace.y + 15.0)
+    assert r.panel.app.history_position() == 0.5 && !r.panel.app.seeking
+    let .Some(replay) = r.scene.rect_of(deck.child("replay")) else { assert false; return }
+    assert replay.x + replay.w <= W
+    r.click(replay.x + 14.0, replay.y + 14.0)
+    assert r.panel.app.outbox == [
+        morcego.wire.Request.Replay { station_hz: 98_300_000, behind: morcego.past.LONGEST / 2 },
+        morcego.wire.Request.Live,
+    ]
+    r.panel.app.outbox.clear()
+    let .Some(pin) = r.scene.rect_of(mini.child("head").child("pin")) else { assert false; return }
+    r.click(pin.x + 14.0, pin.y + 14.0)
+    assert r.panel.pinned
+    let .Some(expand) = r.scene.rect_of(mini.child("head").child("expand")) else { assert false; return }
+    r.click(expand.x + 14.0, expand.y + 14.0)
+    assert !r.panel.mini && r.panel.pinned && r.panel.app.outbox.is_empty()
+    assert r.scene.rect_of(ui.key("root").child("below").child("air")).is_some()
+}
+
+test "the short player makes room for recording confirmation and a missing dongle" {
+    let r = rig()
+    r.panel.mini = true
+    r.panel.app.state.taping = .Some(morcego.wire.Taping { seconds: 8.0, by: NAME, path: "a.wav" })
+    r.settle()
+    assert r.panel.compact()
+    r.input(.Key { key: .Char { ch: 'p' } })
+    assert r.panel.app.confirm.is_some() && !r.panel.compact()
+    r.input(.Key { key: .Escape })
+    assert r.panel.compact() && r.panel.app.outbox.is_empty()
+    r.unplug()
+    assert !r.panel.compact()
 }
 
 test "a click goes to a station nearby, or else to that channel" {
@@ -101,7 +161,7 @@ test "the waterfall replays the moment clicked, and now comes back" {
     r.settle()
     assert r.panel.caption().0 == "1.6 s ago"
     r.panel.app.outbox.clear()
-    r.click(W - 30.0, 28.0)
+    r.click(RAIL_LIVE, RAIL)
     assert r.panel.app.outbox == [morcego.wire.Request.Live]
 }
 
@@ -117,6 +177,17 @@ test "dragging down the waterfall goes through the past, and across it tunes" {
     r.input(.Down { x: 172.0, y: FALL + 5.0 })
     r.input(.Move { x: 172.0 - 24.6, y: FALL + 6.0 })
     assert r.panel.app.outbox == [morcego.wire.Request.Tune { station_hz: 98_400_000 }]
+}
+
+test "the panel can end a replay begun by the window without owning the R key" {
+    let r = rig()
+    let s = r.panel.app.state.clone()
+    s.echo = .Some(morcego.wire.Echo { station_hz: 98_300_000, behind: 32_768 })
+    r.panel.app.hear(.State { state: s })
+    r.settle()
+    assert !r.panel.app.echo_latched && r.panel.app.echo.is_none()
+    r.click(RAIL_LIVE, RAIL)
+    assert r.panel.app.outbox == [morcego.wire.Request.Live]
 }
 
 test "the button sleeps, and wakes" {
@@ -140,6 +211,21 @@ test "when someone else muted it, the button only unmutes" {
     assert r.panel.app.outbox == [morcego.wire.Request.Mute { on: false }]
 }
 
+test "the panel mutes with Space, sleeps with Shift Space and can cancel a recording handoff" {
+    let r = rig()
+    r.input(.Key { key: .Space })
+    assert r.panel.app.outbox == [morcego.wire.Request.Mute { on: true }]
+    r.panel.app.outbox.clear()
+    r.input(.Key { key: .Space, mods: ui.Mods { shift: true } })
+    assert r.panel.app.outbox == [morcego.wire.Request.Stop]
+    r.panel.app.outbox.clear()
+    r.panel.app.state.keeping = .Some(morcego.wire.Keeping { bytes: 10, by: NAME })
+    r.click(RAIL_SKY, RAIL)
+    assert r.panel.app.confirm.is_some() && r.panel.app.outbox.is_empty()
+    r.input(.Key { key: .Escape })
+    assert r.panel.app.confirm.is_none() && !r.panel.hide && r.panel.app.outbox.is_empty()
+}
+
 test "it says who else changed the station, for a while" {
     let r = rig()
     r.confirm(104_000_000, 103_700_000, "Claude")
@@ -153,10 +239,10 @@ test "the band map and the other band are a click away" {
     let r = rig()
     r.panel.app.book.found = [morcego.find.Found { hz: 88_900_000, db: 40.0 }]
     let x = 14.0 + (morcego.paint.on_map(88_900_000.0, .Fm) * MAP_W.to_f64()).to_f32() + 3.0
-    r.click(x, H - 25.0)
+    r.click(x, FOOT_Y + 16.0)
     assert r.panel.app.outbox == [morcego.wire.Request.Tune { station_hz: 88_900_000 }]
     r.panel.app.outbox.clear()
-    r.click(W - 25.0, H - 24.0)
+    r.click(W - 25.0, FOOT_Y + 16.0)
     assert morcego.wire.Request.Tune { station_hz: 121_500_000 } == r.panel.app.outbox[0]
 }
 
@@ -203,7 +289,8 @@ test "the panel shows the sky too, and its button goes back" {
     r.input(.Move { x: 100.0, y: 150.0 })
     r.input(.Up { x: 100.0, y: 150.0 })
     assert r.panel.app.outbox.is_empty()
-    r.click(W - 40.0, AIR_Y + SKY_H + 16.0)
+    // The Sky button in the control rail is Radio while the sky is showing.
+    r.click(RAIL_SKY, RAIL)
     assert r.panel.app.outbox == [morcego.wire.Request.Sky { on: false, station_hz: 98_300_000 }]
 }
 
@@ -220,4 +307,140 @@ test "the bat that comes up at login sleeps, and takes over only from the window
         r.panel.app.hear(.State { state: morcego.wire.State { playing: true, station_hz: 98_300_000, tuned_by: who.clone() } })
         assert r.panel.app.radio is .On && r.panel.app.outbox.any({ q => q is .Join { .. } }) == joins
     }
+}
+
+test "the panel is a six point chassis with a hairline control rail" {
+    assert CORNER == 6.0 && H == 348.0
+    assert H == AIR_Y + SKY_H + FOOT_H + RAIL_H
+    assert FOOT_Y == AIR_Y + SKY_H && RAIL_Y == FOOT_Y + FOOT_H
+}
+
+test "the control rail opens the window and pins the panel" {
+    let r = rig()
+    // Pin keeps the panel open when the keyboard goes elsewhere.
+    assert !r.panel.pinned
+    r.click(RAIL_PIN, RAIL)
+    assert r.panel.pinned && !r.panel.open_window && r.panel.app.outbox.is_empty()
+    r.click(RAIL_PIN, RAIL)
+    assert !r.panel.pinned
+    // Open Window asks the menu bar loop for the main window, and does not tune.
+    r.click(RAIL_OPEN, RAIL)
+    assert r.panel.open_window && !r.panel.hide && r.panel.app.outbox.is_empty()
+    // Pinning is not a radio action, even without a dongle.
+    r.unplug()
+    r.click(RAIL_PIN, RAIL)
+    assert r.panel.pinned
+}
+
+test "the Sky button in the rail toggles the mini sky and the keyboard works there" {
+    let r = rig()
+    r.click(RAIL_SKY, RAIL)
+    assert r.panel.app.outbox == [morcego.wire.Request.Sky { on: true, station_hz: 98_300_000 }]
+    r.panel.app.outbox.clear()
+    r.panel.app.hear(.State { state: morcego.wire.State { playing: true, sky: true, station_hz: 98_300_000, listeners: 1, tuned_by: NAME } })
+    r.settle()
+    // Dragging the sky map does not tune.
+    r.input(.Down { x: 200.0, y: 150.0 })
+    r.input(.Move { x: 100.0, y: 150.0 })
+    r.input(.Up { x: 100.0, y: 150.0 })
+    assert r.panel.app.outbox.is_empty()
+    // P still goes back to the radio while the mini sky is open.
+    r.input(.Key { key: .Char { ch: 'p' } })
+    assert r.panel.app.outbox == [morcego.wire.Request.Sky { on: false, station_hz: 98_300_000 }]
+}
+
+test "with no dongle the stage offers Try Demo Air and radio controls do nothing" {
+    let r = rig()
+    r.unplug()
+    r.panel.app.outbox.clear()
+    assert r.panel.app.deaf() && r.panel.caption().0 == "no dongle"
+    let before = r.panel.number()
+    // The disabled radio controls are no-ops.
+    r.click(W - 58.0, 28.0)
+    r.click(W - 26.0, 28.0)
+    r.click(RAIL_REPLAY, RAIL)
+    r.click(251.0, 294.0)
+    r.click(W - 25.0, FOOT_Y + 16.0)
+    r.click(RAIL_SKY, RAIL)
+    r.click(W / 2.0, AIR + 40.0)
+    r.click(150.0, FOOT_Y + 16.0)
+    r.input(.Down { x: 172.0, y: AIR })
+    r.input(.Move { x: 120.0, y: AIR })
+    r.input(.Up { x: 120.0, y: AIR })
+    assert r.panel.app.outbox.is_empty() && r.panel.number() == before
+    assert !r.panel.hide
+    // Pin and Open Window still work without a radio.
+    r.click(RAIL_PIN, RAIL)
+    assert r.panel.pinned
+    r.click(RAIL_OPEN, RAIL)
+    assert r.panel.open_window
+    // Try Demo Air asks the radio to wake into the demo air.
+    r.click(DEMO_X, DEMO_Y)
+    assert r.panel.app.outbox == [morcego.wire.Request.Demo { on: true }]
+}
+
+test "the Try Demo Air button is only there when there is no dongle" {
+    let r = rig()
+    // With a playing station the stage is live, so the demo button does nothing.
+    r.click(DEMO_X, DEMO_Y)
+    assert r.panel.app.outbox.is_empty() && r.panel.app.radio is .On
+}
+
+
+test "the mini sky shows a backed two-line strip for the followed aircraft" {
+    let r = rig()
+    r.panel.app.chart.settle((-19.59, -43.94), true)
+    r.panel.app.hear(.State { state: morcego.wire.State { playing: true, sky: true, station_hz: 98_300_000, listeners: 1, tuned_by: NAME } })
+    r.panel.app.hear(.Planes { planes: [morcego.sky.Plane { icao: 1, flight: "AZU9293", kind: .Jet, lat: .Some(-19.59), lon: .Some(-43.0), alt_ft: .Some(36_000), knots: .Some(360.0), track: .Some(0.0) }], seconds: 3.0, messages: 9 })
+    r.settle()
+    let (x, y) = r.panel.app.chart.on_screen((-19.59, -43.0))
+    let (px, py) = ((x * SKY_H.to_f64()).to_f32() + W / 2.0, (y * SKY_H.to_f64()).to_f32() + AIR_Y + SKY_H / 2.0)
+    r.click(px, py)
+    assert r.panel.app.chart.chosen == .Some(1)
+    let lines = r.panel.app.chart.strip()
+    assert lines.len() == 2 && lines[0] == "Azul 9293 · 36,000 ft · 667 km/h" && lines[1].ends_with("km away, going north")
+    r.settle()
+    // The sky still goes back to the radio below the strip.
+    r.panel.app.outbox.clear()
+    r.click(RAIL_SKY, RAIL)
+    assert r.panel.app.outbox == [morcego.wire.Request.Sky { on: false, station_hz: 98_300_000 }]
+}
+
+test "the header keeps separate mute and sleep controls, even while replaying" {
+    let r = rig()
+    r.click(W - 58.0, 28.0)
+    assert r.panel.app.outbox == [morcego.wire.Request.Mute { on: true }]
+    r.panel.app.outbox.clear()
+    r.click(W - 26.0, 28.0)
+    assert r.panel.app.outbox == [morcego.wire.Request.Stop]
+    let r = rig()
+    let s = r.panel.app.state.clone()
+    // Replay is audible even with the live receiver muted.
+    s.muted = true
+    s.echo = .Some(morcego.wire.Echo { station_hz: 98_300_000, behind: 32_768 })
+    r.panel.app.hear(.State { state: s })
+    r.settle()
+    r.panel.app.outbox.clear()
+    // Replaying doesn't swap out the mute or sleep buttons.
+    r.click(W - 58.0, 28.0)
+    assert r.panel.app.outbox == [morcego.wire.Request.Mute { on: true }]
+    r.panel.app.outbox.clear()
+    r.click(W - 26.0, 28.0)
+    assert r.panel.app.outbox == [morcego.wire.Request.Stop]
+}
+
+test "the rail shows the real live state and can replay the last 8 seconds or return live" {
+    let r = rig()
+    assert r.panel.app.status_text() == "LIVE ●"
+    r.click(RAIL_REPLAY, RAIL)
+    assert r.panel.app.echo_latched && r.panel.app.outbox.len() == 1
+    assert (r.panel.app.outbox[0] is .Replay { station_hz: 98_300_000, .. })
+    let s = r.panel.app.state.clone()
+    s.echo = .Some(morcego.wire.Echo { station_hz: 98_300_000, behind: 8_192_000 })
+    r.panel.app.hear(.State { state: s })
+    r.settle()
+    assert r.panel.app.status_text().starts_with("REPLAY")
+    r.panel.app.outbox.clear()
+    r.click(RAIL_LIVE, RAIL)
+    assert r.panel.app.outbox == [morcego.wire.Request.Live] && !r.panel.app.echo_latched
 }
