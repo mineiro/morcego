@@ -1,0 +1,405 @@
+namespace morcego.demo
+
+priv const TEST_BLOCK: u64 = 65_536
+priv const TEST_SAMPLES: u64 = 32_768
+
+/// Generates `seconds` of the demo band at `centre_hz`, pushing every block into each receiver.
+priv fn listen(demo: Demo, centre_hz: u32, mut receivers: Vec<morcego.fm.Receiver>, seconds: u64, mut audio: Vec<f32>) {
+    let blocks = seconds * morcego.demo.RADIO_RATE.to_u64() / TEST_SAMPLES
+    let bytes: Vec<u8> = Vec.filled(TEST_BLOCK, 0)
+    let re: Vec<f32> = Vec.filled(TEST_SAMPLES, 0.0)
+    let im: Vec<f32> = Vec.filled(TEST_SAMPLES, 0.0)
+    let sink: Vec<f32> = []
+    for b in 0..blocks {
+        let at = b * TEST_SAMPLES
+        fill(demo, centre_hz, -1, at, mut bytes.items.slice_mut(0, TEST_BLOCK))
+        let _ = morcego.iq.decode_cu8(bytes.view_of(), mut re, mut im)
+        let first = true
+        for rx in mut receivers {
+            if first {
+                rx.push(re.view_of(), im.view_of(), mut audio)
+                first = false
+            } else {
+                sink.clear()
+                rx.push(re.view_of(), im.view_of(), mut sink)
+            }
+        }
+    }
+}
+
+test "block sizes and starts don't change the bytes" {
+    let whole = Demo.new()
+    let a: Vec<u8> = Vec.filled(77_882, 0)
+    fill(whole, RADIO_CENTRE_HZ, -1, 0, mut a.items.slice_mut(0, 77_882))
+    let parts = Demo.new()
+    let b: Vec<u8> = Vec.filled(77_882, 0)
+    let sizes = [2u64, 4094, 8192, 100, 47_000, 4_246, 14_248]
+    let at: u64 = 0
+    for size in sizes {
+        fill(parts, RADIO_CENTRE_HZ, -1, at / 2, mut b.items.slice_mut(at, at + size))
+        at += size
+    }
+    assert at == 77_882
+    assert a == b
+    // The default centre has four stations; a quiet spot has none.
+    let quiet = Demo.new()
+    let q: Vec<u8> = Vec.filled(TEST_BLOCK, 0)
+    fill(quiet, 100_000_000, -1, 0, mut q.items.slice_mut(0, TEST_BLOCK))
+    assert morcego.iq.clipped(q.view_of()) == 0.0
+}
+
+test "four stations play in the default window, in stereo, with names and text" {
+    let d = Demo.new()
+    let rxs: Vec<morcego.fm.Receiver> = []
+    for off in [-900_000.0f64, -100_000.0, 300_000.0, 700_000.0] {
+        rxs.push(morcego.fm.Receiver.new(RADIO_RATE, off, 75.0)?)
+    }
+    let audio: Vec<f32> = []
+    listen(d, RADIO_CENTRE_HZ, mut rxs, 4, mut audio)
+    let names: [str; 4] = ["MORCEGO", "DEMO FM", "RADIO 89", "SINTESE"]
+    let texts: [str; 4] = ["BEM VINDO", "AO VIVO", "NO AR", "SEM DONGLE"]
+    for k in 0..4 {
+        let (name, text) = rxs[k].words()
+        assert name == names[k]
+        assert text == texts[k]
+        assert rxs[k].stereo()
+    }
+    let energy: f64 = 0.0
+    for x in audio { energy += x.to_f64() * x.to_f64() }
+    assert energy > 1.0
+}
+
+test "the far station at 96.9 is found by tuning elsewhere" {
+    let d = Demo.new()
+    let rxs: Vec<morcego.fm.Receiver> = [morcego.fm.Receiver.new(RADIO_RATE, 300_000.0, 75.0)?]
+    let audio: Vec<f32> = []
+    listen(d, 96_600_000, mut rxs, 4, mut audio)
+    let (name, text) = rxs[0].words()
+    assert name == "LONGE FM" && text == "BOA NOITE"
+    assert rxs[0].stereo()
+}
+
+test "gains scale the band and overload saturates and clips" {
+    let auto = Demo.new()
+    let a: Vec<u8> = Vec.filled(TEST_BLOCK, 0)
+    fill(auto, RADIO_CENTRE_HZ, -1, 0, mut a.items.slice_mut(0, TEST_BLOCK))
+    assert morcego.iq.clipped(a.view_of()) == 0.0
+    let forty = Demo.new()
+    let b: Vec<u8> = Vec.filled(TEST_BLOCK, 0)
+    fill(forty, RADIO_CENTRE_HZ, 400, 0, mut b.items.slice_mut(0, TEST_BLOCK))
+    assert morcego.iq.clipped(b.view_of()) == 0.0
+    let high = Demo.new()
+    let c: Vec<u8> = Vec.filled(TEST_BLOCK, 0)
+    fill(high, RADIO_CENTRE_HZ, 450, 0, mut c.items.slice_mut(0, TEST_BLOCK))
+    let f45 = morcego.iq.clipped(c.view_of())
+    let maxed = Demo.new()
+    let e: Vec<u8> = Vec.filled(TEST_BLOCK, 0)
+    fill(maxed, RADIO_CENTRE_HZ, 496, 0, mut e.items.slice_mut(0, TEST_BLOCK))
+    let fmax = morcego.iq.clipped(e.view_of())
+    assert f45 > 0.0
+    assert fmax > f45
+    // Lower gain means smaller excursions around the centre.
+    let low = Demo.new()
+    let l: Vec<u8> = Vec.filled(TEST_BLOCK, 0)
+    fill(low, RADIO_CENTRE_HZ, 0, 0, mut l.items.slice_mut(0, TEST_BLOCK))
+    let dev_low: u64 = 0
+    let dev_auto: u64 = 0
+    for i in 0..TEST_BLOCK {
+        dev_low += (l[i].to_i64() - 128).abs().to_u64()
+        dev_auto += (a[i].to_i64() - 128).abs().to_u64()
+    }
+    assert dev_auto > dev_low * 2
+}
+
+test "the demo band carries a subtle zero-Hz offset" {
+    let d = Demo.new()
+    let b: Vec<u8> = Vec.filled(TEST_BLOCK, 0)
+    fill(d, RADIO_CENTRE_HZ, -1, 0, mut b.items.slice_mut(0, TEST_BLOCK))
+    let sum_i: f64 = 0.0
+    let sum_q: f64 = 0.0
+    for i in 0..TEST_SAMPLES {
+        sum_i += b[2 * i].to_f64()
+        sum_q += b[2 * i + 1].to_f64()
+    }
+    let avg_i = sum_i / TEST_SAMPLES.to_f64()
+    let avg_q = sum_q / TEST_SAMPLES.to_f64()
+    assert avg_i > 127.6 && avg_i < 129.0
+    assert avg_q > 126.0 && avg_q < 127.4
+}
+
+test "the demo radio answers like a dongle: tuning, gain steps, place and seek" {
+    provide { std.sys.Clock.Live } {
+        let d = Demo.new()
+        provide { morcego.radio.Radio.Demo(d) } {
+            let dev = morcego.radio.Radio.open(0)?
+            defer morcego.radio.Radio.close(move dev)
+            let tuned = morcego.radio.Radio.configure(dev, morcego.radio.Settings { freq_hz: 88_900_000, rate_hz: RADIO_RATE, gain: .Auto })?
+            assert tuned.freq_hz == 88_900_000
+            assert tuned.rate_hz == RADIO_RATE
+            assert tuned.gain == morcego.radio.Gain.Auto
+            assert morcego.radio.Radio.tune(dev, 96_600_000)? == 96_600_000
+            let g = morcego.radio.Radio.set_gain(dev, .Tenths(500))?
+            assert g == morcego.radio.Gain.Tenths(496)
+            assert morcego.radio.Radio.gains(dev).len() == 28
+            let stream = morcego.radio.Radio.start(dev)?
+            defer morcego.radio.Radio.stop(move stream)
+            let buf: Vec<u8> = Vec.filled(2048, 0)
+            assert morcego.radio.Radio.take(stream, mut buf.items.slice_mut(0, 2048))? == 2048
+            assert morcego.radio.Radio.place(stream) == 2048
+            assert morcego.radio.Radio.dropped(stream) == 0
+            morcego.radio.Radio.seek(stream, 1000)
+            assert morcego.radio.Radio.place(stream) == 1000
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Synthetic voice bands
+// ---------------------------------------------------------------------------------------------
+
+/// Fast enough for whole multi-second bursts, with the voice channel at 51.2 kHz.
+priv const VOICE_TEST_RATE: u32 = 256_000
+/// 50 ms at the test rate, one squelch window.
+priv const VOICE_STEP: u64 = 12_800
+
+priv fn voice_rms(xs: [f32]) -> f64 {
+    if xs.is_empty() { return 0.0 }
+    let sum: f64 = 0.0
+    for x in xs { sum += x.to_f64() * x.to_f64() }
+    (sum / xs.len().to_f64()).sqrt()
+}
+
+priv fn voice_has(cs: Vec<Carrier>, hz: u32) -> bool {
+    for c in cs { if c.hz == hz { return true } }
+    false
+}
+
+priv fn voice_carrier_at(hz: u32) -> Option<Carrier> {
+    for c in VOICE_CARRIERS { if c.hz == hz { return .Some(c) } }
+    .None
+}
+
+test "demo voice carriers cover every voice band, with exact frequencies and modes" {
+    let air = voice_carriers(.Air)
+    let ham = voice_carriers(.Ham)
+    let sea = voice_carriers(.Sea)
+    let walkie = voice_carriers(.Walkie)
+    assert air.len() == 4 && ham.len() == 1 && sea.len() == 1 && walkie.len() == 2
+    for hz in [118_700_000u32, 119_100_000, 119_450_000, 121_500_000] { assert voice_has(air, hz) }
+    assert voice_has(ham, 146_520_000) && voice_has(sea, 156_800_000)
+    assert voice_has(walkie, 462_562_500) && voice_has(walkie, 462_612_500)
+    for c in VOICE_CARRIERS {
+        if morcego.dial.of(c.hz) is .Air { assert c.way is .Am } else { assert c.way is .Fm }
+        let .Some(again) = voice_carrier_at(c.hz) else { assert false; return }
+        assert again.hz == c.hz && again.way == c.way
+        match c.schedule {
+            .Continuous => assert c.hz == 119_450_000,
+            .Windowed { start_ms, every_ms, last_ms } => {
+                // Hunt has time to settle before anyone speaks, and again between bursts.
+                assert start_ms >= 2_500 && last_ms >= 2_000 && last_ms <= 4_000
+                assert every_ms >= last_ms + 8_000
+            },
+        }
+    }
+    let .Some(atis) = voice_carrier_at(119_450_000) else { assert false; return }
+    assert atis.speaking(0.0) && atis.speaking(100.0) && atis.gate(50.0) == 1.0
+    let .Some(first) = voice_carrier_at(118_700_000) else { assert false; return }
+    assert !first.speaking(0.0) && !first.speaking(2.999)
+    assert first.speaking(3.0) && first.speaking(5.0) && !first.speaking(6.2)
+    assert first.speaking(17.0) && !first.speaking(16.9)
+    assert first.gate(3.0) == 0.0 && first.gate(3.004) > 0.0 && first.gate(4.0) == 1.0
+    // Inside a burst the voice is audible, and every carrier has its own cadence.
+    let .Some(second) = voice_carrier_at(119_100_000) else { assert false; return }
+    let a: f64 = 0.0
+    let b: f64 = 0.0
+    for k in 0..400 {
+        let t = 3.0 + k.to_f64() * 0.005
+        a += speech(first.voice, t).abs()
+        b += speech(second.voice, t).abs()
+    }
+    assert a > 1.0 && b > 1.0
+}
+
+/// Feeds `voice_fill` to `rx` in 50 ms steps until `until` seconds, returning measurements.
+priv fn voice_listen(demo: Demo, centre_hz: u32, mut rx: morcego.voice.Receiver, until: u64, burst_from: f64, burst_to: f64) -> (bool, bool, f64, f64, f64) {
+    let bytes: Vec<u8> = Vec.filled(VOICE_STEP * 2, 0)
+    let re: Vec<f32> = Vec.filled(VOICE_STEP, 0.0)
+    let im: Vec<f32> = Vec.filled(VOICE_STEP, 0.0)
+    let before_open = false
+    let during_open = false
+    let loud: f64 = 0.0
+    let peak: f64 = 0.0
+    let after_rms: f64 = 0.0
+    let after_at = burst_to + 0.7
+    let at: u64 = 0
+    for step in 0..until {
+        voice_fill(demo, centre_hz, VOICE_TEST_RATE, -1, at, mut bytes)
+        at += VOICE_STEP
+        let _ = morcego.iq.decode_cu8(bytes.view_of(), mut re, mut im)
+        let out: Vec<f32> = []
+        rx.push(re.view_of(), im.view_of(), mut out)
+        let t = (step + 1).to_f64() * 0.05
+        let level = voice_rms(out)
+        if t <= burst_from && t >= burst_from - 0.5 {
+            if rx.open() { before_open = true }
+        }
+        if t >= burst_from + 0.15 && t <= burst_to {
+            if rx.open() && level > 0.01 { during_open = true; loud += 1.0 }
+            peak = std.f64.max(peak, level)
+        }
+        if t >= after_at { after_rms = std.f64.max(after_rms, voice_rms(out)) }
+    }
+    (before_open, during_open, loud, peak, after_rms)
+}
+
+test "an Airband AM burst opens the squelch, carries voice, and silence closes it" {
+    let .Some(c) = voice_carrier_at(118_700_000) else { assert false; return }
+    let centre: u32 = 118_670_000
+    let offset = c.hz.to_f64() - centre.to_f64()
+    let d = Demo.new()
+    let rx = morcego.voice.Receiver.new(VOICE_TEST_RATE, offset, .Am, 16_000.0, 6)?
+    let (before, during, loud, peak, after) = voice_listen(d, centre, mut rx, 155, 3.0, 6.2)
+    assert !before && during && loud > 40.0 && peak > 0.08
+    assert after < 0.001 && !rx.open()
+    // A different Airband frequency is silent then, so its squelch stays closed.
+    let d2 = Demo.new()
+    let other = morcego.voice.Receiver.new(VOICE_TEST_RATE, 30_000.0, .Am, 16_000.0, 6)?
+    let (other_before, other_during, _, other_peak, _) = voice_listen(d2, 119_070_000, mut other, 118, 3.0, 5.9)
+    assert !other_before && !other_during && other_peak < 0.01 && !other.open()
+}
+
+test "a walkie-talkie NFM burst opens the squelch, and silence closes it" {
+    let .Some(c) = voice_carrier_at(462_562_500) else { assert false; return }
+    let centre: u32 = 462_532_500
+    let offset = c.hz.to_f64() - centre.to_f64()
+    let d = Demo.new()
+    let rx = morcego.voice.Receiver.new(VOICE_TEST_RATE, offset, .Fm, 16_000.0, 6)?
+    let (before, during, loud, peak, after) = voice_listen(d, centre, mut rx, 135, 2.5, 4.9)
+    assert !before && during && loud > 35.0 && peak > 0.03
+    assert after < 0.001 && !rx.open()
+}
+
+test "two walkie-talkies in one window both sound for a Multi-Ear Flock" {
+    let centre: u32 = 462_587_500
+    let d = Demo.new()
+    let left = morcego.voice.Receiver.new(VOICE_TEST_RATE, 462_562_500.0 - centre.to_f64(), .Fm, 16_000.0, 6)?
+    let right = morcego.voice.Receiver.new(VOICE_TEST_RATE, 462_612_500.0 - centre.to_f64(), .Fm, 16_000.0, 6)?
+    let bytes: Vec<u8> = Vec.filled(VOICE_STEP * 2, 0)
+    let re: Vec<f32> = Vec.filled(VOICE_STEP, 0.0)
+    let im: Vec<f32> = Vec.filled(VOICE_STEP, 0.0)
+    let both_open: bool = false
+    let both_sound: f64 = 0.0
+    let at: u64 = 0
+    for step in 0..94 {
+        voice_fill(d, centre, VOICE_TEST_RATE, -1, at, mut bytes)
+        at += VOICE_STEP
+        let _ = morcego.iq.decode_cu8(bytes.view_of(), mut re, mut im)
+        let out_l: Vec<f32> = []
+        let out_r: Vec<f32> = []
+        left.push(re.view_of(), im.view_of(), mut out_l)
+        right.push(re.view_of(), im.view_of(), mut out_r)
+        let t = (step + 1).to_f64() * 0.05
+        if t >= 3.4 && t <= 4.8 && left.open() && right.open() {
+            both_open = true
+            if voice_rms(out_l) > 0.01 && voice_rms(out_r) > 0.01 { both_sound += 1.0 }
+        }
+    }
+    assert both_open && both_sound > 15.0
+    // Each ear hears its own side: on a left-only stretch the right one is quiet.
+    let single = Demo.new()
+    let only_left = morcego.voice.Receiver.new(VOICE_TEST_RATE, 462_562_500.0 - centre.to_f64(), .Fm, 16_000.0, 6)?
+    let only_right = morcego.voice.Receiver.new(VOICE_TEST_RATE, 462_612_500.0 - centre.to_f64(), .Fm, 16_000.0, 6)?
+    let bytes2: Vec<u8> = Vec.filled(VOICE_STEP * 2, 0)
+    let re2: Vec<f32> = Vec.filled(VOICE_STEP, 0.0)
+    let im2: Vec<f32> = Vec.filled(VOICE_STEP, 0.0)
+    voice_fill(single, centre, VOICE_TEST_RATE, -1, (2.6 * VOICE_TEST_RATE.to_f64()).to_u64(), mut bytes2)
+    let _ = morcego.iq.decode_cu8(bytes2.view_of(), mut re2, mut im2)
+    let l: Vec<f32> = []
+    let r: Vec<f32> = []
+    only_left.push(re2.view_of(), im2.view_of(), mut l)
+    only_right.push(re2.view_of(), im2.view_of(), mut r)
+    assert only_left.open() && !only_right.open() && voice_rms(l) > 0.01 && voice_rms(r) < 0.001
+}
+
+test "voice blocks and starts don't change the bytes" {
+    let centre: u32 = 118_670_000
+    let n: u64 = VOICE_STEP * 4
+    let skip = (2.9 * VOICE_TEST_RATE.to_f64()).to_u64()
+    let whole = Demo.new()
+    let a: Vec<u8> = Vec.filled(n * 2, 0)
+    voice_fill(whole, centre, VOICE_TEST_RATE, -1, skip, mut a.items.slice_mut(0, n * 2))
+    let parts = Demo.new()
+    let b: Vec<u8> = Vec.filled(n * 2, 0)
+    let sizes = [2u64, 4094, 8192, 100, 47_000, 4_246, 8_000, 5_166, 10_000, 15_600]
+    let at: u64 = 0
+    for size in sizes {
+        let bytes = size / 2 * 2
+        voice_fill(parts, centre, VOICE_TEST_RATE, -1, skip + at / 2, mut b.items.slice_mut(at, at + bytes))
+        at += bytes
+    }
+    assert at == n * 2 && a == b
+}
+
+test "Radio.Demo and fill route voice bands through voice_fill" {
+    provide { std.sys.Clock.Live } {
+        let d = Demo.new()
+        provide { morcego.radio.Radio.Demo(d) } {
+            let dev = morcego.radio.Radio.open(0)?
+            defer morcego.radio.Radio.close(move dev)
+            for hz in [118_400_000u32, 146_220_000, 156_500_000, 462_262_500] {
+                let tuned = morcego.radio.Radio.configure(dev, morcego.radio.Settings { freq_hz: hz, rate_hz: RADIO_RATE, gain: .Auto })?
+                assert tuned.freq_hz == hz
+                assert tuned.rate_hz == RADIO_RATE
+            }
+            let _ = morcego.radio.Radio.configure(dev, morcego.radio.Settings { freq_hz: 118_400_000, rate_hz: RADIO_RATE, gain: .Auto })?
+            let stream = morcego.radio.Radio.start(dev)?
+            defer morcego.radio.Radio.stop(move stream)
+            morcego.radio.Radio.seek(stream, 3 * morcego.demo.RADIO_SECOND_BYTES)
+            assert morcego.radio.Radio.place(stream) == 3 * morcego.demo.RADIO_SECOND_BYTES
+            let rx = morcego.voice.Receiver.new(RADIO_RATE, 300_000.0, .Am, 16_000.0, 6)?
+            let block: u64 = 65_536
+            let bytes: Vec<u8> = Vec.filled(block, 0)
+            let re: Vec<f32> = Vec.filled(block / 2, 0.0)
+            let im: Vec<f32> = Vec.filled(block / 2, 0.0)
+            for _ in 0..5 {
+                assert morcego.radio.Radio.take(stream, mut bytes.items.slice_mut(0, block))? == block
+                let _ = morcego.iq.decode_cu8(bytes.view_of(), mut re, mut im)
+                let out: Vec<f32> = []
+                rx.push(re.view_of(), im.view_of(), mut out)
+            }
+            assert rx.open()
+        }
+    }
+}
+
+test "Hunt catches the Airband demo voice when it breaks squelch" {
+    let rate: u32 = 2_048_000
+    let d = Demo.new()
+    let hunt = morcego.hunt.Hunt.new(.Air)?
+    let n: u64 = 4096 * 32
+    let bytes: Vec<u8> = Vec.filled(n * 2, 0)
+    let re: Vec<f32> = Vec.filled(n, 0.0)
+    let im: Vec<f32> = Vec.filled(n, 0.0)
+    let caught: Option<u32> = .None
+    let at: u64 = 0
+    let limit = rate.to_u64() * 7
+    while at < limit && caught.is_none() {
+        let centre = hunt.centre_hz()
+        voice_fill(d, centre, RADIO_RATE, -1, at, mut bytes)
+        at += n
+        let _ = morcego.iq.decode_cu8(bytes.view_of(), mut re, mut im)
+        if hunt.push(re.view_of(), im.view_of())? is .Caught { hz } { caught = .Some(hz) }
+    }
+    assert caught == .Some(118_700_000)
+}
+
+pub fn bench_demo_block(mut b: std.perf.Bencher) -> u64 {
+    let d = Demo.new()
+    let bytes: Vec<u8> = Vec.filled(TEST_BLOCK, 0)
+    let n: u64 = 0
+    while b.step() {
+        fill(d, RADIO_CENTRE_HZ, -1, n * TEST_SAMPLES, mut bytes.items.slice_mut(0, TEST_BLOCK))
+        n += 1
+    }
+    n
+}

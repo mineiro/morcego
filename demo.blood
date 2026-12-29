@@ -1,0 +1,692 @@
+/// Demo Air: a synthetic FM band and a synthetic sky, for trying Morcego without a dongle.
+namespace morcego.demo
+
+// ---------------------------------------------------------------------------------------------
+// Synthetic FM band (`Radio.Demo`)
+// ---------------------------------------------------------------------------------------------
+
+/// The demo band's sample rate, in samples a second.
+pub const RADIO_RATE: u32 = 2_048_000
+/// Bytes one second of the demo band takes.
+pub const RADIO_SECOND_BYTES: u64 = 4_096_000
+/// The centre the demo starts tuned to. Four stations fit around it.
+pub const RADIO_CENTRE_HZ: u32 = 89_000_000
+
+/// The six stations on the demo dial, in Hz.
+pub const RADIO_FREQS: [u32; 6] = [88_100_000, 88_900_000, 89_300_000, 89_700_000, 90_500_000, 96_900_000]
+/// What each station calls itself over RDS (eight characters, as RDS wants).
+pub const RADIO_NAMES: [str; 6] = ["MORCEGO ", "DEMO FM ", "RADIO 89", "SINTESE ", "FM DEMO ", "LONGE FM"]
+/// What each station has to say over RDS (short enough to appear with the first text groups).
+pub const RADIO_TEXTS: [str; 6] = ["BEM VINDO", "AO VIVO", "NO AR", "SEM DONGLE", "TOM PURO", "BOA NOITE"]
+/// The gain steps the demo tuner offers, in tenths of a dB.
+pub const RADIO_GAINS: [i32; 28] = [0, 9, 14, 27, 37, 77, 87, 125, 144, 157, 166, 197, 207, 229, 254, 280, 297, 328, 338, 364, 372, 386, 402, 420, 434, 450, 472, 496]
+
+/// The station's frequency written as RDS names its dial, such as `88.1 FM `.
+priv const SYN_DIALS: [str; 6] = ["88.1 FM ", "88.9 FM ", "89.3 FM ", "89.7 FM ", "90.5 FM ", "96.9 FM "]
+/// Which way each station's pilot leans, in cycles. It keeps their RDS symbols from lining up.
+priv const SYN_PHASE: [f64; 6] = [0.0, 0.31, 0.67, 0.14, 0.52, 0.83]
+/// Each station's strength at 40 dB of gain. Four near each other stay below full scale.
+priv const SYN_LEVEL: [f64; 6] = [0.21, 0.19, 0.20, 0.18, 0.19, 0.20]
+/// Notes each station's right ear picks from, sixteen steps each.
+priv const SYN_ARP: [f64; 96] = [
+    261.63, 329.63, 392.00, 523.25, 659.25, 523.25, 392.00, 329.63,
+    261.63, 392.00, 523.25, 329.63, 392.00, 659.25, 523.25, 329.63,
+    220.00, 261.63, 329.63, 440.00, 523.25, 440.00, 329.63, 261.63,
+    220.00, 329.63, 440.00, 261.63, 329.63, 523.25, 440.00, 261.63,
+    174.61, 220.00, 261.63, 349.23, 440.00, 349.23, 261.63, 220.00,
+    174.61, 261.63, 349.23, 220.00, 261.63, 440.00, 349.23, 220.00,
+    196.00, 246.94, 293.66, 392.00, 493.88, 392.00, 293.66, 246.94,
+    196.00, 293.66, 392.00, 246.94, 293.66, 493.88, 392.00, 246.94,
+    146.83, 185.00, 220.00, 293.66, 369.99, 293.66, 220.00, 185.00,
+    146.83, 220.00, 293.66, 185.00, 220.00, 369.99, 293.66, 185.00,
+    164.81, 207.65, 246.94, 329.63, 415.30, 329.63, 246.94, 207.65,
+    164.81, 246.94, 329.63, 207.65, 246.94, 415.30, 329.63, 207.65,
+]
+/// The held note under each station's right and left ears.
+priv const SYN_BASS_LEFT: [f64; 6] = [130.81, 110.00, 174.61, 196.00, 146.83, 164.81]
+priv const SYN_BASS_RIGHT: [f64; 6] = [196.00, 164.81, 261.63, 293.66, 220.00, 246.94]
+/// Arpeggio notes a second, one per station, so the six sound different.
+priv const SYN_PACE: [f64; 6] = [2.0, 2.5, 2.0, 3.0, 2.25, 2.0]
+
+/// A sine table of this many turns, linearly read between entries.
+priv const SYN_TABLE: u64 = 8192
+priv const SYN_TABLE_F: f64 = 8192.0
+/// The stereo pilot's share of deviation, and RDS's.
+priv const SYN_PILOT: f64 = 0.09
+priv const SYN_RDS: f64 = 0.025
+priv const SYN_AUDIO: f64 = 0.50
+/// FM's full deviation, in Hz.
+priv const SYN_DEVIATION_HZ: f64 = 75_000.0
+/// Stations farther than this from the centre are beyond the dongle's 2 MHz window.
+priv const SYN_REACH_HZ: f64 = 940_000.0
+/// RDS sends 1187.5 bits a second, sixteen stereo pilot cycles to a bit and 48 cycles of 57 kHz.
+priv const SYN_BIT_RATE: f64 = 1_187.5
+priv const SYN_GROUPS: u64 = 44
+priv const SYN_GROUP_BITS: u64 = 104
+priv const SYN_PERIOD_BITS: u64 = SYN_GROUPS * SYN_GROUP_BITS
+
+/// ADC's slight 0 Hz offset, in full-scale units: about a byte each way.
+priv const SYN_DC_RE: f64 = 0.007
+priv const SYN_DC_IM: f64 = -0.005
+/// Where soft saturation starts and where it becomes a hard clip.
+priv const SYN_KNEE: f64 = 0.82
+priv const SYN_CLIP: f64 = 1.0554
+
+/// RDS's check polynomial and the five block syndromes, as in `morcego.rds`.
+priv const SYN_POLY: u32 = 0x5B9
+priv const SYN_MARKS: [u32; 5] = [0x0FC, 0x198, 0x168, 0x1B4, 0x350]
+
+/// A demo radio's generator state: where it is tuned, its gain, phases and noise.
+pub struct Demo {
+    priv centre: std.cell.Cell<u32>,
+    /// Tenths of a dB, or -1 for automatic.
+    priv gain: std.cell.Cell<i32>,
+    priv next: std.cell.Cell<u64>,
+    priv sent: std.cell.Cell<u64>,
+    priv since: std.cell.Cell<u64>,
+    priv seed: std.cell.Cell<u64>,
+    priv p0: std.cell.Cell<f64>,
+    priv p1: std.cell.Cell<f64>,
+    priv p2: std.cell.Cell<f64>,
+    priv p3: std.cell.Cell<f64>,
+    priv p4: std.cell.Cell<f64>,
+    priv p5: std.cell.Cell<f64>,
+    /// Voice-band carrier phases, one for each of `VOICE_CARRIERS`.
+    priv v0: std.cell.Cell<f64>,
+    priv v1: std.cell.Cell<f64>,
+    priv v2: std.cell.Cell<f64>,
+    priv v3: std.cell.Cell<f64>,
+    priv v4: std.cell.Cell<f64>,
+    priv v5: std.cell.Cell<f64>,
+    priv v6: std.cell.Cell<f64>,
+    priv v7: std.cell.Cell<f64>,
+    priv sine: Vec<f64>,
+    priv bits: Vec<u8>,
+}
+
+pub fn Demo.new() -> Demo {
+    let sine: Vec<f64> = Vec.with_capacity(SYN_TABLE + 1)
+    for i in 0..SYN_TABLE {
+        sine.push((std.f64.TAU * i.to_f64() / SYN_TABLE_F).sin())
+    }
+    sine.push(0.0)
+    let bits: Vec<u8> = Vec.with_capacity(6 * SYN_PERIOD_BITS)
+    for s in 0..6u64 {
+        let name = RADIO_NAMES[s]
+        let dial = SYN_DIALS[s]
+        // Allow one name for the receiver to lock on, then two complete passes per piece.
+        synth_ps(mut bits, name)
+        synth_ps(mut bits, name)
+        synth_ps(mut bits, name)
+        synth_ps(mut bits, dial)
+        synth_ps(mut bits, dial)
+        synth_ps(mut bits, name)
+        synth_ps(mut bits, name)
+        synth_rt(mut bits, RADIO_TEXTS[s])
+        // RDS is differential: a one reverses the sign of the next biphase symbol.
+        let phase: u8 = 0
+        for i in s * SYN_PERIOD_BITS..bits.len() {
+            phase = phase ^ bits[i]
+            bits[i] = phase
+        }
+    }
+    Demo {
+        centre: std.cell.Cell.new<u32>(RADIO_CENTRE_HZ),
+        gain: std.cell.Cell.new<i32>(-1),
+        next: std.cell.Cell.new<u64>(0),
+        sent: std.cell.Cell.new<u64>(0),
+        since: std.cell.Cell.new<u64>(0),
+        seed: std.cell.Cell.new<u64>(0x4D4F524345474F31),
+        p0: std.cell.Cell.new<f64>(0.0),
+        p1: std.cell.Cell.new<f64>(0.0),
+        p2: std.cell.Cell.new<f64>(0.0),
+        p3: std.cell.Cell.new<f64>(0.0),
+        p4: std.cell.Cell.new<f64>(0.0),
+        p5: std.cell.Cell.new<f64>(0.5),
+        v0: std.cell.Cell.new<f64>(0.0),
+        v1: std.cell.Cell.new<f64>(0.0),
+        v2: std.cell.Cell.new<f64>(0.0),
+        v3: std.cell.Cell.new<f64>(0.0),
+        v4: std.cell.Cell.new<f64>(0.0),
+        v5: std.cell.Cell.new<f64>(0.0),
+        v6: std.cell.Cell.new<f64>(0.0),
+        v7: std.cell.Cell.new<f64>(0.0),
+        sine: sine,
+        bits: bits,
+    }
+}
+
+/// The gain step the demo tuner picks for `want`, and the state that remembers it.
+priv fn synth_gain(demo: Demo, want: morcego.radio.Gain) -> morcego.radio.Gain {
+    match want {
+        .Auto => {
+            demo.gain.set(-1)
+            .Auto
+        },
+        .Tenths(t) => {
+            let s = morcego.radio.nearest_gain(RADIO_GAINS, t)
+            demo.gain.set(s)
+            .Tenths(s)
+        },
+    }
+}
+
+/// How far outside a voice band a tuning may sit, to leave room for the 300 kHz offset.
+priv const VOICE_EDGE_HZ: u32 = 500_000
+
+/// Keeps a centre inside the band Morcego listens to: FM stations, or any voice band.
+priv fn synth_centre(hz: u32) -> u32 {
+    let band = morcego.dial.band(hz.to_f64())
+    if band is .Fm { return std.num.clamp(hz, morcego.dial.FM_LOW_HZ, morcego.dial.FM_HIGH_HZ) }
+    let (low, high) = band.reach()
+    let floor = if low > VOICE_EDGE_HZ { low - VOICE_EDGE_HZ } else { 0 }
+    std.num.clamp(hz, floor, high + VOICE_EDGE_HZ)
+}
+
+/// Fills `into` (as many whole samples as fit) with the demo band around `centre_hz`, at sample
+/// `start` of the endless transmission. `gain_tenths` is tenths of a dB, or -1 for automatic.
+/// Advances the demo's phases and noise so neighbouring ranges join without a click.
+pub fn fill(demo: Demo, centre_hz: u32, gain_tenths: i32, start: u64, mut into: [u8]) {
+    if morcego.dial.band(centre_hz.to_f64()) != .Fm {
+        voice_fill(demo, centre_hz, RADIO_RATE, gain_tenths, start, mut into)
+        return
+    }
+    let samples = into.len() / 2
+    if samples == 0 { return }
+    let tab = demo.sine.view_of()
+    let bits = demo.bits.view_of()
+    let centre = centre_hz.to_f64()
+
+    // Stations inside this tuning's window, and the carrier step for each.
+    let active: [u64; 6] = [0, 0, 0, 0, 0, 0]
+    let steps: [f64; 6] = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+    let count: u64 = 0
+    for s in 0..6u64 {
+        let off = RADIO_FREQS[s].to_f64() - centre
+        if off.abs() <= SYN_REACH_HZ {
+            active[count] = s
+            steps[count] = off / RADIO_RATE.to_f64()
+            count += 1
+        }
+    }
+    let ph: [f64; 6] = [demo.p0.get(), demo.p1.get(), demo.p2.get(), demo.p3.get(), demo.p4.get(), demo.p5.get()]
+
+    // The multiplex is slow next to the carrier: make it at 256 kHz and join it up.
+    let first_low = start / 8
+    let last_low = (start + samples - 1) / 8
+    let low_count = last_low - first_low + 2
+    let mpx: Vec<f64> = Vec.with_capacity(count * low_count)
+    for a in 0..count {
+        let s = active[a]
+        for k in 0..low_count {
+            let t = (first_low + k).to_f64() / 256_000.0
+            mpx.push(synth_mpx(tab, bits, s, t))
+        }
+    }
+    let m = mpx.view_of()
+
+    // Gain: automatic sits at a clean 40 dB. Ten tenths of a dB is sqrt(10) in amplitude.
+    let db = if gain_tenths < 0 { 40.0 } else { gain_tenths.to_f64() / 10.0 }
+    let scale = 0.18 + 0.82 * std.f64.pow(10.0, (db - 40.0) / 20.0)
+    let noise = 0.0015 * (1.0 + scale)
+    let dev_step = SYN_DEVIATION_HZ / RADIO_RATE.to_f64()
+    let dc_re = SYN_DC_RE
+    let dc_im = SYN_DC_IM
+
+    let seed = demo.seed.get()
+    let state = seed
+    for i in 0..samples {
+        let g = start + i
+        let k = g / 8
+        let frac = (g % 8).to_f64() * 0.125
+        let rel = k - first_low
+        let re: f64 = 0.0
+        let im: f64 = 0.0
+        for a in 0..count {
+            let at = a * low_count + rel
+            let v0 = m[at]
+            let v = v0 + frac * (m[at + 1] - v0)
+            let s = active[a]
+            let p = ph[s] + steps[a] + dev_step * v
+            let p = if p >= 1.0 { p - 1.0 } else if p < 0.0 { p + 1.0 } else { p }
+            ph[s] = p
+            let sn = synth_look(tab, p)
+            let cs = synth_look(tab, p + 0.25)
+            let lvl = SYN_LEVEL[s]
+            re += lvl * cs
+            im += lvl * sn
+        }
+        state = state.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407)
+        let nr = (((state >> 33) & 0xFFFF).to_f64() / 32_768.0 - 1.0) * noise
+        let ni = (((state >> 49) & 0xFFFF).to_f64() / 32_768.0 - 1.0) * noise
+        let xr = synth_press(re * scale + nr + dc_re)
+        let xi = synth_press(im * scale + ni + dc_im)
+        into[2 * i] = (std.f64.clamp(127.5 + xr * 127.5, 0.0, 255.0)).round().to_u8()
+        into[2 * i + 1] = (std.f64.clamp(127.5 + xi * 127.5, 0.0, 255.0)).round().to_u8()
+    }
+    demo.seed.set(state)
+    demo.p0.set(ph[0])
+    demo.p1.set(ph[1])
+    demo.p2.set(ph[2])
+    demo.p3.set(ph[3])
+    demo.p4.set(ph[4])
+    demo.p5.set(ph[5])
+}
+
+/// A sine of `turns`, read from `tab` with linear interpolation between entries.
+@inline
+priv fn synth_look(tab: [f64], turns: f64) -> f64 {
+    let x = turns.fract() * SYN_TABLE_F
+    let i = std.num.min(x.to_u64(), SYN_TABLE - 1)
+    let a = tab[i]
+    a + (tab[i + 1] - a) * (x - i.to_f64())
+}
+
+/// A gentle soft knee below 1.055 and a hard clip above it: what an ADC does when driven hard.
+@inline
+priv fn synth_press(x: f64) -> f64 {
+    let a = x.abs()
+    if a <= SYN_KNEE { return x }
+    if a >= SYN_CLIP { return if x > 0.0 { 1.0 } else { -1.0 } }
+    let d = a - SYN_KNEE
+    let y = a - d * d
+    let signed = if x > 0.0 { y } else { -y }
+    if y >= 1.0 { if x > 0.0 { 1.0 } else { -1.0 } } else { signed }
+}
+
+/// One station's stereo audio (left, right), as chords under a moving arpeggio.
+@inline
+priv fn synth_audio(tab: [f64], s: u64, t: f64) -> (f64, f64) {
+    let ticks = t * SYN_PACE[s]
+    let whole = ticks.floor()
+    let slot = whole.to_u64() % 16
+    let frac = ticks - whole
+    // A half sine swells each note in and fades it out, so notes don't click.
+    let env = synth_look(tab, frac * 0.5)
+    let base = s * 16
+    let left_note = SYN_ARP[base + slot]
+    let right_note = SYN_ARP[base + (slot + 5) % 16]
+    let bl = SYN_BASS_LEFT[s]
+    let br = SYN_BASS_RIGHT[s]
+    let left = 0.62 * env * synth_look(tab, left_note * t) + 0.30 * synth_look(tab, bl * t) + 0.08 * synth_look(tab, 2.0 * bl * t)
+    let right = 0.62 * env * synth_look(tab, right_note * t) + 0.30 * synth_look(tab, br * t) + 0.08 * synth_look(tab, 2.0 * br * t)
+    (left, right)
+}
+
+/// The whole FM multiplex for station `s` at time `t`: stereo sound, 19 kHz pilot and 57 kHz RDS.
+@inline
+priv fn synth_mpx(tab: [f64], bits: [u8], s: u64, t: f64) -> f64 {
+    let (left, right) = synth_audio(tab, s, t)
+    let tf = SYN_BIT_RATE * t + SYN_PHASE[s] / 16.0
+    let whole = tf.floor()
+    let beat = tf - whole
+    let at = s * SYN_PERIOD_BITS + (whole.to_u64() % SYN_PERIOD_BITS)
+    let sign = if bits[at] == 1 { 1.0 } else { -1.0 }
+    let pilot = synth_look(tab, 16.0 * beat)
+    let stereo = synth_look(tab, 32.0 * beat)
+    let bit_sine = synth_look(tab, beat)
+    let carrier57 = synth_look(tab, 48.0 * beat)
+    let rds = SYN_RDS * sign * bit_sine * carrier57
+    let mid = (left + right) * 0.5
+    let side = (left - right) * 0.5
+    SYN_AUDIO * mid + SYN_AUDIO * side * stereo + SYN_PILOT * pilot + rds
+}
+
+/// RDS block check: what the 16 data bits leave after dividing by `SYN_POLY`.
+priv fn synth_check(word: u32) -> u32 {
+    let w = word
+    for i in 0..16u32 { if (w >> (25 - i)) & 1 == 1 { w = w ^ (SYN_POLY << (15 - i)) } }
+    w
+}
+
+priv fn synth_block(data: u32, m: u32) -> u32 {
+    (data << 10) | (synth_check(data << 10) ^ SYN_MARKS[m])
+}
+
+priv fn synth_push_block(mut out: Vec<u8>, data: u32, m: u32) {
+    let w = synth_block(data, m)
+    for i in 0..26u32 { out.push(((w >> (25 - i)) & 1).to_u8()) }
+}
+
+/// One group: four blocks, with the shared station identifier first.
+priv fn synth_push_group(mut out: Vec<u8>, b: u32, c: u32, d: u32) {
+    synth_push_block(mut out, 0xCBA5, 0)
+    synth_push_block(mut out, b, 1)
+    synth_push_block(mut out, c, 2)
+    synth_push_block(mut out, d, 3)
+}
+
+/// Two letters of an RDS text, ending it at its length and padding the rest with spaces.
+priv fn synth_pair(s: str, at: u64) -> u32 {
+    let n = s.len()
+    let a = synth_byte_at(s, at, n)
+    let b = synth_byte_at(s, at + 1, n)
+    (a.to_u32() << 8) | b.to_u32()
+}
+
+priv fn synth_byte_at(s: str, at: u64, n: u64) -> u8 {
+    if at < n { s.byte(at) } else if at == n { 13u8 } else { 32u8 }
+}
+
+/// Four groups of programme service name: type 0A.
+priv fn synth_ps(mut out: Vec<u8>, s: str) {
+    for i in 0..4u64 {
+        synth_push_group(mut out, 0x0400 | i.to_u32(), 0xE0E0, synth_pair(s, 2 * i))
+    }
+}
+
+/// Sixteen groups of radio text: type 2A.
+priv fn synth_rt(mut out: Vec<u8>, s: str) {
+    for i in 0..16u64 {
+        synth_push_group(mut out, 0x2400 | i.to_u32(), synth_pair(s, 4 * i), synth_pair(s, 4 * i + 2))
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Synthetic voice bands (`Radio.Demo`)
+// ---------------------------------------------------------------------------------------------
+
+/// When a demo voice carrier speaks.
+@derive(Copy, Eq, Show)
+pub enum Schedule {
+    /// Always on, like ATIS.
+    Continuous
+    /// On for `last_ms` out of every `every_ms`, starting at `start_ms`.
+    Windowed { start_ms: u32, every_ms: u32, last_ms: u32 }
+}
+
+/// One synthetic voice transmitter.
+@derive(Copy)
+pub struct Carrier {
+    pub hz: u32
+    pub way: morcego.voice.Way
+    pub schedule: Schedule
+    /// Deterministic speaker, choosing pitch and vowels.
+    pub voice: u8
+    /// Carrier amplitude in IQ units at 40 dB of gain.
+    pub level: f32
+}
+
+/// Airband AM, ham, marine and walkie-talkie NFM. Intermittent voices start after a
+/// few seconds and leave long gaps, so Hunt and the squelch have time to settle.
+pub const VOICE_CARRIERS: [Carrier; 8] = [
+    Carrier { hz: 118_700_000, way: .Am, schedule: .Windowed { start_ms: 3_000, every_ms: 14_000, last_ms: 3_200 }, voice: 0, level: 0.080 },
+    Carrier { hz: 119_100_000, way: .Am, schedule: .Windowed { start_ms: 6_500, every_ms: 16_000, last_ms: 2_600 }, voice: 1, level: 0.070 },
+    Carrier { hz: 119_450_000, way: .Am, schedule: .Continuous, voice: 2, level: 0.075 },
+    Carrier { hz: 121_500_000, way: .Am, schedule: .Windowed { start_ms: 9_000, every_ms: 18_000, last_ms: 4_000 }, voice: 3, level: 0.090 },
+    Carrier { hz: 146_520_000, way: .Fm, schedule: .Windowed { start_ms: 4_500, every_ms: 13_000, last_ms: 3_000 }, voice: 4, level: 0.080 },
+    Carrier { hz: 156_800_000, way: .Fm, schedule: .Windowed { start_ms: 5_500, every_ms: 15_000, last_ms: 3_500 }, voice: 5, level: 0.085 },
+    Carrier { hz: 462_562_500, way: .Fm, schedule: .Windowed { start_ms: 2_500, every_ms: 12_000, last_ms: 2_400 }, voice: 6, level: 0.070 },
+    Carrier { hz: 462_612_500, way: .Fm, schedule: .Windowed { start_ms: 3_200, every_ms: 12_000, last_ms: 3_000 }, voice: 7, level: 0.060 },
+]
+
+/// How long a voice carrier takes to come up or go down, so keying doesn't click.
+pub const RAMP_S: f64 = 0.008
+/// AM modulation depth, and NFM peak deviation.
+pub const AM_DEPTH: f64 = 0.72
+pub const FM_SWING_HZ: f64 = 3_000.0
+
+/// A vowel's first three formants, in Hz.
+priv const VOWELS: [(f64, f64, f64); 5] = [
+    (730.0, 1_090.0, 2_440.0),
+    (530.0, 1_840.0, 2_480.0),
+    (270.0, 2_290.0, 3_010.0),
+    (570.0, 840.0, 2_410.0),
+    (300.0, 870.0, 2_240.0),
+]
+
+/// The demo FM channels for a sidebar, in dial order, with the names they send.
+pub fn sidebar_stations() -> Vec<(u32, str)> {
+    let out: Vec<(u32, str)> = []
+    for i in 0..RADIO_FREQS.len() {
+        out.push((RADIO_FREQS[i], RADIO_NAMES[i].trim().clone()))
+    }
+    out
+}
+
+/// A temporary book for the map and command search. Real stations stay on disk.
+pub fn stations() -> morcego.book.Book {
+    let b = morcego.book.Book {}
+    for (hz, name) in sidebar_stations() {
+        let _ = b.learn(hz, name)
+        b.found.push(morcego.find.Found { hz, db: 0.0 })
+    }
+    for band in morcego.dial.BANDS {
+        for c in voice_carriers(band) {
+            let _ = b.voice(c.hz, 0.0)
+            let _ = b.learn(c.hz, if c.schedule is .Continuous { "Demo ATIS" } else { "Demo ${band.name()}" })
+        }
+    }
+    b
+}
+
+/// The voice carriers of one band, in frequency order.
+pub fn voice_carriers(band: morcego.dial.Band) -> Vec<Carrier> {
+    let out: Vec<Carrier> = []
+    for c in VOICE_CARRIERS { if morcego.dial.of(c.hz) == band { out.push(c) } }
+    out
+}
+
+/// How far into its current window `t` is, or -1 when a windowed carrier is off.
+priv fn Carrier.local(c: Carrier, t: f64) -> f64 {
+    match c.schedule {
+        .Continuous => t,
+        .Windowed { start_ms, every_ms, last_ms } => {
+            let u = t - start_ms.to_f64() / 1_000.0
+            if u < 0.0 { return -1.0 }
+            let every = every_ms.to_f64() / 1_000.0
+            let local = u - (u / every).floor() * every
+            if local < last_ms.to_f64() / 1_000.0 { local } else { -1.0 }
+        },
+    }
+}
+
+/// Whether the carrier is on at time `t`, in seconds since the demo began.
+pub fn Carrier.speaking(c: Carrier, t: f64) -> bool {
+    if c.schedule is .Continuous { return true }
+    c.local(t) >= 0.0
+}
+
+/// The carrier's smooth keying envelope at `t`, from 0 to 1.
+pub fn Carrier.gate(c: Carrier, t: f64) -> f64 {
+    if c.schedule is .Continuous { return 1.0 }
+    let local = c.local(t)
+    if local < 0.0 { return 0.0 }
+    let .Windowed { last_ms, .. } = c.schedule else { return 0.0 }
+    let last = last_ms.to_f64() / 1_000.0
+    let edge = std.f64.min(local, last - local) / RAMP_S
+    let x = std.f64.clamp(edge, 0.0, 1.0)
+    x * x * (3.0 - 2.0 * x)
+}
+
+/// A pleasant synthetic voice in [-1, 1]: vowel-shaped formant bursts, each a syllable
+/// long, with a short glottal buzz and pauses between short phrases. Pure in `voice` and `t`.
+pub fn speech(voice: u8, t: f64) -> f64 {
+    let id = voice.to_u64()
+    let syllable = 0.165 + 0.012 * (id % 4).to_f64()
+    let at = t / syllable
+    let k = at.floor()
+    let x = at - k
+    let kk = std.f64.abs(k).to_u64()
+    // Every seventh syllable is a breath, like the end of a short phrase.
+    if (kk + id) % 7 == 6 { return 0.0 }
+    // Smoothed syllable envelope, zero at both edges so formant changes never click.
+    let wave = (std.f64.PI * x).sin()
+    let envelope = wave * wave
+    let a = (kk * 3 + id * 2) % 5
+    let b = ((kk + 1) * 3 + id * 2) % 5
+    let blend = 0.5 - 0.5 * (std.f64.PI * x).cos()
+    let (f1a, f2a, f3a) = VOWELS[a]
+    let (f1b, f2b, f3b) = VOWELS[b]
+    let f1 = f1a + (f1b - f1a) * blend
+    let f2 = f2a + (f2b - f2a) * blend
+    let f3 = f3a + (f3b - f3a) * blend
+    let dt = x * syllable
+    let base = 112.0 + 13.0 * (id % 6).to_f64()
+    let pitch = base * (0.94 + 0.12 * ((kk + id) % 5).to_f64() / 4.0)
+    let p0 = std.f64.TAU * pitch * dt
+    // A few glottal harmonics ringing through three formants.
+    let buzz = p0.sin() + 0.5 * (2.0 * p0).sin() + 0.25 * (3.0 * p0).sin()
+    let raw = 0.55 * (std.f64.TAU * f1 * dt).sin() * buzz + 0.30 * (std.f64.TAU * f2 * dt).sin() * buzz + 0.15 * (std.f64.TAU * f3 * dt).sin() * buzz
+    std.f64.clamp(raw * 0.55, -1.0, 1.0) * envelope
+}
+
+/// The eight carrier phases kept in `Demo`.
+priv fn voice_phases(demo: Demo) -> [f64; 8] {
+    [demo.v0.get(), demo.v1.get(), demo.v2.get(), demo.v3.get(), demo.v4.get(), demo.v5.get(), demo.v6.get(), demo.v7.get()]
+}
+
+priv fn voice_save(demo: Demo, ph: [f64; 8]) {
+    demo.v0.set(ph[0])
+    demo.v1.set(ph[1])
+    demo.v2.set(ph[2])
+    demo.v3.set(ph[3])
+    demo.v4.set(ph[4])
+    demo.v5.set(ph[5])
+    demo.v6.set(ph[6])
+    demo.v7.set(ph[7])
+}
+
+/// Fills `into` with the synthetic voice bands around `centre_hz` at `rate_hz`: AM carriers
+/// keyed on and off for their windows, NFM carriers swinging with the same speech cadence, plus
+/// noise and the same gain and saturation as the FM demo band. `start` is the absolute sample.
+pub fn voice_fill(demo: Demo, centre_hz: u32, rate_hz: u32, gain_tenths: i32, start: u64, mut into: [u8]) {
+    let samples = into.len() / 2
+    if samples == 0 { return }
+    let tab = demo.sine.view_of()
+    let centre = centre_hz.to_f64()
+    let rate = rate_hz.to_f64()
+    let ratio = std.num.max(rate_hz.to_u64() / 64_000, 1)
+    let low_rate = rate / ratio.to_f64()
+    let first_low = start / ratio
+    let last_low = (start + samples - 1) / ratio
+
+    // Carriers inside this tuning's window, and each one's phase step and modulation tables.
+    let active: [u64; 8] = [0, 0, 0, 0, 0, 0, 0, 0]
+    let steps: [f64; 8] = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+    let count: u64 = 0
+    let nyquist = rate / 2.0
+    for s in 0..8u64 {
+        let off = VOICE_CARRIERS[s].hz.to_f64() - centre
+        if off.abs() <= SYN_REACH_HZ && off.abs() + 12_500.0 <= nyquist {
+            // Every burst lasts at least two seconds. Skip quiet blocks entirely,
+            // including their modulation tables, unless they straddle a boundary.
+            let c = VOICE_CARRIERS[s]
+            if samples < rate_hz.to_u64() && !c.speaking(first_low.to_f64() / low_rate) && !c.speaking((last_low + 1).to_f64() / low_rate) { continue }
+            active[count] = s
+            steps[count] = off / rate
+            count += 1
+        }
+    }
+    let low_count = last_low - first_low + 2
+    let gates: Vec<f64> = Vec.with_capacity(count * low_count)
+    let mods: Vec<f64> = Vec.with_capacity(count * low_count)
+    for a in 0..count {
+        let c = VOICE_CARRIERS[active[a]]
+        for k in 0..low_count {
+            let t = (first_low + k).to_f64() / low_rate
+            let gate = c.gate(t)
+            gates.push(gate)
+            mods.push(if gate == 0.0 { 0.0 } else { gate * speech(c.voice, t) })
+        }
+    }
+    let gv = gates.view_of()
+    let mv = mods.view_of()
+    let ph = voice_phases(demo)
+
+    // Same gain, noise and DC offset as the FM band.
+    let db = if gain_tenths < 0 { 40.0 } else { gain_tenths.to_f64() / 10.0 }
+    let scale = 0.18 + 0.82 * std.f64.pow(10.0, (db - 40.0) / 20.0)
+    let noise = 0.0015 * (1.0 + scale)
+    let state = demo.seed.get()
+    for i in 0..samples {
+        let g = start + i
+        let k = g / ratio
+        let frac = (g % ratio).to_f64() / ratio.to_f64()
+        let rel = k - first_low
+        let re: f64 = 0.0
+        let im: f64 = 0.0
+        for a in 0..count {
+            let at = a * low_count + rel
+            let g0 = gv[at]
+            let gate = g0 + frac * (gv[at + 1] - g0)
+            // A keyed-off carrier holds its phase, even in a block that also contains speech.
+            if gate == 0.0 { continue }
+            let m0 = mv[at]
+            let m = m0 + frac * (mv[at + 1] - m0)
+            let s = active[a]
+            let c = VOICE_CARRIERS[s]
+            let step = steps[a] + (if c.way is .Fm { FM_SWING_HZ * m } else { 0.0 }) / rate
+            let p = ph[s] + step
+            let p = if p >= 1.0 { p - 1.0 } else if p < 0.0 { p + 1.0 } else { p }
+            ph[s] = p
+            let amp = if c.way is .Am { c.level.to_f64() * (gate + AM_DEPTH * m) } else { c.level.to_f64() * gate }
+            let sn = synth_look(tab, p)
+            let cs = synth_look(tab, p + 0.25)
+            re += amp * cs
+            im += amp * sn
+        }
+        state = state.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407)
+        let nr = (((state >> 33) & 0xFFFF).to_f64() / 32_768.0 - 1.0) * noise
+        let ni = (((state >> 49) & 0xFFFF).to_f64() / 32_768.0 - 1.0) * noise
+        let xr = synth_press(re * scale + nr + SYN_DC_RE)
+        let xi = synth_press(im * scale + ni + SYN_DC_IM)
+        into[2 * i] = std.f64.clamp(127.5 + xr * 127.5, 0.0, 255.0).round().to_u8()
+        into[2 * i + 1] = std.f64.clamp(127.5 + xi * 127.5, 0.0, 255.0).round().to_u8()
+    }
+    demo.seed.set(state)
+    voice_save(demo, ph)
+}
+
+/// The demo tuner: the same `Radio` service, filled with stations that exist only in this process.
+pub layer morcego.radio.Radio.Demo(demo: view Demo): morcego.radio.Radio needs { std.sys.Clock } {
+    fn list() -> Vec<morcego.radio.Info> { [] }
+    fn open(_index: u32) -> morcego.radio.Device { morcego.radio.Device.pretend() }
+    fn configure(_dev: morcego.radio.Device, want: morcego.radio.Settings) -> morcego.radio.Tuned {
+        let centre = synth_centre(want.freq_hz)
+        demo.centre.set(centre)
+        let gain = synth_gain(demo, want.gain)
+        morcego.radio.Tuned { freq_hz: centre, rate_hz: RADIO_RATE, gain: gain }
+    }
+    fn tune(_dev: morcego.radio.Device, freq_hz: u32) -> u32 {
+        let centre = synth_centre(freq_hz)
+        demo.centre.set(centre)
+        centre
+    }
+    fn set_gain(_dev: morcego.radio.Device, want: morcego.radio.Gain) -> morcego.radio.Gain {
+        synth_gain(demo, want)
+    }
+    fn gains(_dev: morcego.radio.Device) -> Vec<i32> {
+        let out: Vec<i32> = Vec.with_capacity(RADIO_GAINS.len())
+        for g in RADIO_GAINS { out.push(g) }
+        out
+    }
+    fn correct(_dev: morcego.radio.Device, _ppm: i32) {}
+    fn start(_dev: morcego.radio.Device) -> morcego.radio.Stream {
+        demo.since.set(std.sys.Clock.now())
+        demo.sent.set(0)
+        morcego.radio.Stream.pretend()
+    }
+    fn take(_stream: morcego.radio.Stream, mut into: [u8]) -> u64 fails { morcego.radio.Error } {
+        let want = into.len() / 2 * 2
+        if want == 0 { return 0 }
+        let due = demo.since.get() + ((demo.sent.get() + want).to_f64() / RADIO_SECOND_BYTES.to_f64() * 1.0e9).to_u64()
+        let now = std.sys.Clock.now()
+        if due > now { std.sys.Clock.sleep(std.time.nanos(due - now)) }
+        // The Mac was asleep, so go on from now instead of rushing.
+        if now > due + 1_000_000_000 {
+            demo.since.set(now)
+            demo.sent.set(0)
+        }
+        let start = demo.next.get()
+        fill(demo, demo.centre.get(), demo.gain.get(), start, mut into)
+        demo.next.set(start + want / 2)
+        demo.sent.set(demo.sent.get() + want)
+        want
+    }
+    fn dropped(_stream: morcego.radio.Stream) -> u64 { 0 }
+    fn seek(_stream: morcego.radio.Stream, at: u64) { demo.next.set(at / 2) }
+    fn place(_stream: morcego.radio.Stream) -> u64 { demo.next.get() * 2 }
+    fn stop(move stream: morcego.radio.Stream) { morcego.radio.Stream.forget(move stream) }
+    fn close(move dev: morcego.radio.Device) { morcego.radio.Device.forget(move dev) }
+}
