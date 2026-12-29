@@ -594,18 +594,6 @@ priv fn settings(a: morcego.app.App, mut v: ui.View<morcego.app.Msg>, plain: ui.
         radius: 6.0,
         font: ui.Font { align: .Center, face: ui.FACE_MEDIUM, size_pt: 12.5, explicit_face: true },
     })
-    let select = v.style(ui.Style {
-        bg: .Some(field_fill),
-        hover_bg: .Some(field_hot),
-        pressed_bg: .Some(field_down),
-        border_w: 1.0,
-        border: .Some(field_line),
-        hover_border: .Some(field_line_hi),
-        pressed_border: .Some(field_line_hi),
-        color: .Some(ui.Color.from_rgb(morcego.paint.mix(a.look.ink, a.look.ground, 0.10), 1.0)),
-        radius: 6.0,
-        font: ui.Font { align: .Center, face: ui.FACE_MEDIUM, size_pt: 12.5, explicit_face: true },
-    })
     let check_off = v.style(ui.Style {
         bg: .Some(field_fill),
         hover_bg: .Some(field_hot),
@@ -687,26 +675,36 @@ priv fn settings(a: morcego.app.App, mut v: ui.View<morcego.app.Msg>, plain: ui.
                 v.text("section_general", "General", caption)
                 v.spacer("gap_general", .Fill, .Fixed(cap_gap))
                 v.col("general", ui.Box { w: .Fill, h: .Hug, gap: 0.0, style: table }) { mut v =>
-                    for (key, name, value) in [
-                        ("theme", "Appearance", match p.theme { .System => "System", .Dark => "Dark", .Light => "Light" }),
-                        ("keys", "Single-key shortcuts", if p.bare_keys { "On" } else { "Off" }),
-                        ("tap", "Trackpad haptics", if p.haptics { "On" } else { "Off" }),
-                        ("title", "Frequency in menu bar", if p.bar_title { "On" } else { "Off" }),
-                        ("air", "Airband spacing", if p.fine_air { "8.33 kHz" } else { "25 kHz" }),
-                        ("fm", "FM de-emphasis", if p.deemphasis_us == 50 { "50 µs" } else { "75 µs" }),
-                    ] {
+                    let rows: Vec<(str, str, str, Vec<(str, str)>)> = [
+                        ("theme", "Appearance", match p.theme { .System => "system", .Dark => "dark", .Light => "light" },
+                            [("system", "System"), ("light", "Light"), ("dark", "Dark")]),
+                        ("keys", "Single-key shortcuts", if p.bare_keys { "On" } else { "Off" }, []),
+                        ("tap", "Trackpad haptics", if p.haptics { "On" } else { "Off" }, []),
+                        ("title", "Frequency in menu bar", if p.bar_title { "On" } else { "Off" }, []),
+                        ("air", "Airband spacing", if p.fine_air { "air833" } else { "air25" },
+                            [("air25", "25 kHz"), ("air833", "8.33 kHz")]),
+                        ("fm", "FM de-emphasis", if p.deemphasis_us == 50 { "fm50" } else { "fm75" },
+                            [("fm50", "50 µs"), ("fm75", "75 µs")]),
+                    ]
+                    for (key, name, value, choices) in rows {
                         v.col(key, ui.Box { w: .Fill, h: .Hug, gap: 0.0 }) { mut v =>
                             if key != "theme" { v.rect("rule", ui.Box { w: .Fill, h: .Fixed(1.0), style: rule }) }
                             v.row("row", ui.Box { w: .Fill, h: .Fixed(row_h), pad: ui.Insets.xy(row_pad, 0.0), align: .Center, justify: .SpaceBetween }) { mut v =>
                                 v.text("label", name, row_label)
-                                if value == "On" || value == "Off" {
+                                if choices.is_empty() {
                                     let lit = value == "On"
                                     v.button_box("value", if lit { "✓" } else { "" }, .Fixed(24.0), .Fixed(24.0), if lit { check_on } else { check_off }, .Preference { key: key.clone() })
                                     v.describe(0, "$name, $value")
                                     v.describe_switch(lit)
                                 } else {
-                                    v.button_box("value", "$value ▾", .Fixed(112.0), .Fixed(28.0), select, .Preference { key: key.clone() })
-                                    v.describe(0, "$name, $value")
+                                    v.row("choices", ui.Box { w: .Hug, h: .Fixed(30.0), gap: 2.0, pad: ui.Insets.all(2.0), align: .Center, style: track }) { mut v =>
+                                        for (option, label) in choices {
+                                            let selected = option == value
+                                            v.button_box(option, label, .Fixed(if key == "theme" { 68.0 } else { 78.0 }), .Fixed(26.0), if selected { seg_on } else { seg_off }, .Preference { key: option.clone() })
+                                            v.describe(0, "$name, $label")
+                                            v.describe_radio(selected)
+                                        }
+                                    }
                                 }
                             }
                         }
@@ -744,6 +742,8 @@ priv fn inspector(a: morcego.app.App, mut v: ui.View<morcego.app.Msg>, plain: ui
     let inset: f32 = if docked { 0.0 } else { 8.0 }
     let panel = v.style(ui.Style {
         bg: .Some(lift(a, if docked { 0.035 } else { 0.06 })),
+        // Cover receiver overlays only within the floating panel, leaving the stage interactive.
+        overlay: !docked,
         blocks_input: true,
         clip_children: true,
         border_w: 1.0,

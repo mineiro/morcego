@@ -1,0 +1,40 @@
+namespace morcego.screen
+
+test "Settings segments select directly and a second click has no side effects" {
+    for (w, h) in [(640.0f32, 480.0f32), (1180.0, 760.0)] {
+        let r = receiver(w, h)
+        r.pane.app.settings = true
+        r.scene.invalidate()
+        let _ = r.scene.step_with(r.pane, mut r.shell, ui.OutlineText {}, draw)
+        let card = ui.key("frame").child("settings").child("card")
+        let .Some(bounds) = r.scene.rect_of(card) else { assert false; return }
+        assert bounds.y >= 0.0 && bounds.y + bounds.h <= h
+        let general = card.child("body").child("general")
+        for (row, option) in [
+            ("theme", "light"), ("theme", "dark"), ("theme", "system"),
+            ("air", "air833"), ("air", "air25"), ("fm", "fm50"), ("fm", "fm75"),
+        ] {
+            let at = general.child(row).child("row").child("choices").child(option)
+            let expected = r.pane.app.prefs
+            match option {
+                "light" => expected.theme = .Light,
+                "dark" => expected.theme = .Dark,
+                "system" => expected.theme = .System,
+                "air833" => expected.fine_air = true,
+                "air25" => expected.fine_air = false,
+                "fm50" => expected.deemphasis_us = 50,
+                _ => expected.deemphasis_us = 75,
+            }
+            click_node(mut r, at)
+            assert r.pane.app.prefs == expected && r.pane.app.prefs_unsaved
+            if row == "fm" {
+                assert r.pane.app.outbox == [morcego.wire.Request.Deemphasis { us: expected.deemphasis_us }]
+            } else { assert r.pane.app.outbox.is_empty() }
+            r.pane.app.outbox.clear()
+            r.pane.app.prefs_unsaved = false
+            click_node(mut r, at)
+            assert r.pane.app.settings && r.pane.app.prefs == expected
+            assert !r.pane.app.prefs_unsaved && r.pane.app.outbox.is_empty()
+        }
+    }
+}

@@ -7,13 +7,14 @@ priv struct LogRig {
     shell: ui.FakeShell
 }
 
-priv fn log_rig() -> LogRig {
+priv fn log_rig(w: f32 = 1400.0, h: f32 = 900.0) -> LogRig {
     let r = LogRig {
         pane: Pane { app: morcego.app.App.new(NAME, .Some(98_300_000)) },
-        scene: ui.Scene.open<morcego.app.Msg>(256, 1400.0, 900.0),
+        scene: ui.Scene.open<morcego.app.Msg>(256, w, h),
         shell: ui.FakeShell {},
     }
-    r.pane.art.fall_h = 330.0
+    r.pane.app.layout = layout(h)
+    r.pane.art.fall_h = budget(h) - r.pane.app.layout.spec_h
     r.pane.app.fall_lines = morcego.paint.FALL_TARGET_LINES
     r.pane.app.hear(.State { state: morcego.wire.State { playing: true, station_hz: 98_300_000, centre_hz: 98_000_000, muted: false, listeners: 1, tuned_by: NAME } })
     r.settle()
@@ -46,6 +47,46 @@ pub fn LogRig.click(mut r: LogRig, at: ui.Id) {
 
 priv fn log_row(id: u64) -> ui.Id {
     ui.key("frame").child("side").child("inspector").child("scroll").child("body").index(id)
+}
+
+test "floating inspector shields covered history but exposed replay remains interactive" {
+    let r = log_rig(640.0, 480.0)
+    r.pane.app.received = morcego.past.LONGEST
+    r.pane.app.inspector = true
+    r.settle()
+    let frame = ui.key("frame")
+    let side = frame.child("side").child("inspector")
+    let history = frame.child("root").child("foot").child("deck").child("history")
+    let mark = history.child("position").child("mark")
+    let .Some(panel) = r.scene.rect_of(side) else { assert false; return }
+    let .Some(trace) = r.scene.rect_of(history) else { assert false; return }
+    let .Some(live) = r.scene.rect_of(mark) else { assert false; return }
+    assert trace.x < panel.x && live.x > panel.x
+    r.click(history)
+    assert r.pane.app.outbox.is_empty() && r.pane.app.echo.is_none()
+    let x = trace.x + trace.w / 8.0
+    let y = trace.y + trace.h / 2.0
+    r.input(.Move { x, y })
+    r.input(.Down { x, y })
+    assert r.pane.app.seeking && r.pane.app.history_position() == 0.125
+    r.input(.Up { x, y })
+    let .Some(replay) = r.scene.rect_of(mark) else { assert false; return }
+    assert replay.x >= trace.x && replay.x + replay.w < panel.x
+    r.click(side.child("tabs").child("log"))
+    assert r.pane.app.tab == 1
+}
+
+test "compact drawer intercepts inspector clicks until dismissed" {
+    let r = log_rig(640.0, 480.0)
+    r.pane.app.inspector = true
+    r.settle()
+    let close = ui.key("frame").child("side").child("inspector").child("tabs").child("close")
+    r.input(.Key { key: .Char { ch: 'b' }, mods: ui.Mods { cmd: true } })
+    assert r.pane.app.drawer
+    r.click(close)
+    assert !r.pane.app.drawer && r.pane.app.inspector
+    r.click(close)
+    assert !r.pane.app.inspector
 }
 
 test "inspector opens from the header, navigates tabs, filters rendered rows and clears" {
