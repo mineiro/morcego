@@ -1,0 +1,93 @@
+namespace morcego.sweep
+
+priv const CENTRE: u32 = 98_000_000
+priv const LO: f64 = 96_976_000.0
+priv const SPAN: f64 = 2_048_000.0
+
+/// A band with noise across the low half and a level `db` above it across the high half.
+priv fn flat(db: f32) -> morcego.band.Heard {
+    let h = morcego.band.Heard.new()
+    let raw: Vec<f32> = Vec.filled(morcego.play.BINS, -90.0)
+    for i in 2100..morcego.play.BINS { raw[i] = -90.0 + db }
+    for _ in 0..60u64 { h.push(CENTRE, 98_300_000, false, raw) }
+    h
+}
+
+/// A band with one station of height `db` at `station_hz`.
+priv fn one(station_hz: u32, db: f32) -> morcego.band.Heard {
+    let h = morcego.band.Heard.new()
+    let raw = morcego.band.scenery(CENTRE, station_hz, db)
+    for _ in 0..30u64 { h.push(CENTRE, station_hz, false, raw) }
+    h
+}
+
+/// How loud one side is between two frames.
+priv fn rms(sound: [f32], side: u64, from: u64, to: u64) -> f64 {
+    let sum: f64 = 0.0
+    for i in from..to {
+        let x = sound[i * 2 + side].to_f64()
+        sum += x * x
+    }
+    (sum / (to - from).to_f64()).sqrt()
+}
+
+/// The tone heard between two frames, in Hz, from every crossing up through zero.
+priv fn pitch(sound: [f32], from: u64, to: u64) -> f64 {
+    let rises: u64 = 0
+    let last = (sound[(from * 2)].to_f64() + sound[(from * 2 + 1)].to_f64()) < 0.0
+    for i in from + 1..to {
+        let x = sound[(i * 2)].to_f64() + sound[(i * 2 + 1)].to_f64()
+        if last && x >= 0.0 { rises += 1 }
+        last = x < 0.0
+    }
+    rises.to_f64() * RATE.to_f64() / (to - from).to_f64()
+}
+
+test "a sweep lasts 1.2 seconds, never clicks and never clips" {
+    let quiet = render(morcego.band.Heard.new(), LO, SPAN)
+    assert quiet.len() == FRAMES * 2
+    assert quiet[0] == 0.0 && quiet[1] == 0.0
+    assert quiet[quiet.len() - 1].abs() < 0.001 && quiet[quiet.len() - 2].abs() < 0.001
+    for x in quiet { assert x.abs() <= MOST + 0.0001 }
+    // Even an empty band has a gentle floor tone, so the ears can follow where the sweep is.
+    assert rms(quiet, 0, 10_000, 40_000) > 0.0
+    // A strong band is louder, but still gentle.
+    let strong = render(flat(30.0), LO, SPAN)
+    assert rms(strong, 0, 32_000, 45_000) > 4.0 * rms(quiet, 0, 10_000, 40_000)
+    for x in strong { assert x.abs() <= MOST + 0.0001 }
+}
+
+test "the low edge leans left and the high edge leans right" {
+    let low = render(one(97_200_000, 30.0), LO, SPAN)
+    let left = rms(low, 0, 5_000, 7_000)
+    let right = rms(low, 1, 5_000, 7_000)
+    assert left > right * 3.0
+    let high = render(one(98_800_000, 30.0), LO, SPAN)
+    let left = rms(high, 0, 50_000, 53_000)
+    let right = rms(high, 1, 50_000, 53_000)
+    assert right > left * 3.0
+}
+
+test "stronger signal rises in pitch and loudness" {
+    let quiet = render(flat(8.0), LO, SPAN)
+    let strong = render(flat(30.0), LO, SPAN)
+    let low = pitch(quiet, 32_000, 45_000)
+    let high = pitch(strong, 32_000, 45_000)
+    assert low > 300.0 && low < 500.0
+    assert high > 700.0 && high < 960.0
+    assert high > low * 1.5
+    assert rms(strong, 0, 32_000, 45_000) > 2.0 * rms(quiet, 0, 32_000, 45_000)
+}
+
+test "a sweep heard in pieces is the same sweep" {
+    let h = one(98_300_000, 24.0)
+    let whole = render(h, LO, SPAN)
+    let s = EchoSweep.new(LO, SPAN)
+    let out: Vec<f32> = []
+    while !s.done() {
+        let n = s.next(h, mut out, 999)
+        assert n > 0
+    }
+    assert out == whole
+    assert s.next(h, mut out, 999) == 0 && EchoSweep.done(s)
+}

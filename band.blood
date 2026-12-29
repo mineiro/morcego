@@ -22,6 +22,8 @@ pub struct Heard {
     priv ears: Vec<Vec<u32>>
     /// Samples the radio had received by the end of each line.
     priv ends: Vec<u64>
+    /// Station and demodulated level, independent of the listening/mute indicator.
+    priv audio: Vec<(u32, Option<u8>)>
     /// Lines ever received.
     pub count: u64 = 0
     /// Smoothed height above the noise in dB, per bin around `centre_hz`.
@@ -40,6 +42,7 @@ pub fn Heard.new() -> Heard {
         halves: Vec.filled(LINES, 0.0)
         ears: Vec.filled(LINES, [])
         ends: Vec.filled(LINES, 0)
+        audio: Vec.filled(LINES, (0, .None))
         level: Vec.filled(morcego.play.BINS, 0.0)
     }
 }
@@ -47,7 +50,7 @@ pub fn Heard.new() -> Heard {
 /// The bin that holds `hz`, as a fraction; outside `0..BINS` it isn't in the band.
 priv fn bin_at(hz: f64, centre_hz: u32) -> f64 { (hz - centre_hz.to_f64() + HALF_BAND_HZ) / BIN_HZ }
 
-pub fn Heard.push(mut h: Heard, centre_hz: u32, station_hz: u32, muted: bool, db: [f32], end: u64 = 0, width_hz: u32 = 0, ears: Vec<u32> = []) {
+pub fn Heard.push(mut h: Heard, centre_hz: u32, station_hz: u32, muted: bool, db: [f32], end: u64 = 0, width_hz: u32 = 0, ears: Vec<u32> = [], audio_level: Option<u8> = .None) {
     if db.len() != morcego.play.BINS { return }
     if centre_hz != h.centre_hz { h.recentre(centre_hz) }
     let floor = morcego.spectrum.noise_floor(db)
@@ -64,6 +67,7 @@ pub fn Heard.push(mut h: Heard, centre_hz: u32, station_hz: u32, muted: bool, db
     h.halves[row] = if width_hz == 0 { morcego.dial.of(station_hz).half_channel().to_f32() } else { width_hz.to_f32() / 2.0 }
     h.ears[row] = ears.clone()
     h.ends[row] = end
+    h.audio[row] = (station_hz, audio_level)
     h.count += 1
 
     let .Some(now) = morcego.find.height(db, floor, station_hz.to_f64(), centre_hz.to_f64(), 2.0 * HALF_BAND_HZ) else { return }
@@ -96,12 +100,17 @@ pub fn Heard.level_between(h: Heard, from_hz: f64, to_hz: f64) -> f32 {
 
 /// A line of the waterfall, `age` lines back.
 @derive(Copy)
-pub struct Line { priv at: u64, pub centre_hz: u32, pub station_hz: u32, pub half_hz: f32 }
+pub struct Line { priv at: u64, pub centre_hz: u32, pub station_hz: u32, pub half_hz: f32, pub end: u64 }
+
+pub fn Heard.audio_at(h: Heard, l: Line, hz: u32) -> Option<u8> {
+    let (station, level) = h.audio[l.at / morcego.play.BINS]
+    if station == hz { level } else { .None }
+}
 
 pub fn Heard.line(h: Heard, age: u64) -> Option<Line> {
     if age >= std.num.min(h.count, LINES) { return .None }
     let row = (h.count - 1 - age) % LINES
-    .Some(Line { at: row * morcego.play.BINS, centre_hz: h.centres[row], station_hz: h.stations[row], half_hz: h.halves[row] })
+    .Some(Line { at: row * morcego.play.BINS, centre_hz: h.centres[row], station_hz: h.stations[row], half_hz: h.halves[row], end: h.ends[row] })
 }
 
 /// Which frequencies were heard during a line, each from here to there.

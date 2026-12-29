@@ -1,0 +1,88 @@
+/// The signal voice: a short stereo sweep across the band in view, so the shape of the band can
+/// be heard without looking at it. Pure code: the front end plays what `render` makes.
+namespace morcego.sweep
+
+/// One sweep crosses the view in this many seconds.
+pub const SECONDS: f64 = 1.2
+/// Stereo frames in one sweep, at `morcego.fm.AUDIO_RATE`.
+pub const FRAMES: u64 = 57_600
+/// Samples a second in each ear.
+pub const RATE: u32 = morcego.fm.AUDIO_RATE
+/// Where the tone sits with nothing above the noise, and with a strong signal.
+pub const LOW_HZ: f32 = 280.0
+pub const HIGH_HZ: f32 = 960.0
+/// Signal at or below `FLOOR_DB` is only the quiet floor tone; `FULL_DB` is the highest pitch and
+/// loudest sound.
+pub const FLOOR_DB: f32 = 3.0
+pub const FULL_DB: f32 = 36.0
+/// Amplitude of the floor tone and of the loudest tone.
+pub const HUSH: f32 = 0.015
+pub const MOST: f32 = 0.22
+/// Fade in and out, so the sweep never clicks, in seconds.
+priv const FADE_S: f64 = 0.015
+/// How much of the band around the moving point is read for its signal, in Hz.
+priv const WINDOW_HZ: f64 = 8_000.0
+/// How fast the tone glides toward the band's signal, per frame. About 7 ms.
+priv const FOLLOW: f32 = 0.003
+
+/// A sweep in progress. A fresh one starts at the low edge of `lo .. lo + span`; `next` reads the
+/// band as it moves toward the high edge over `SECONDS`.
+@derive(Copy)
+pub struct EchoSweep {
+    priv lo: f64
+    priv span: f64
+    priv frame: u64 = 0
+    priv phase: f64 = 0.0
+    priv level: f32 = 0.0
+    priv pitch: f32 = LOW_HZ
+}
+
+pub fn EchoSweep.new(lo: f64, span: f64) -> EchoSweep {
+    EchoSweep { lo, span: std.f64.max(span, 1.0) }
+}
+
+/// Whether every frame has been written.
+pub fn EchoSweep.done(s: EchoSweep) -> bool { s.frame >= FRAMES }
+
+/// Fades the ends of the sweep in and out.
+priv fn fade(frame: u64) -> f32 {
+    let edge = std.num.min(frame, FRAMES - 1 - frame).to_f64() / RATE.to_f64()
+    std.f32.clamp((edge / FADE_S).to_f32(), 0.0, 1.0)
+}
+
+/// Writes up to `frames` stereo frames, left and right by turns, into `out`, reading levels from
+/// `heard` and panning the sweep across `lo .. lo + span`. Returns how many frames were written;
+/// 0 once the sweep is over.
+pub fn EchoSweep.next(mut s: EchoSweep, heard: morcego.band.Heard, mut out: Vec<f32>, frames: u64) -> u64 {
+    if s.done() { return 0 }
+    let n = std.num.min(frames, FRAMES - s.frame)
+    for _ in 0..n {
+        let across = s.frame.to_f64() / (FRAMES - 1).to_f64()
+        let hz = s.lo + s.span * across
+        let db = heard.level_between(hz - WINDOW_HZ / 2.0, hz + WINDOW_HZ / 2.0)
+        let target = std.f32.clamp((db - FLOOR_DB) / (FULL_DB - FLOOR_DB), 0.0, 1.0)
+        // Glide, so a station edge is a slope rather than a jump.
+        s.level += (target - s.level) * FOLLOW
+        let level = s.level
+        let wish = LOW_HZ + (HIGH_HZ - LOW_HZ) * level
+        s.pitch += (wish - s.pitch) * FOLLOW
+        // Equal power: the middle is centered, the low edge leans left and the high edge right.
+        let (right, left) = (across * std.f64.PI / 2.0).sin_cos()
+        let amp = (HUSH + (MOST - HUSH) * level) * fade(s.frame)
+        s.phase += std.f64.TAU * s.pitch.to_f64() / RATE.to_f64()
+        if s.phase > std.f64.TAU { s.phase -= std.f64.TAU }
+        let tone = s.phase.sin().to_f32() * amp
+        out.push(tone * left.to_f32())
+        out.push(tone * right.to_f32())
+        s.frame += 1
+    }
+    n
+}
+
+/// A whole sweep as interleaved left/right samples, ready for `morcego.speaker.Speaker.write`.
+pub fn render(heard: morcego.band.Heard, lo: f64, span: f64) -> Vec<f32> {
+    let out: Vec<f32> = Vec.with_capacity(FRAMES * 2)
+    let s = EchoSweep.new(lo, span)
+    let _ = s.next(heard, mut out, FRAMES)
+    out
+}
