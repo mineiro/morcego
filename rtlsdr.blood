@@ -33,6 +33,9 @@ priv const STREAM_BYTES: u64 = 4 * 1024 * 1024
 priv const LIBUSB_ACCESS: i32 = -3
 priv const LIBUSB_BUSY: i32 = -6
 
+/// Only enumerate USB devices. Do not open one while Demo Air owns the receiver.
+pub fn plugged_in() -> bool needs { RtlSys } { RtlSys.device_count() != 0 }
+
 priv fn c_text(bytes: [u8]) -> str {
     let end: u64 = 0
     while end < bytes.len() && bytes[end] != 0 { end += 1 }
@@ -43,9 +46,8 @@ priv fn accepted(code: i32, setting: str, value: str) fails { Error } {
     if code < 0 { fail .Refused { setting: setting.clone(), value: value.clone() } }
 }
 
-priv fn tune_to(handle: u64, hz: u32) -> u32 needs { RtlSys } fails { Error } {
+priv fn tune_to(handle: u64, hz: u32) needs { RtlSys } fails { Error } {
     accepted(RtlSys.set_freq(handle, hz), "frequency", "$hz Hz")?
-    RtlSys.get_freq(handle)
 }
 
 /// Every gain the tuner has.
@@ -101,13 +103,20 @@ pub layer Radio.RtlSdr: Radio needs { RtlSys } {
     }
 
     fn configure(dev: Device, want: Settings) -> Tuned fails { Error } {
+        // The R820T bandwidth change in set_rate retunes the current frequency.
+        // Give it a real centre first, or it tries to lock the PLL at 0 Hz.
+        tune_to(dev.handle, want.freq_hz)?
         accepted(RtlSys.set_rate(dev.handle, want.rate_hz), "sample rate", "${want.rate_hz} Hz")?
-        let freq_hz = tune_to(dev.handle, want.freq_hz)?
+        let freq_hz = RtlSys.get_freq(dev.handle)
+        if freq_hz != want.freq_hz { fail .Refused { setting: "frequency", value: "${want.freq_hz} Hz" } }
         let gain = gain_to(dev.handle, want.gain)?
         Tuned { freq_hz, rate_hz: RtlSys.get_rate(dev.handle), gain }
     }
 
-    fn tune(dev: Device, freq_hz: u32) -> u32 fails { Error } { tune_to(dev.handle, freq_hz)? }
+    fn tune(dev: Device, freq_hz: u32) -> u32 fails { Error } {
+        tune_to(dev.handle, freq_hz)?
+        RtlSys.get_freq(dev.handle)
+    }
 
     fn gains(dev: Device) -> Vec<i32> { steps_of(dev.handle) }
 
