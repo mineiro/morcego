@@ -1,5 +1,18 @@
 namespace morcego.hunt
 
+test "the hunt measures the same offset PMR and fine airband channels as the dial" {
+    let pmr = Hunt.new(.Pmr)?
+    assert pmr.silent.len() == 16
+    let seed: u64 = 1
+    let quiet: [(u32, f64); 0] = []
+    assert sweep(mut pmr, mut seed, quiet)?.is_empty()
+    assert sweep(mut pmr, mut seed, [(446_006_250, 0.04)])? == [446_006_250u32]
+    assert sweep(mut pmr, mut seed, [(446_193_750, 0.04)])? == [446_193_750u32]
+    let fine = Hunt.new(.Air, true)?
+    for _ in 0..2u64 { assert sweep(mut fine, mut seed, quiet)?.is_empty() }
+    assert sweep(mut fine, mut seed, [(118_008_333, 0.04)])? == [118_008_333u32]
+}
+
 /// One sweep of a sky with these voices, as frequency and strength. Returns what was caught.
 priv fn sweep(mut h: Hunt, mut seed: u64, voices: [(u32, f64)], burst: bool = false) -> Vec<u32> fails { morcego.spectrum.Error } {
     let out: Vec<u32> = []
@@ -73,4 +86,23 @@ test "every band can be hunted, to the exact channel" {
         if got.is_empty() { got = sweep(mut h, mut seed, [(hz, 0.01)])? }
         assert got == [hz]
     }
+}
+
+test "an avoided frequency is never caught, and the rest of the band still is" {
+    let h = Hunt.new(.Air)?
+    let seed: u64 = 1
+    let hum = (119_300_000u32, 0.05f64)
+    let none: Vec<u32> = []
+    h.avoid([121_500_000])
+    assert sweep(mut h, mut seed, [hum])? == none
+    assert sweep(mut h, mut seed, [hum])? == none
+    // The noisy channel never stops the hunt.
+    assert sweep(mut h, mut seed, [hum, (121_500_000, 0.02)])? == none
+    // Its neighbour is still heard, and the avoided carrier doesn't hide it.
+    assert sweep(mut h, mut seed, [hum, (121_500_000, 0.02), (121_525_000, 0.01)])? == [121_525_000u32]
+    // Clearing puts it back in the hunt.
+    h.avoid([])
+    let got = sweep(mut h, mut seed, [hum, (121_500_000, 0.02)])?
+    if got.is_empty() { got = sweep(mut h, mut seed, [hum, (121_500_000, 0.02)])? }
+    assert got == [121_500_000u32]
 }

@@ -35,6 +35,10 @@ pub enum Step {
 
 pub struct Hunt {
     pub band: morcego.dial.Band
+    pub fine_air: bool
+    priv first_hz: f64
+    priv step_hz: f64
+    priv each: u64
     priv flow: morcego.spectrum.Flow
     priv stop: u64 = 0
     priv sweeps: u64 = 0
@@ -42,43 +46,62 @@ pub struct Hunt {
     priv silent: Vec<u8>
     priv patience: u8
     priv caught: u64 = 0
+    /// Channels that must never stop the hunt, such as a noisy carrier or an ATIS channel.
+    priv avoided: Vec<u32> = []
 }
 
-pub fn Hunt.new(band: morcego.dial.Band) -> Hunt fails { morcego.spectrum.Error } {
+pub fn Hunt.new(band: morcego.dial.Band, fine_air: bool = false) -> Hunt fails { morcego.spectrum.Error } {
     let (low, high) = band.reach()
-    let channels = ((high - low).to_f64() / band.grid()).round().to_u64() + 1
-    let stops = (channels + each(band) - 1) / each(band)
+    let first_hz = band.snap_air(low.to_f64(), fine_air).to_f64()
+    let last_hz = band.snap_air(high.to_f64(), fine_air).to_f64()
+    let step_hz = band.spacing(fine_air)
+    let each = (STOP_HZ / step_hz).to_u64()
+    let channels = ((last_hz - first_hz) / step_hz).round().to_u64() + 1
+    let stops = (channels + each - 1) / each
     let patience = std.num.max(SILENT_STOPS / stops, SILENT_SWEEPS).to_u8()
     // One sweep short, so the first only finds out what is always there.
-    Hunt { band, flow: morcego.spectrum.Flow.new(morcego.play.BINS, STOP_FFTS)?, silent: Vec.filled(channels, patience - 1), patience }
+    Hunt { band, fine_air, first_hz, step_hz, each, flow: morcego.spectrum.Flow.new(morcego.play.BINS, STOP_FFTS)?, silent: Vec.filled(channels, patience - 1), patience }
 }
 
-/// Channels measured at each stop.
-priv fn each(band: morcego.dial.Band) -> u64 { (STOP_HZ / band.grid()).to_u64() }
+/// Leaves the hunt off these frequencies until told otherwise.
+pub fn Hunt.avoid(mut h: Hunt, avoided: [u32]) {
+    h.avoided.clear()
+    for hz in avoided { h.avoided.push(hz) }
+}
+
+/// Whether this channel is in the lockout list.
+priv fn Hunt.locked(h: Hunt, hz: f64) -> bool {
+    for a in h.avoided { if (hz - a.to_f64()).abs() < h.step_hz / 2.0 { return true } }
+    false
+}
 
 /// The frequency of a channel, which may be just outside the band.
-priv fn Hunt.channel_hz(h: Hunt, i: i64) -> f64 { h.band.reach().0.to_f64() + i.to_f64() * h.band.grid() }
+priv fn Hunt.channel_hz(h: Hunt, i: i64) -> f64 { h.first_hz + i.to_f64() * h.step_hz }
 
 /// Where the dongle should be now: between two channels, because of its false signal.
 pub fn Hunt.centre_hz(h: Hunt) -> u32 {
-    let middle = h.channel_hz((h.stop * each(h.band) + each(h.band) / 2).to_i64()) - h.band.grid() / 2.0
-    (if h.sweeps % 2 == 1 && h.band.grid() / 2.0 < HIDDEN_HZ { middle + MOVE_HZ } else { middle }).to_u32()
+    let middle = h.channel_hz((h.stop * h.each + h.each / 2).to_i64()) - h.step_hz / 2.0
+    (if h.sweeps % 2 == 1 && h.step_hz / 2.0 < HIDDEN_HZ { middle + MOVE_HZ } else { middle }).round().to_u32()
 }
 
 /// Takes samples heard at `centre_hz`.
 pub fn Hunt.push(mut h: Hunt, re: [f32], im: [f32]) -> Step fails { morcego.spectrum.Error } {
     let centre = h.centre_hz().to_f64()
-    let first = h.stop * each(h.band)
-    let n = std.num.min(each(h.band), h.silent.len() - first)
+    let first = h.stop * h.each
+    let n = std.num.min(h.each, h.silent.len() - first)
     // As many more at each side, to compare.
-    let side = (APART_HZ / h.band.grid()).ceil().to_u64()
+    let side = (APART_HZ / h.step_hz).ceil().to_u64()
     let lowest = first.to_i64() - side.to_i64()
     let seen: Vec<f32> = []
     h.flow.push(re, im) { db => if seen.is_empty() { seen = db.to_vec() } }?
     if seen.is_empty() { return .Wait }
     let floor = morcego.spectrum.noise_floor(seen)
     let heights: Vec<f32> = []
-    for i in 0..n + 2 * side { heights.push(morcego.find.height(seen, floor, h.channel_hz(lowest + i.to_i64()), centre, morcego.play.RATE.to_f64()) ?? 0.0) }
+    for i in 0..n + 2 * side {
+        let hz = h.channel_hz(lowest + i.to_i64())
+        // An avoided channel is as if nothing were there, even to its neighbours.
+        heights.push(if h.locked(hz) { 0.0 } else { morcego.find.height(seen, floor, hz, centre, morcego.play.RATE.to_f64()) ?? 0.0 })
+    }
     h.flow = morcego.spectrum.Flow.new(morcego.play.BINS, STOP_FFTS)?
     let last = first + n >= h.silent.len()
     h.stop = if last { 0 } else { h.stop + 1 }
@@ -106,8 +129,8 @@ pub fn Hunt.push(mut h: Hunt, re: [f32], im: [f32]) -> Step fails { morcego.spec
     }
     let .Some(c) = best else { return .Next }
     if started > MOST_AT_ONCE { return .Next }
-    let hz = if side == 1 { h.channel_hz(c.to_i64()).to_u32() } else { h.band.snap(middle_of(seen, floor, h.channel_hz(c.to_i64()), centre)) }
-    h.caught = ((hz - h.band.reach().0).to_f64() / h.band.grid()).round().to_u64()
+    let hz = if side == 1 { h.channel_hz(c.to_i64()).round().to_u32() } else { h.band.snap_air(middle_of(seen, floor, h.channel_hz(c.to_i64()), centre), h.fine_air) }
+    h.caught = ((hz.to_f64() - h.first_hz) / h.step_hz).round().to_u64()
     .Caught { hz }
 }
 
@@ -130,6 +153,6 @@ priv fn middle_of(db: [f32], floor: f32, hz: f64, centre: f64) -> f64 {
 
 /// The hunt goes on. After a voice that `ended`, an answer may come on the same channel at any moment.
 pub fn Hunt.resume(mut h: Hunt, ended: bool) {
-    let side = (APART_HZ / h.band.grid()).ceil().to_u64()
+    let side = (APART_HZ / h.step_hz).ceil().to_u64()
     for c in std.num.max(h.caught, side) - side..std.num.min(h.caught + side + 1, h.silent.len()) { if c == h.caught || side > 1 { h.silent[c] = if ended { h.patience } else { 0 } } }
 }

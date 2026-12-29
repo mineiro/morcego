@@ -1,5 +1,9 @@
 namespace morcego.dial
 
+test "PMR446 names from the menu, CLI and agent all resolve to the same band" {
+    for name in ["PMR", "pmr446", "PMR-446"] { assert named(name) == .Some(.Pmr) }
+}
+
 test "a frequency says how to listen to it, and lands on a channel" {
     assert (of(88_900_000) is .Fm) && (of(118_000_000) is .Air)
     assert covers(64_000_000) && covers(136_975_000) && !covers(110_000_000) && !covers(137_000_000)
@@ -34,4 +38,27 @@ test "a frequency can be written the way people do" {
 test "any frequency can be read, also where there is nothing to hear" {
     assert hertz("88.6") == .Some(88_600_000) && hertz("1090") == .Some(1_090_000_000) && hertz("88600000") == .Some(88_600_000) && hertz("88600") == .Some(88_600_000)
     assert hertz("433.92MHz") == .Some(433_920_000) && hertz("5000").is_none() && hertz("x").is_none()
+}
+
+test "PMR446 is a band of its own, with channels half a step off the round grid" {
+    assert of(446_006_250) is .Pmr && named("pmr") == .Some(Band.Pmr)
+    assert covers(446_000_000) && covers(446_200_000) && !covers(445_999_999) && !covers(446_200_001)
+    assert Band.Pmr.reach() == (446_000_000, 446_200_000)
+    assert Band.Pmr.grid() == 12_500.0 && Band.Pmr.half_channel() == 6_250.0
+    assert Band.Pmr.home() == 446_006_250 && Band.Pmr.snap(446_006_250.0) == 446_006_250
+    assert Band.Pmr.snap(446_006_400.0) == 446_006_250 && Band.Pmr.snap(446_019_000.0) == 446_018_750
+    assert Band.Pmr.snap(446_000_000.0) == 446_006_250 && Band.Pmr.snap(446_200_000.0) == 446_193_750
+    assert read("446.00625") == .Some(446_006_250) && read("446006250") == .Some(446_006_250)
+    assert mhz(446_006_250) == "446.00625" && mhz(462_562_500) == "462.5625"
+}
+
+test "European airband can land on 8.33 kHz channels" {
+    assert Band.Air.snap_air(118_008_300.0, false) == 118_000_000
+    assert Band.Air.snap_air(118_008_300.0, true) == 118_008_333
+    assert Band.Air.snap_air(118_016_600.0, true) == 118_016_667
+    assert Band.Air.snap_air(118_025_020.0, true) == 118_025_000
+    assert Band.Air.snap_air(121_500_000.0, true) == 121_500_000
+    assert Band.Air.snap_air(118_008_300.0, false) == Band.Air.snap(118_008_300.0)
+    assert Band.Air.snap_air(136_999_000.0, true) == 136_975_000
+    assert Band.Ham.snap_air(146_521_000.0, true) == Band.Ham.snap(146_521_000.0)
 }

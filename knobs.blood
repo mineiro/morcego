@@ -27,7 +27,7 @@ pub struct Picks { pub gain: Option<i32> = .None, pub squelch: Option<i32> = .No
 pub struct Kept { pub band: str, pub picks: Picks }
 
 priv const MOST_GAIN: i32 = 600
-priv const MOST_SQUELCH_DB: i32 = 30
+pub const MOST_SQUELCH_DB: i32 = 30
 priv const STATION_WIDTHS: [i32; 5] = [100_000, 120_000, 150_000, 180_000, 200_000]
 priv const VOICE_WIDTHS: [i32; 7] = [6_000, 8_000, 10_000, 12_500, 16_000, 20_000, 25_000]
 
@@ -49,7 +49,7 @@ pub fn Knob.usual(k: Knob, band: morcego.dial.Band) -> i32 {
     match k {
         .Gain => if band.speaks() { 400 } else { 300 },
         .Squelch => USUAL_SQUELCH_DB,
-        .Width => match band { .Fm => 200_000, .Walkie => 13_000, _ => 16_000 },
+        .Width => match band { .Fm => 200_000, .Pmr | .Walkie => 13_000, _ => 16_000 },
     }
 }
 
@@ -62,10 +62,30 @@ pub fn Knob.refusal(k: Knob, band: morcego.dial.Band, to: i32) -> str {
     }
 }
 
+/// The widths a band's channel can take, narrowest first.
+pub fn width_stops(band: morcego.dial.Band) -> Vec<i32> {
+    if band.speaks() { VOICE_WIDTHS.to_vec() } else { STATION_WIDTHS.to_vec() }
+}
+
+/// The width a dragged passband edge asks for at `at_hz`: twice the distance from the station,
+/// clamped to the band's narrowest and widest, and snapped to the nearest width it allows.
+pub fn width_at(band: morcego.dial.Band, station_hz: u32, at_hz: f64) -> i32 {
+    let stops = width_stops(band)
+    let raw = 2.0 * (at_hz - station_hz.to_f64()).abs()
+    let want = std.f64.clamp(raw, stops[0].to_f64(), stops[stops.len() - 1].to_f64())
+    let best = stops[0]
+    let gap = (want - best.to_f64()).abs()
+    for s in stops {
+        let d = (want - s.to_f64()).abs()
+        if d < gap { gap = d; best = s }
+    }
+    best
+}
+
 /// The next place for a knob that stands at `now`. `gains` are the tuner's, and automatic comes after them.
 pub fn Knob.next(k: Knob, band: morcego.dial.Band, now: i32, up: bool, gains: [i32]) -> i32 {
     if k is .Squelch { return std.num.clamp(now + (if up { 1 } else { -1 }), 0, MOST_SQUELCH_DB) }
-    let stops: Vec<i32> = if k is .Width { if band.speaks() { VOICE_WIDTHS.to_vec() } else { STATION_WIDTHS.to_vec() } } else { gains.to_vec() }
+    let stops: Vec<i32> = if k is .Width { width_stops(band) } else { gains.to_vec() }
     if stops.is_empty() { return now }
     stops.sort()
     let auto = (k is .Gain) && now == AUTO
