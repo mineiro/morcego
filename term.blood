@@ -19,8 +19,8 @@ priv const NEAR: f32 = 1.5
 /// Between frames. Terminals are slow, and text can't show more anyway.
 priv const FRAME_NS: u64 = 33_000_000
 
-/// What the waterfall should span, about 8 seconds: as far back as a replay can go.
-priv const FALL_LINES: u64 = 500
+/// What the waterfall spans, 8.0 seconds: as far back as a replay can go.
+priv const FALL_TARGET_LINES: u64 = morcego.paint.FALL_TARGET_LINES
 
 /// A terminal that doesn't report releases repeats a held key instead. The first repeat takes a while.
 priv const FIRST_REPEAT_NS: u64 = 700_000_000
@@ -64,6 +64,11 @@ pub struct Term {
     pub app: morcego.app.App
     priv plan: Plan
     priv fall: morcego.paint.Fall
+    /// One snapshot on W. Resizing or changing the palette can then repaint
+    /// the same eight seconds while the live ring continues to turn.
+    priv frozen: Option<(morcego.band.Heard, morcego.band.View)> = .None
+    /// Enter must never accept a question we haven't displayed.
+    priv asked: bool = false
     /// The colours `fall` was drawn with.
     priv worn: morcego.paint.Look
     /// Whether the terminal says its background is light. Dark until it answers.
@@ -124,26 +129,40 @@ priv fn Dots.draw(d: Dots, mut g: terminal.Grid, top: u64, k: morcego.paint.Look
 pub fn Term.paint(mut t: Term, mut g: terminal.Grid) {
     let k = t.app.look
     t.plan = Plan.of(g.cols, g.rows)
+    t.asked = false
+    t.freeze()
     if t.worn != k {
         t.worn = k
         t.fall = morcego.paint.Fall.new(k)
     }
     terminal.hide_cursor(mut g)
     terminal.fill_rect(mut g, terminal.rect(0, 0, g.cols, g.rows), std.text.Char(32), grounded(k, k.ground))
-    if !t.plan.fits() {
+    if t.plan.fits() {
+        t.head(mut g)
+        if t.app.state.sky { t.sky(mut g) } else {
+            t.map(mut g)
+            t.stage(mut g)
+            t.ruler(mut g)
+            t.waterfall(mut g)
+            if t.app.confirm.is_none() { t.foot(mut g) }
+        }
+    } else if t.app.confirm.is_none() {
         let _ = terminal.put_str_clipped(mut g, 1, g.rows / 2, g.cols, "a little more room, please.", grounded(k, k.dim))
-        return
     }
-    t.head(mut g)
-    if t.app.state.sky {
-        t.sky(mut g)
-        return
+    if t.app.confirm is .Some(.SkyOverRecording) && g.rows > 0 {
+        let question = " Enter: stop recording and open Sky   Esc: keep recording "
+        let ink = terminal.style_fg_bg(terminal.hex_color(k.ground), terminal.hex_color(k.ink))
+        if g.cols >= question.len() {
+            let _ = terminal.put_str(mut g, (g.cols - question.len()) / 2, g.rows - 1, question, ink)
+            t.asked = true
+        } else if g.cols >= 30 && g.rows >= 2 {
+            let _ = terminal.put_str(mut g, 0, g.rows - 2, "Enter: stop recording for Sky", ink)
+            let _ = terminal.put_str(mut g, 0, g.rows - 1, "Esc: keep recording", ink)
+            t.asked = true
+        } else {
+            let _ = terminal.put_str_clipped(mut g, 0, g.rows - 1, g.cols, "Esc: cancel", ink)
+        }
     }
-    t.map(mut g)
-    t.stage(mut g)
-    t.ruler(mut g)
-    t.waterfall(mut g)
-    t.foot(mut g)
 }
 
 priv fn Term.head(t: Term, mut g: terminal.Grid) {
@@ -152,7 +171,13 @@ priv fn Term.head(t: Term, mut g: terminal.Grid) {
     let top = t.plan.top
     let number = a.number()
     let ink = if a.typed.is_empty() { k.ink } else { k.accent }
-    for i in 0..number.len() {
+    // Leave room for the recording status, station name and tuning hints.
+    let aside = a.aside()
+    let tag = if a.state.avoided.is_empty() { " MORCEGO " } else { " ${a.avoided_text()} " }
+    let reserve = std.num.max(20, std.num.max(std.text.str_width(tag), std.num.min(std.text.str_width(aside), 36)))
+    let large = 3 + number.len() * 6 + reserve + 4 <= t.plan.w
+    if !large { let _ = terminal.put_str(mut g, 2, top + 1, number, grounded(k, ink)) }
+    for i in 0..(if large { number.len() } else { 0 }) {
         let dots = morcego.paint.glyph(number.byte(i))
         for row in 0..4u64 {
             for x in 0..5u64 {
@@ -163,15 +188,14 @@ priv fn Term.head(t: Term, mut g: terminal.Grid) {
             }
         }
     }
-    let x = 2 + number.len() * 6 + 1
+    let x = 3 + number.len() * (if large { 6u64 } else { 1 })
     let (first, second) = if a.naming is .Some(n) { (a.question(n), "${n.name}_") } else { (a.unit(), a.caption()) }
     let (dim, plain) = (grounded(k, k.dim), grounded(k, k.ink))
     let _ = terminal.put_str_fit(mut g, x, top + 2, t.plan.w - x - 1, first, if a.naming.is_some() { dim } else { plain }, .Right)
     let _ = terminal.put_str_fit(mut g, x, top + 3, t.plan.w - x - 1, second, if a.naming.is_some() { plain } else { dim }, .Right)
-    let tag = " MORCEGO "
-    let _ = terminal.put_str(mut g, t.plan.w - 2 - tag.len(), top, tag, terminal.style_fg_bg(terminal.hex_color(k.ground), terminal.hex_color(k.ink)))
-    let aside = a.aside()
-    let room = t.plan.w - x - 6
+    let accent = if a.state.avoided.is_empty() { k.ink } else { k.accent }
+    let _ = terminal.put_str(mut g, t.plan.w - 2 - std.text.str_width(tag), top, tag, terminal.style_fg_bg(terminal.hex_color(k.ground), terminal.hex_color(accent)))
+    let room = t.plan.w - x - 4
     let wide = std.num.min(std.text.str_width(aside), room)
     let _ = terminal.put_str_fit(mut g, t.plan.w - 2 - wide, top + 1, wide, aside, grounded(k, if a.state.taping.is_some() { k.ink } else { k.dim }), .Right)
 }
@@ -371,34 +395,43 @@ priv fn Term.ruler(t: Term, mut g: terminal.Grid) {
     }
     if pointed != 0 {
         let name = morcego.app.mhz(pointed)
-        let x = std.f64.clamp(v.across(pointed.to_f64()) * p.w.to_f64(), 3.0, (p.w - 4).to_f64()).to_u64()
-        let _ = terminal.put_str(mut g, x - name.len() / 2, p.ruler_y, name, grounded(k, k.ink))
+        let x = std.f64.clamp(v.across(pointed.to_f64()) * p.w.to_f64(), 0.0, (p.w - 1).to_f64()).to_u64()
+        let _ = terminal.put_str(mut g, p.name_start(name, x), p.ruler_y, name, grounded(k, k.ink))
     }
+}
+
+priv fn Term.freeze(mut t: Term) {
+    if !t.app.paused_fall { t.frozen = .None }
+    else if t.frozen.is_none() { t.frozen = .Some((t.app.heard.clone(), t.app.view)) }
 }
 
 priv fn Term.waterfall(mut t: Term, mut g: terminal.Grid) {
     let k = t.app.look
     let p = t.plan
-    let h = p.fall_h * 2
-    let every = std.num.clamp(FALL_LINES / h, 4, 16)
-    t.app.fall_lines = h * every
-    t.fall.draw(t.app.heard, t.app.view, p.w, h, every)
+    if p.fall_h == 0 { return }
+    let (px_h, every) = morcego.paint.fall_shape(p.fall_h.to_f32())
+    t.app.fall_lines = px_h * every
+    if t.frozen is .Some((heard, view)) { t.fall.draw(heard, view, p.w, px_h, every) }
+    else { t.fall.draw(t.app.heard, t.app.view, p.w, px_h, every) }
     for row in 0..p.fall_h {
+        let y0 = std.num.min(row * px_h / p.fall_h, px_h - 1)
+        let y1 = std.num.min((row * 2 + 1) * px_h / (p.fall_h * 2), px_h - 1)
         for x in 0..p.w {
             // The past sinks into the ground.
             let light = 1.0 - 0.6 * row.to_f32() / p.fall_h.to_f32()
-            let upper = t.fall.pix.rgb(x, row * 2)
+            let upper = t.fall.pix.rgb(x, y0)
             if t.plain {
                 let red = (upper >> 16) & 255
                 let bright = (if k.day { 255 - red } else { red }).to_u64() * 4 / 256
                 terminal.put_char(mut g, x, p.fall_y + row, std.text.Char(" .+#".byte(bright).to_u32()), grounded(k, upper))
-            } else { pair(mut g, x, p.fall_y + row, shade(k, upper, light), shade(k, t.fall.pix.rgb(x, row * 2 + 1), light), k.ground, false) }
+            } else { pair(mut g, x, p.fall_y + row, shade(k, upper, light), shade(k, t.fall.pix.rgb(x, y1), light), k.ground, false) }
         }
     }
     let a = t.app
+    if a.paused_fall { return }
     let .Some(e) = a.state.echo else { return }
     let .Some(age) = a.heard.age(e.behind) else { return }
-    let row = age * p.fall_h / a.fall_lines
+    let row = age * p.fall_h / FALL_TARGET_LINES
     let at = a.view.across(e.station_hz.to_f64())
     if row >= p.fall_h || at < 0.0 || at > 1.0 { return }
     let wide = p.w.to_f64()
@@ -445,10 +478,13 @@ priv fn Term.foot(t: Term, mut g: terminal.Grid) {
         return
     }
     let k = t.app.look
-    let hush = if t.app.state.playing && !t.app.state.muted { "mute" } else { "listen" }
+    let hush = if t.app.state.playing && !t.app.state.silenced() { "mute" } else { "listen" }
     let x: u64 = 2
+    if !t.app.state.avoided.is_empty() {
+        x = terminal.put_str(mut g, x, t.plan.h - 1, t.app.avoided_text(), grounded(k, k.accent)) + 2
+    }
     // The most useful first, for as long as there is room.
-    for (key, what, wide) in [("esc", "to the air", 3u64), ("←→", "step", 2), ("⇧←→", "station", 3), ("0-9", "go to", 3), ("f", t.app.find_word(), 1), ("b", t.app.cross_word(), 1), ("a", t.app.ear_word(), 1), ("⇧a", "only this", 2), ("space", hush, 5), ("p", "planes", 1), ("s", t.app.tape_word(), 1), ("g", "knobs", 1), ("hold r", "again", 6), ("n", "name", 1), ("k", "knot", 1), ("t", "theme", 1), ("⇧s", t.app.keep_word(), 2), ("o", "open", 1), ("q", "quit", 1), ("↑↓", "zoom", 2)] {
+    for (key, what, wide) in [("esc", "to the air", 3u64), ("←→", "step", 2), ("⇧←→", "station", 3), ("0-9", "go to", 3), ("f", t.app.find_word(), 1), ("b", t.app.cross_word(), 1), ("a", t.app.ear_word(), 1), ("⇧a", "only this", 2), ("space", hush, 5), ("p", "planes", 1), ("s", t.app.tape_word(), 1), ("g", "knobs", 1), ("hold r", "again", 6), ("n", "name", 1), ("k", "knot", 1), ("t", "theme", 1), ("⇧s", t.app.keep_word(), 2), ("o", "open", 1), ("q", "quit", 1), ("↑↓", "zoom", 2), ("w", t.app.fall_word(), 1)] {
         if !t.app.hints(key) { continue }
         if x + wide + 1 + what.len() > t.plan.w - 1 { break }
         let _ = terminal.put_str(mut g, x, t.plan.h - 1, key, grounded(k, k.ink))
@@ -467,6 +503,15 @@ pub fn Term.hear(mut t: Term, ev: terminal.Event, now: u64, releases: bool) -> b
                 return true
             }
             if mods & terminal.MOD_CTRL != 0 { return code != 'c' }
+            if t.app.confirm.is_some() {
+                if code == terminal.KEY_ESCAPE { return t.app.act(.KeepRecording) }
+                if code == terminal.KEY_ENTER && t.asked && kind != terminal.KEY_REPEAT {
+                    t.asked = false
+                    return t.app.act(.SaveAndSky)
+                }
+                return code != 'q' && code != 'Q'
+            }
+            t.asked = false
             if t.app.naming is .Some(n) { return t.spell(n.name.clone(), code) }
             if code == 'r' || code == 'R' {
                 t.until = if releases { 0 } else { now + (if t.app.echo.is_some() { NEXT_REPEAT_NS } else { FIRST_REPEAT_NS }) }
@@ -490,21 +535,23 @@ pub fn Term.hear(mut t: Term, ev: terminal.Event, now: u64, releases: bool) -> b
             else if code == 'b' || code == 'B' { .Cross { up: !shift && code == 'b' } }
             else if code == 'k' || code == 'K' { .Knot }
             else if code == 'p' || code == 'P' { .Sky }
+            else if code == 'w' || code == 'W' { .PauseFall }
             else if code == 'h' || code == 'H' { .Perch }
-            else if code == 'A' { .Alone }
-            else if code == 'a' { .Stay }
+            else if code == 'a' || code == 'A' { if shift || code == 'A' { .Alone } else { .Stay } }
             else if code == 'n' || code == 'N' { .Name }
-            else if code == 'S' { .Keep }
-            else if code == 's' { .Tape }
+            else if code == 's' || code == 'S' { if shift || code == 'S' { .Keep } else { .Tape } }
             else if code == 'o' || code == 'O' { .Browse }
             else if code == 'g' || code == 'G' { .Knobs }
             else if code == 't' || code == 'T' { .Dress }
+            else if code == 'x' || code == 'X' { if shift || code == 'X' { .ResetAvoid } else { .Avoid } }
             else if code == 'q' || code == 'Q' { .Quit }
             else { return true }
-            t.app.act(m)
+            let stay = t.app.act(m)
+            if m is .PauseFall { t.freeze() }
+            stay
         },
         .Mouse { kind, button, col, row, sub_x, sub_y, .. } => {
-            if !t.plan.fits() { return true }
+            if !t.plan.fits() || t.app.confirm.is_some() { return true }
             t.pointer(kind, button, col.to_f32() + sub_x.to_f32() / 256.0, row.to_f32() + sub_y.to_f32() / 256.0)
             true
         },
@@ -518,6 +565,7 @@ pub fn Term.hear(mut t: Term, ev: terminal.Event, now: u64, releases: bool) -> b
             true
         },
         .Resize { .. } => {
+            t.asked = false
             t.app.dirty = true
             true
         },

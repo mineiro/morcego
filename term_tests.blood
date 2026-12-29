@@ -49,6 +49,16 @@ test "keys tune, mute and quit" {
     assert r.send("x") && !r.send("q") && !r.send("\u{3}")
 }
 
+test "terminal Shift-X clears avoided stations with legacy or enhanced keys" {
+    let r = rig(100, 36)
+    r.t.app.state.avoided = [121_500_000]
+    r.t.app.state.hunting = true
+    r.t.app.state.station_hz = 118_700_000
+    assert r.send("x") && r.asked() == [.Avoid { station_hz: 118_700_000, on: true }]
+    assert r.send("X") && r.asked() == [.ClearAvoid]
+    assert r.send("\u{1b}[120;2u", true) && r.asked() == [.ClearAvoid]
+}
+
 test "a click tunes to the signal under it, and on the band map to the station near it" {
     let r = rig(120, 44)
     // 98 MHz is in the middle of a view 2.048 MHz wide.
@@ -128,6 +138,76 @@ test "a long complaint stays on screen" {
     assert r.row(1).contains("tuned by")
 }
 
+test "narrow terminal shows the whole draft, PMR channel and recording" {
+    let r = rig(60, 20)
+    r.t.app.state.taping = .Some(morcego.wire.Taping { seconds: 4.0, by: NAME })
+    let _ = r.send("88900000")
+    assert r.row(1).contains("88900000_") && r.row(1).contains("recording")
+    let _ = r.send("\r")
+    assert r.asked() == [.Tune { station_hz: 88_900_000 }]
+    let _ = r.send("12345678901234")
+    assert r.row(1).contains("12345678901234_")
+    let _ = r.send("\u{1b}[27u")
+    r.t.app.station_hz = 446_006_250
+    r.t.paint(mut r.s.grid)
+    assert r.row(1).contains("446.00625") && r.row(1).contains("recording")
+    assert r.row(2).contains("MHz")
+}
+
+test "narrow terminal keeps the pointed frequency inside both ends of the ruler" {
+    let r = rig(60, 20)
+    r.t.app.view = morcego.band.View.around(467_000_000)
+    for hz in [466_012_500u32, 467_987_500] {
+        r.t.app.pointed_hz = .Some(hz)
+        r.t.paint(mut r.s.grid)
+        assert r.row(r.t.plan.ruler_y).contains(morcego.app.mhz(hz))
+    }
+}
+
+test "frozen terminal redraws the same history after resize and theme changes" {
+    let r = rig(60, 20)
+    r.listen()
+    let db: Vec<f32> = Vec.filled(morcego.play.BINS, -90.0)
+    db[2048] = -48.0
+    for _ in 0..250u64 { r.t.app.heard.push(98_000_000, 98_300_000, false, db) }
+    r.t.paint(mut r.s.grid)
+    let original = r.t.fall.pix.px.clone()
+    let _ = r.send("w")
+    r.listen()
+    let _ = r.send("t")
+    assert r.t.app.paused_fall && r.t.app.look.day
+    assert r.t.fall.pix.rgb(30, 0) != r.t.app.look.ground
+    terminal.resize(mut r.s.grid, 125, 48)
+    r.t.paint(mut r.s.grid)
+    assert r.t.fall.pix.rgb(62, 0) != r.t.app.look.ground
+    terminal.resize(mut r.s.grid, 60, 20)
+    let _ = r.send("t")
+    assert r.t.fall.pix.px == original
+    let _ = r.send("w")
+    assert !r.t.app.paused_fall && r.t.fall.pix.rgb(30, 0) == r.t.app.look.ground
+}
+
+test "Sky waits for a visible terminal question before ending a recording" {
+    let r = rig(60, 20)
+    r.t.app.state.taping = .Some(morcego.wire.Taping { seconds: 4.0, by: NAME })
+    r.t.app.state.keeping = .Some(morcego.wire.Keeping { bytes: 8192, by: NAME })
+    let _ = r.send("p\r")
+    assert r.asked().is_empty()
+    assert r.row(19).contains("Enter") && r.row(19).contains("Sky") && r.row(19).contains("Esc")
+    let _ = r.send("\u{1b}[27u")
+    assert r.asked().is_empty() && !r.row(19).contains("Sky")
+    terminal.resize(mut r.s.grid, 15, 5)
+    let _ = r.send("p")
+    let _ = r.send("\r")
+    assert r.asked().is_empty() && r.t.app.confirm.is_some()
+    terminal.resize(mut r.s.grid, 100, 36)
+    r.t.paint(mut r.s.grid)
+    assert r.row(35).contains("stop recording") && r.row(35).contains("Esc")
+    let _ = r.send("\r")
+    assert r.asked() == [.Record { on: false }, .Keep { on: false }, .Sky { on: true, station_hz: 98_300_000 }]
+    assert r.t.app.confirm.is_none()
+}
+
 test "the terminal's background picks the theme, unless the user did" {
     let r = rig(120, 44)
     assert !r.t.app.look.day
@@ -169,6 +249,7 @@ test "raw recordings can be made and chosen in the terminal" {
     let r = rig(120, 44)
     let _ = r.send("S")
     assert r.asked() == [.Keep { on: true }]
+    assert r.send("\u{1b}[115;2u", true) && r.asked() == [.Keep { on: true }]
     let _ = r.send("o")
     r.t.app.stock(morcego.library.shelf())
     let _ = r.send("\u{1b}[C")
@@ -188,6 +269,7 @@ test "ears in the terminal" {
     let _ = r.asked()
     let _ = r.send("A")
     assert r.asked() == [.Alone] && r.row(r.t.plan.top + 1).contains("2 at once")
+    assert r.send("\u{1b}[97;2u", true) && r.asked() == [.Alone]
 }
 
 test "the sky fills the terminal, and its keys are at the bottom" {
