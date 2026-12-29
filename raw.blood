@@ -118,7 +118,7 @@ priv struct Meta { global: Global, captures: Vec<Capture> = [], annotations: Vec
 priv struct Note {}
 
 /// The files being written.
-pub struct Canner { path: str = "", written: u64 = 0, looked: u64 = 0 }
+pub struct Canner { pub path: str = "", written: u64 = 0, looked: u64 = 0 }
 
 /// Writes what is due. Returns the recording once it is over. `room` is how many bytes are free.
 pub fn Canner.wind(mut w: Canner, mut c: Can, folder: str, room: (str) -> u64) -> Option<morcego.wire.Saved> needs { std.sys.Clock, std.sys.Fs } {
@@ -148,7 +148,7 @@ priv fn Canner.write(mut w: Canner, c: Can, folder: str) needs { std.sys.Clock, 
         let name = "${morcego.dial.mhz(c.centre_hz)} MHz ${morcego.tape.stamp()}"
         let stem = std.path.join(folder, name)
         let n: u64 = 2
-        while std.sys.Fs.exists("$stem$DATA")? {
+        while std.sys.Fs.exists("$stem$DATA")? || std.sys.Fs.exists("$stem$META")? {
             stem = std.path.join(folder, "$name $n")
             n += 1
         }
@@ -178,8 +178,18 @@ pub struct Reel {
 
 pub fn Reel.seconds(r: Reel) -> f64 { r.bytes.to_f64() / SECOND_BYTES.to_f64() }
 
+/// A folder or the recording title can itself contain a SigMF extension.
+priv fn with_suffix(path: str, old: str, suffix: str) -> str {
+    if !path.ends_with(old) { return path.clone() }
+    let stem = path[0..path.len() - old.len()].clone()
+    stem.push(suffix)
+    stem
+}
+
+pub fn meta_path(data: str) -> str { with_suffix(data, DATA, META) }
+
 /// Its file's name, without the ending.
-pub fn Reel.name(r: Reel) -> str { (std.path.file_name(r.path) ?? r.path).replace(DATA, "") }
+pub fn Reel.name(r: Reel) -> str { with_suffix(std.path.file_name(r.path) ?? r.path, DATA, "") }
 
 @derive(Eq, Show)
 pub struct Unplayable { pub why: str }
@@ -192,13 +202,14 @@ pub fn Reel.reaches(r: Reel, station_hz: u32) -> bool { (station_hz.to_i64() - r
 /// Looks at a recording: either of its two files, or any file of raw samples if `centre_hz` says where
 /// it was made.
 pub fn look(path: str, centre_hz: Option<u32> = .None) -> Reel needs { std.sys.Fs } fails { Unplayable } {
-    let data = path.replace(META, DATA)
+    let data = with_suffix(path, META, DATA)
     let found: Option<std.sys.Stat> = try std.sys.Fs.stat(data)
     let .Some(s) = found else { fail Unplayable { why: "$data is missing" } }
-    let meta = path.replace(DATA, META)
+    if s.kind != .File { fail Unplayable { why: "$data is not a file" } }
     let centre = centre_hz ?? 0
     let station: u32 = 0
     if path.ends_with(DATA) || path.ends_with(META) {
+        let meta = meta_path(data)
         let text: Option<str> = try std.sys.Fs.read_text(meta)
         let m = std.json.decode<Meta>(text ?? "") catch { std.json.Bad { .. } => fail Unplayable { why: "$meta is missing or makes no sense" } }
         if m.global.datatype != "cu8" || m.global.sample_rate != morcego.play.RATE.to_f64() { fail Unplayable { why: "it must be cu8 at 2.048 million samples a second, as Morcego records" } }
@@ -218,7 +229,7 @@ pub fn list(folder: str) -> Vec<Reel> needs { std.sys.Fs } {
     let all: Option<Vec<std.sys.DirEntry>> = try std.sys.Fs.list(folder)
     let out: Vec<Reel> = []
     for e in all ?? [] {
-        if !e.name.ends_with(DATA) { continue }
+        if e.kind != .File || !e.name.ends_with(DATA) { continue }
         let reel: Option<Reel> = try look(std.path.join(folder, e.name))
         if reel is .Some(r) { out.push(r) }
     }

@@ -88,6 +88,48 @@ test "a folder that can't be written ends the recording and says why" {
     }
 }
 
+priv fn tag_at(bytes: [u8], at: u64, text: str) -> bool {
+    let want = std.bytes.of_str(text)
+    if bytes.len() < at + want.len() { return false }
+    for i in 0..want.len() { if bytes[at + i] != want[i] { return false } }
+    true
+}
+
+priv fn little_u32(bytes: [u8], at: u64) -> u64 {
+    let v: u64 = 0
+    for i in 0..4u64 { v += bytes[at + i].to_u64() << (8 * i) }
+    v
+}
+
+test "a slice is written as a crisp, valid, non-empty wav file" {
+    provide { std.sys.MemFs, std.sys.Clock.Live } {
+        let sound: Vec<f32> = []
+        for i in 0..4_800u64 {
+            let x = (std.f64.TAU * 440.0 * i.to_f64() / 48_000.0).sin().to_f32() * 0.5
+            sound.push(x)
+            sound.push(-x)
+        }
+        let s = save(sound.clone(), "98.3 MHz slice", "/m/Morcego")
+        assert s.trouble.is_empty() && (s.seconds - 0.1).abs() < 0.0001
+        assert s.path.starts_with("/m/Morcego/98.3 MHz slice ") && s.path.ends_with(".wav")
+        let bytes = std.sys.Fs.read(s.path)?
+        assert bytes.len() == 44 + 4_800 * 4
+        assert tag_at(bytes.view_of(), 0, "RIFF") && tag_at(bytes.view_of(), 8, "WAVE") && tag_at(bytes.view_of(), 12, "fmt ") && tag_at(bytes.view_of(), 36, "data")
+        assert little_u32(bytes.view_of(), 4) == 36 + 4_800 * 4 && little_u32(bytes.view_of(), 40) == 4_800 * 4
+        assert bytes[20] == 1 && bytes[22] == 2 && bytes[34] == 16
+        assert little_u32(bytes.view_of(), 24) == 48_000 && little_u32(bytes.view_of(), 28) == 192_000
+        // The samples are there, not zeros.
+        let loud = bytes.any({ b => b != 0 && b != 255 })
+        assert loud
+        // A second with the same name gets another file.
+        let again = save(sound, "98.3 MHz slice", "/m/Morcego")
+        assert again.path != s.path && again.trouble.is_empty() && std.sys.Fs.exists(again.path)?
+        // Nothing to save leaves no file.
+        let empty = save([], "empty", "/m/Morcego")
+        assert !empty.trouble.is_empty() && empty.path.is_empty()
+    }
+}
+
 test "minutes and seconds read like a clock" {
     assert clock(0.4) == "0:00" && clock(72.9) == "1:12" && clock(3_600.0) == "60:00"
 }

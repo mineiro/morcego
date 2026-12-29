@@ -70,7 +70,7 @@ pub fn Tape.cut(mut t: Tape) {
 pub fn Tape.seconds(t: Tape) -> f64 { t.taped.to_f64() / SECOND_BYTES.to_f64() }
 
 /// The file being written.
-pub struct Reel { path: str = "", written: u64 = 0 }
+pub struct Reel { pub path: str = "", written: u64 = 0 }
 
 /// Writes what is due, about once a second, so that a crash loses little. Returns the recording once
 /// it is over.
@@ -109,6 +109,45 @@ priv fn Reel.write(mut r: Reel, t: Tape, folder: str) needs { std.sys.Clock, std
     r.written += t.fresh.len()
     // The file is whole after every write.
     let _ = std.sys.Fs.write_at(file, 0, head(r.written))?
+}
+
+/// Writes `sound`, left and right by turns at `morcego.fm.AUDIO_RATE`, as a WAV file in `folder`.
+/// Returns where it is, or why it couldn't be written.
+pub fn save(sound: [f32], title: str, folder: str) -> morcego.wire.Saved needs { std.sys.Clock, std.sys.Fs } {
+    let frames = sound.len() / 2
+    if frames == 0 { return morcego.wire.Saved { path: "", seconds: 0.0, trouble: "there was nothing to save" } }
+    let bytes: Vec<u8> = head(frames * FRAME_BYTES)
+    for i in 0..frames {
+        let x = sound[i * 2]
+        let l = (std.f32.clamp(x, -1.0, 1.0) * 32_767.0).to_i32()
+        let y = sound[i * 2 + 1]
+        let r = (std.f32.clamp(y, -1.0, 1.0) * 32_767.0).to_i32()
+        for v in [l, r] {
+            bytes.push((v & 255).to_u8())
+            bytes.push(((v >> 8) & 255).to_u8())
+        }
+    }
+    let path = ""
+    let trouble = try {
+        std.sys.Fs.make_dir_all(folder)?
+        let name = "${tidy(title)} ${stamp()}"
+        path = std.path.join(folder, "$name.wav")
+        let n: u64 = 2
+        while std.sys.Fs.exists(path)? {
+            path = std.path.join(folder, "$name $n.wav")
+            n += 1
+        }
+        let file = std.sys.Fs.open(path, .CreateNew)?
+        defer std.sys.Fs.close_quiet(move file)
+        let _ = std.sys.Fs.write_at(file, 0, bytes)?
+        ""
+    } catch {
+        std.sys.IoError { path: bad, kind } => {
+            path = ""
+            "$bad: ${kind.message()}"
+        },
+    }
+    morcego.wire.Saved { path, seconds: frames.to_f64() / morcego.fm.AUDIO_RATE.to_f64(), trouble }
 }
 
 /// Appends a number, lowest byte first.
