@@ -9,16 +9,20 @@ It is a calmer, more modern take on what
 [SDR++](https://github.com/AlexandreRouma/SDRPlusPlus) does: one large spectrum
 and waterfall, direct manipulation, and settings that stay hidden until needed.
 
-![Listening to an FM station, with the bat above it](docs/radio.png)
+![Demo Air tuned to 88.9 MHz, with the bat above the selected FM signal and eight seconds of waterfall below](docs/radio.png)
 
-**Status:** plays FM stations live, in stereo and with their names, and listens for aircraft, amateurs, boats and walkie-talkies, with a spectrum and waterfall, and shows the aircraft around on a map, in a
-window, the Mac's menu bar or a terminal. Works from the command line and for agents too. Also records from the dongle, finds signals
-in recordings and turns them into WAV files.
+Listen to stereo FM, aircraft, amateurs, boats and walkie-talkies. Tune several
+stations at once, replay the last eight seconds or switch to a map of nearby
+aircraft. The Mac window, menu bar, terminal and MCP server share one receiver.
+
+**No dongle handy?** Choose *File → Play Demo Air* or run `./morcego window --demo`
+from a build of this checkout. Both screenshots here show simulated signals.
 
 ## Install
 
-Morcego needs macOS 15 or later, on Apple silicon or Intel, and an RTL-SDR dongle. It was made
-with an RTL2832U and R820T2, and others that librtlsdr knows should work.
+Morcego needs macOS 15 or later, on Apple silicon or Intel. Live reception needs
+an RTL-SDR dongle. It was made with an RTL2832U and R820T2, and others that
+librtlsdr knows should work. Demo Air and playback of raw recordings work without one.
 
 With [Homebrew](https://brew.sh):
 
@@ -45,11 +49,14 @@ From a clone, with what [Develop](#develop) lists:
 ```sh
 blood build
 ./morcego                                          # the window
+./morcego window --demo                            # simulated stations, voices and aircraft
+./morcego window --demo --sky --inspector          # the map and its inspector
+./morcego window --compact                         # start at 640 × 480
 ./morcego bar                                      # in the menu bar
 ./morcego tui                                      # the same, in this terminal
 ./morcego scan                                     # find FM stations
 ./morcego hunt                                     # listen for aircraft
-./morcego hunt walkies                             # or ham, marine, ham-uhf
+./morcego hunt walkies                             # or ham, marine, ham-uhf, pmr446
 ./morcego planes                                   # the aircraft around; see The sky
 ./morcego knob squelch 9                           # or gain, width; see Knobs
 ./morcego name 462.5625 "Ana's walkie"             # without a name, lists them
@@ -80,8 +87,14 @@ itself, not from the air.
 
 `./app.sh` builds `Morcego.app` here, which opens the window. It needs Xcode, for the
 icon. The libraries for the dongle are inside, so the app needs no Homebrew: `tools/libs.sh`
-builds them from their official sources the first time. While you listen, the light in the Dock icon pulses, or stays lit with
-Reduce Motion or Low Power Mode.
+builds them from their official sources the first time.
+
+Demo Air sends simulated stereo FM, station names and messages, bursts of AM
+and narrow FM, and aircraft to the receiver. Try 88.9 MHz, or press P for Sky.
+Its stations, antenna placement and knob changes stay separate from live radio.
+You can pin stations in Demo Air. Those pins disappear when you leave the demo.
+When a dongle appears, choose **Use RTL-SDR** in the header to listen to it.
+Without a dongle, choose **Exit demo** to leave the simulation.
 
 *Show in Menu Bar*, in the Morcego menu, also puts the bat in the menu bar, and brings
 him back whenever the app opens. Closing the window then leaves him there, still
@@ -94,17 +107,39 @@ out of the menu bar turns this off too. In the command line, it is `morcego logi
 The media keys work, also on headphones: play and pause mute, for everyone listening, and next and
 previous go to the stations you found or knotted. Control Centre shows the station, and
 what it says about itself. This needs the window or the menu bar, not just the terminal.
+After 15 seconds on mute, Morcego releases the media keys to other apps. Unmute
+in Morcego to use them again.
+
+### Choose a Dock icon
+
+![The six bats awake above and asleep below. Left to right: Original, Twilight, Grape, Echo, Fuzz and Blood.](docs/icons.png)
+
+Open **Morcego → About Morcego** and click a bat to see it in the Dock, or choose
+one from **Morcego → Dock Icon**. Morcego remembers your choice. Finder keeps
+the original purple bat.
+
+**Original** is the default. The ruby wings on **Blood** are a nod to the
+language Morcego is written in. All six bats wake when you turn the receiver on
+and sleep when you turn it off. Muting leaves the bat awake. A separate `REC`
+badge appears while you record audio or raw samples.
 
 ## The window
 
-The bat hangs above the station you hear, and orange always means what you are
-hearing, now or at that moment in the waterfall. If you picked an accent colour
-in System Settings, Morcego uses that instead of orange. A dotted line marks a
+The bat hangs above the station you hear. The accent colour marks what you hear
+now in the spectrum and what you heard then in the waterfall. It defaults to
+garnet and follows a custom accent in System Settings. A dotted line marks a
 station you asked for until the radio confirms it.
+
+The sidebar brings together the receiver, Sky, recordings and Night Log.
+Click **Stations** to switch between the current band and your pins across
+all bands. Click the star beside the station name to pin it. In a narrow window
+the sidebar folds away; ⌘B opens it over the receiver.
 
 | Do | To |
 |---|---|
-| Click or drag, anywhere | Tune |
+| Click or drag across the spectrum | Tune |
+| Drag either edge of the passband | Change the channel width; double-click to reset |
+| Drag the squelch line on a voice band | Change the threshold; double-click to reset |
 | Left, right | Step to the next channel |
 | Scroll, or up and down | Zoom |
 | Scroll sideways | Move the view |
@@ -115,7 +150,7 @@ station you asked for until the radio confirms it.
 | Shift with left or right | Go to the next station found or knotted |
 | S | Record, from 8 seconds ago; again to save |
 | Shift-S | Record all the air, not just this station; again to save |
-| O | Choose a raw recording to play, or go back to the air |
+| O or ⌘O | Open the recordings library |
 | G | Bring out the knobs, or put them away |
 | A | Keep an ear on this station while you go elsewhere, or take it back; with Shift, take all back |
 | Shift with a click | Hear that station too, without leaving yours, or stop hearing it |
@@ -123,16 +158,39 @@ station you asked for until the radio confirms it.
 | K | Tie a knot at this station to keep it, or untie it |
 | N | Give this station a name, which also ties a knot; an empty one takes it back |
 | Hold R | Hear again what is under the pointer, up to 8 seconds back |
-| Space | Mute, or wake the radio |
+| Click Replay | Keep replaying; drag in the waterfall to scrub, then click Live or press Escape |
+| Click or drag the history below the waterfall | Replay the displayed station; the right edge returns to live |
+| Shift-drag a rectangle in the waterfall | Loop the selection or save it as a WAV |
+| W | Freeze or resume the waterfall while reception continues |
+| Space | Mute or unmute the sound, keeping the dongle open; wake a sleeping receiver |
+| Shift-Space | Put the receiver to sleep and release the dongle, or wake it |
+| ⌘K | Search for a command, station, band or frequency |
+| ⌘B | Show or hide the sidebar |
+| ⌘/ | Open the list of commands and shortcuts |
+| ⌥⌘I | Show the inspector and Night Log |
+| ⌘Z | Undo a name, knot, knob change, ear removal or antenna placement |
+| ⌘, | Open Settings |
+| I | Announce the receiver status with VoiceOver |
+| ⌥E | Hear the visible spectrum as a short stereo sweep |
 | T | Change the theme: the system's, dark or light |
 
+The inspector docks when there is room for it beside the receiver and floats
+over smaller windows. Its **Night Log** keeps the latest 120 events in this
+window, including station messages, voices, saved files and aircraft emergencies.
+Filter by text, click a recent voice to replay it, or click a saved file to show
+it in Finder.
+
+Settings lets you turn off single-key shortcuts or trackpad haptics, show the
+frequency in the menu bar, pick a channel grid for aircraft and change FM
+de-emphasis. The window follows the Mac's contrast and motion preferences.
+
 It is light or dark as the system is, until you pick a theme with T, which the
-window and the terminal remember. It follows macOS's Reduce Motion setting. It starts on the last station you
+window and the terminal remember. It starts on the last station you
 heard. The first time, it stays silent, finds stations and waits by the strongest.
 Without a dongle it says so, and wakes up once you plug one in. If you unplug it while
 listening, it goes on when the dongle is back.
 
-The wire at the bottom is the whole band, 76 to 108 MHz, with the part in view
+The wire below the waterfall shows the whole FM band, 76 to 108 MHz, with the part in view
 brighter. Each station that answered
 the last scan stands on it, as tall as it is strong. A scan takes about 4 seconds,
 and the sound pauses meanwhile. It keeps what rises 6 dB above the noise and
@@ -153,10 +211,21 @@ station you were on. While you hold R, move the pointer to go to another moment
 or another station. Away from the waterfall, R repeats the last 4 seconds. The
 sound is shared, so everyone hears the replay.
 
+The history beside **Replay** shows eight seconds of audio levels. When the
+dongle covered a frequency you weren't tuned to, the bars show its signal
+strength instead. Gaps mean there was no measurement. You can pick another
+station in the waterfall and keep scrubbing it here.
+
+Click a time in the left margin to replay that moment on the current station.
+To keep just one transmission, Shift-drag around it and choose *Loop Slice* or
+*Save WAV*. A loop holds the selected sound for as long as it plays, so you can
+save it even after it scrolls away. Pausing the waterfall alone leaves the
+eight-second audio buffer running.
+
 ## Knobs
 
-Morcego picks sensible settings, so you may never need these. G puts them at the
-bottom of the window, in place of the keys. Then left and right turn the one that
+Morcego picks sensible settings, so you may never need these. Press G or click
+**Controls** to show them. Then left and right turn the one that
 stands out, up and down pick another, and Backspace puts it back where it usually is.
 
 | Knob | What it does | Usually |
@@ -166,7 +235,7 @@ stands out, up and down pick another, and Backspace puts it back where it usuall
 | Width | How much air around the station to let in. Narrower keeps out a strong neighbour, but too narrow muffles or distorts | 200 kHz for FM stations, 13 for walkie-talkies, 16 for other voices |
 
 Each band keeps its own, also after you quit. The line above says how strong the
-signal is: the best gain is the one that makes that number highest. The orange part
+signal is: the best gain is the one that makes that number highest. The highlighted part
 of the spectrum is as wide as what you hear.
 
 In a hunt, an open squelch counts as the usual one, or the hunt would never move on.
@@ -179,13 +248,14 @@ In the command line, `./morcego knob` shows them all, and
 Press A to leave an ear on a station, and go on to another: you hear both. Or hold Shift
 and click a signal to add it to the one you hear. The bat beats his wings and becomes many
 small ones, one at each station, awake while there is something to hear. The biggest is at
-the station that the arrow keys move. All you hear is orange. Shift-A goes back to one
+the station that the arrow keys move. Each audible channel is highlighted. Shift-A goes back to one
 station, and one bat.
 
-The lowest station comes from the left and the highest from the right, as on the screen,
-so you can tell them apart with your eyes closed. This is best for voices: leave ears on
-a few walkie-talkie channels, or on a tower and its ground control, and the line above
-says who is speaking. Two FM stations at once is mostly noise, but try it.
+The main station is in the centre. Each other station gets a stereo position
+that stays put as you add and remove ears. Try a tower and its ground control:
+while the main voice speaks, the others drop by 6 dB. The strip above the spectrum
+shows who is speaking. Use *Focus* to make a channel the main one, *Solo* to hear
+it in isolation, or *Mute* to silence one channel. Space still mutes the whole mix.
 
 Up to 8 stations fit, all within the 1.8 MHz that the dongle hears at once. Going too far
 from one lets go of it, and so does a hunt. The ears share the band's squelch and width,
@@ -195,7 +265,7 @@ Everyone listening hears the same. In the command line, `./morcego also 89.5` ad
 
 ## The sky
 
-![The map, with aircraft around São Paulo](docs/sky.png)
+![Demo Air showing simulated aircraft around São Paulo, with the Sky inspector open](docs/sky.png)
 
 Aircraft say who and where they are about twice a second, on 1090 MHz. Press P, and Morcego
 listens to them and draws a map, with the bat in the middle. His echo goes out over it, and
@@ -203,16 +273,21 @@ lights up whoever it meets. Each aircraft has the shape of its kind and points w
 flies, with its height, its path so far, and its flight, if it says. P again goes back to
 your station: the dongle can't do both at once, so the sound stops meanwhile, for everyone.
 
+Use **Set home** and **Fit all** above the map. The arrows below it step through
+aircraft. Click an emergency code to follow that flight, or **Back to radio**
+to resume listening.
+
 | Do | To |
 | --- | --- |
 | Click an aircraft, or left and right | Follow it: who it is, how high and fast, and where to look up |
 | Drag, scroll, or up and down | Move the map, or zoom |
 | F | See them all again |
-| H | Say where your antenna is: under the pointer, or in the middle |
-| P, Space or Escape | Go back to the radio |
+| H, then click the map | Place the antenna; Escape cancels placement |
+| P or Space | Go back to the radio |
+| Escape | Clear a selection, then go back to the radio |
 
-Until you press H, Morcego guesses where you are: first by your time zone, then among the
-aircraft it hears. Point at your town and press it once, and it knows how far away
+Until you place the antenna, Morcego guesses where you are: first by your time zone, then among the
+aircraft it hears. Press H and click your town, and it knows how far away
 everything is. That stays in a file on your computer, called `home`, and helps with faint
 aircraft too, because then one message is enough to place them.
 
@@ -235,7 +310,13 @@ the past. Going to another station ends the recording and saves it, and so does
 closing the last window that listens. A hunt for voices is one long recording,
 without the silence between the voices.
 
-Agents can see that you are recording, but they can't start or end one yet.
+Switching to Sky while recording asks whether to save first. Agents can see
+that you are recording. The helper refuses requests that would interrupt it.
+
+Press O or ⌘O for **Recordings**. WAV and SigMF recordings appear together,
+newest first, with their duration, size and the space left on disk. Use the
+arrows and Return to open one, or choose *Reveal* or *Trash*. WAV files open
+in your Mac's audio player. SigMF recordings play in Morcego.
 
 ### Raw recordings
 
@@ -248,34 +329,42 @@ stops by itself before the disk has less than 5 GB left. Stations nearby are in 
 already, so going to one doesn't end it, but one farther away does, and so does a scan
 or a hunt.
 
-O lists the recordings, the latest first: left and right choose, Return opens. While one
-plays, the wire at the bottom is its length. Click it to go there. At the end it starts
-over, and Escape goes back to the air. Everyone listening hears the same.
+While a raw recording plays, the wire at the bottom is its length. Click it
+to go there. At the end it starts over, and Escape goes back to the air.
+Everyone listening hears the same.
 
 The files are in `Music/Morcego` too, as [SigMF](https://sigmf.org): the samples in
-`.sigmf-data`, and what they are in `.sigmf-meta`. Keep the two together. Other radio
-programs read them, and `./morcego open` plays any raw `cu8` file made at 2.048 million
+`.sigmf-data`, and what they are in `.sigmf-meta`. Keep the two together. In
+Finder, use *Open With → Morcego* on either file. Other radio programs read
+them, and `./morcego open` plays any raw `cu8` file made at 2.048 million
 samples a second, if you tell it where it was tuned with `--freq`.
 
 ## The menu bar
 
-Turned on in the app's menu, or with `./morcego bar`, the bat's head sits in the menu bar: ears up while it plays, asleep
-otherwise. Click it for a small panel with the air around the station, its last 8
-seconds and the whole band. Closing the panel keeps the sound going. Right-click the
-bat for *About Morcego*, to open the window, to remove him from the menu bar, or to quit. If the menu bar is full, macOS hides the bat behind
+Click **Mini player** in the window to put the bat in the menu bar and open
+a compact player. Drag its history to replay, use the pin to keep it open, or
+expand it to see the spectrum and waterfall. Click the station to open the window.
+
+You can also turn on the bat in the app's menu or with `./morcego bar`. Its ears
+stay up while the receiver is on, even when muted. Click it for the full
+panel with the air around the station, its last 8
+seconds and the whole band. Closing the panel keeps the sound going. Click *Pin*
+to keep it open while you work in another app. Right-click the bat to open the
+window or Settings, pin the player, put the receiver to sleep or quit. If the menu bar is full, macOS hides the bat behind
 its arrows; hold Command and drag it to a better place.
 
 | Do | To |
 |---|---|
 | Drag the air sideways | Tune; let go while moving to throw it |
 | Click a signal, or the band map | Go there |
-| Click the waterfall, or drag down it | Hear that moment again, until you press *now* |
-| The round button, or Space | Sleep, which stops the sound everywhere and frees the dongle; or wake |
+| Click the waterfall, or drag down it | Hear that moment again, until you press *Live* |
+| Space | Mute or unmute, as in the window |
+| The moon or sun, or Shift-Space | Sleep and free the dongle, or wake |
 | The dot | Record, from 8 seconds ago; again to save |
 | The name of the band | Go to the next one |
-| Escape, or click elsewhere | Close the panel |
+| Escape, or click elsewhere when unpinned | Close the panel |
 
-The window's other keys work too, except zooming and R.
+Hold R for replay and press W to pause the waterfall, just as in the window.
 
 ## Voices
 
@@ -284,10 +373,11 @@ band, and Shift-B goes back. You can also type any frequency.
 
 | Band | MHz | Channels |
 |---|---|---|
-| Aircraft and control towers, in AM | 118 to 136.975 | 25 kHz apart |
+| Aircraft and control towers, in AM | 118 to 136.975 | 25 or 8.33 kHz |
 | Radio amateurs (ham), 2 metres | 144 to 148 | 5 kHz |
 | Boats, and the weather in North America | 156 to 163 | 25 kHz |
 | Radio amateurs (ham UHF), 70 centimetres | 430 to 440 | 5 kHz |
+| European walkie-talkies, PMR446 | 446.00625 to 446.19375 | 12.5 kHz |
 | Walkie-talkies of the Americas, FRS and GMRS | 462.55 to 467.725 | 12.5 kHz |
 
 All but the aircraft are in narrow FM. Many radios now speak in digital modes, which
@@ -301,8 +391,10 @@ for the answer, and goes on. Channels where someone spoke stay on the wire at th
 bottom.
 
 The hunt skips what was already there when it started, since that is usually
-interference. That includes recorded weather; tune to it by hand. In Europe some
-aircraft channels are 8.33 kHz apart, and those in between can't be picked yet.
+interference. That includes recorded weather; tune to it by hand. Press X when a
+hunt stops on a channel to skip it for the rest of the session. Shift-X clears
+the list. For aircraft channels 8.33 kHz apart, change *Airband spacing* in
+Settings. Both tuning and hunting use the selected spacing.
 
 Aircraft are far away and quiet. An antenna by a window, about 60 cm long and
 upright, hears much more than one indoors. For walkie-talkies, 16 cm is best.
@@ -328,6 +420,10 @@ that doesn't say what its background is gets the dark one.
 Few terminals report when a key is released. In the others, a replay ends a moment
 after R stops repeating.
 
+If you press P while recording, Enter saves the recording and opens Sky. Esc
+keeps recording. If the terminal is too small to show both choices, enlarge
+it or press Esc.
+
 ## Agents
 
 `./morcego mcp` is an MCP server on standard input and output. To add it to
@@ -339,6 +435,15 @@ It has ten tools: `status`, `scan`, `hunt`, `play`, `also`, `replay`, `adjust`, 
 gives orders but never keeps the sound going. If the radio is off, `play` opens
 the window, so there is always something you can close. Everyone listening sees
 which agent chose the station.
+
+In Settings, choose **Observe** for read-only status, **Ask** to approve each
+change, or **Co-Pilot** (the default) to let an agent steer. An unanswered
+request expires after 25 seconds. While an agent controls the radio, **Take Over**
+keeps its station and **Revert** returns to yours. Tuning by hand takes control
+immediately. The helper also ends an idle grant after ten minutes.
+
+The helper appends agent actions to `night.log` in its data folder. Clearing
+the window's Night Log clears the on-screen history only.
 
 ## The helper
 
@@ -364,6 +469,7 @@ dongle itself, so it can't run while something is playing.
 - `rtlsdr.blood`, `native/stream.c`: `Radio` on librtlsdr.
 - `speaker.blood`, `native/speaker_macos.c`: the `Speaker` service, on Core Audio.
 - `play.blood`: live FM, from `Radio` to `Speaker`, retuned while it plays.
+- `demo.blood`, `demo_sky.blood`: simulated radio samples and aircraft.
 - `adsb.blood`, `sky.blood`: the messages of aircraft, and where each one is.
 - `chart.blood`: the map of the sky, and how it looks. `fleet.blood`: airlines and countries.
 - `earth.blood`, `native/earth.c`, `tools/earth.py`: coasts, borders, towns and airports, and where the radio is.
@@ -373,15 +479,21 @@ dongle itself, so it can't run while something is playing.
 - `band.blood`: what was heard lately and which part is in view, for any front end.
 - `past.blood`: the last seconds of raw samples, for replays.
 - `tape.blood`: recordings.
+- `library.blood`, `native/library_macos.m`: the recordings library and Finder actions.
 - `raw.blood`, `native/disk.c`: raw recordings, and playing them in place of a dongle.
 - `agent.blood`: the MCP server.
 - `find.blood`, `book.blood`: finding stations, and remembering them.
 - `app.blood`: what a front end shows and what each action does, for the window and the terminal.
+- `omni.blood`, `undo.blood`: command and station search, and undo history.
+- `journal.blood`, `nightlog.blood`: the session's events and the helper's agent log.
+- `a11y.blood`, `sweep.blood`: accessibility descriptions and Echo Sweep.
 - `seat.blood`: a front end's connection to the helper, and what it remembers.
 - `paint.blood`, `screen.blood`: the window's pictures, contents and input, testable without a window.
+- `sidebar.blood`, `stations.blood`, `transport.blood`: navigation, station lists and playback controls.
+- `trace.blood`, `seek.blood`: measured history and replay shared by the window and the mini player.
 - `panel.blood`: the menu bar panel's contents and input, testable without a menu bar.
 - `bar.blood`, `native/bar_macos.m`: the bat in the menu bar, and its panel.
-- `dock.blood`, `native/dock_macos.m`, `app.sh`: the Mac app, its Dock icon and the menu bar switch.
+- `dock.blood`, `native/dock_macos.m`, `native/about_macos.m`, `app.sh`: the Mac app, its Dock icons and the menu bar switch.
 - `term.blood`: the terminal interface.
 - `window.blood`: the window itself.
 - `keys.blood`, `native/keys_macos.m`: the media keys, and what the Mac says is playing.
@@ -408,7 +520,8 @@ dongle itself, so it can't run while something is playing.
 14. Several signals at once.
 15. The sky: aircraft on a map.
 16. Media keys, opening at login, and a first launch without a dongle.
-17. Later: 8.33 kHz channels.
+17. Demo Air, the recordings library, spatial listening, 8.33 kHz channels and PMR446.
+18. The Anomaly receiver, station sidebar, scrubbable history, compact player and six Dock bats.
 
 macOS comes first, then Linux.
 
@@ -430,6 +543,7 @@ git config core.hooksPath .githooks
 | `tools/check.sh` | checks, tests and lints the code; runs before each push |
 | `tools/audit.sh` | looks for secrets and workflow mistakes; runs before each push |
 | `app.sh` | builds the app; with `--universal`, for Intel too |
+| `tools/check-icons.sh` | checks all six Dock icons in an isolated app after building |
 | `tools/sign.sh` | signs the app, has Apple check it, and packs it |
 | `tools/try.sh` | tries the packed app as someone new to it would |
 | `tools/release.sh VERSION [NAME]` | releases a version with an optional name |
@@ -459,6 +573,7 @@ comes with no warranty.
 
 The app has [librtlsdr](https://github.com/steve-m/librtlsdr) (GPL-2.0-or-later) and
 [libusb](https://libusb.info) (LGPL-2.1-or-later) in it, and parts of Blood (MIT and others).
+The Dock icon picker is adapted from [Leech](https://github.com/mineiro/leech) (MIT).
 Their licences are in `Morcego.app/Contents/Resources/Licences`.
 
 The map is made with [Natural Earth](https://www.naturalearthdata.com), which is in the public domain.
