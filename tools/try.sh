@@ -18,6 +18,9 @@ for app in "$work/disk/Morcego.app" "$work/zip/Morcego.app"; do
     # As if a browser had just downloaded it.
     spctl --assess --type execute --verbose "$app"
     xcrun stapler validate -q "$app"
+    for icon in awake asleep alternates/{twilight,grape,echo,fuzz,blood}{,-asleep}; do
+        [ -s "$app/Contents/Resources/$icon.png" ] || { echo "missing Dock icon: $icon" >&2; exit 1; }
+    done
     said=$("$app/Contents/MacOS/morcego" --version)
     [ "$said" = "$version" ] || { echo "it says it is $said" >&2; exit 1; }
     ln -sf "$app/Contents/Resources/bin/morcego" "$work/morcego"
