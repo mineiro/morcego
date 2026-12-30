@@ -69,6 +69,8 @@ pub fn Averager.to_db(a: Averager) -> Vec<f32> {
 pub struct Flow {
     priv avg: Averager
     priv frames: u64
+    /// Sample clock just after the last input, including any unfinished FFT.
+    priv end: u64 = 0
     /// Samples short of a whole FFT.
     priv re: Vec<f32>
     priv im: Vec<f32>
@@ -80,6 +82,20 @@ pub fn Flow.new(size: u64, frames: u64) -> Flow fails { Error } {
 
 /// Takes samples in blocks of any size and hands each finished spectrum, in dBFS, to `show`.
 pub fn Flow.push(mut f: Flow, re: [f32], im: [f32], show: [f32] -> ()) fails { Error } {
+    let end = f.end + re.len()
+    f.push_at(re, im, end) { db, _ => show(db) }?
+}
+
+/// An input block can end partway through the next line. Stamp each line at
+/// its own boundary and never average across a gap (e.g. during a retune).
+pub fn Flow.push_at(mut f: Flow, re: [f32], im: [f32], end: u64, show: ([f32], u64) -> ()) fails { Error } {
+    if end < re.len() || re.len() != im.len() { fail .TooShort }
+    if end - re.len() != f.end {
+        f.re.clear()
+        f.im.clear()
+        f.avg.clear()
+    }
+    f.end = end
     let size = f.avg.size
     for x in re { f.re.push(x) }
     for x in im { f.im.push(x) }
@@ -88,7 +104,7 @@ pub fn Flow.push(mut f: Flow, re: [f32], im: [f32], show: [f32] -> ()) fails { E
         f.avg.add(f.re.view_of()[at..], f.im.view_of()[at..])?
         at += size
         if f.avg.frames == f.frames {
-            show(f.avg.to_db())
+            show(f.avg.to_db(), end - (f.re.len() - at))
             f.avg.clear()
         }
     }

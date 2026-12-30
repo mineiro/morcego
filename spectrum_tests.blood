@@ -1,5 +1,18 @@
 namespace morcego.spectrum
 
+test "a gap discards partial FFTs and averages but keeps the new sample clock" {
+    let flow = Flow.new(8, 2)?
+    let loud: Vec<f32> = Vec.filled(13, 1.0)
+    let silent: Vec<f32> = Vec.filled(35, 0.0)
+    let ends: Vec<u64> = []
+    flow.push_at(loud, loud, 13) { _, end => ends.push(end) }?
+    flow.push_at(silent, silent, 135) { db, end =>
+        assert db.all({ x => x == FLOOR_DB })
+        ends.push(end)
+    }?
+    assert ends == [116u64, 132]
+}
+
 /// Adds a complex tone `cycles` per `size` samples to `re` and `im`. Negative turns clockwise.
 priv fn add_tone(mut re: Vec<f32>, mut im: Vec<f32>, size: u64, cycles: f64, level: f64) {
     for i in 0..re.len() {

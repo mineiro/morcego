@@ -182,6 +182,29 @@ test "a failure anywhere still closes what was opened" {
     assert !mute.ok && !desk.now.playing
     assert mute.radio == (1, 1)
 }
+test "waterfall timestamps follow the last sample of each row across mixed USB reads" {
+    let desk = morcego.desk.Desk.new()
+    let id = desk.join()
+    desk.receive(id, std.bytes.of_str(morcego.wire.encode(morcego.wire.Request.Hello { protocol: morcego.wire.PROTOCOL, name: "clock" })))
+    desk.receive(id, std.bytes.of_str(morcego.wire.encode(morcego.wire.Request.Watch { on: true })))
+    desk.clients[0].output.clear()
+    let lines = morcego.spectrum.Flow.new(BINS, LINE_FFTS)?
+    let samples: Vec<f32> = Vec.filled(32_768, 0.0)
+    let end: u64 = 0
+    let times: Vec<u64> = []
+    for count in [16_384u64, 16_384, 16_384, 32_768, 16_384, 32_768] {
+        end += count
+        publish(mut desk, mut lines, samples.view_of()[..count], samples.view_of()[..count], end, 0)?
+        let text = desk.clients[0].output.to_str()?
+        desk.clients[0].output.clear()
+        if !text.is_empty() {
+            let .Row { row } = std.json.decode<morcego.wire.Reply>(text)? else { assert false; return }
+            times.push(row.at)
+        }
+    }
+    assert times == [32_768u64, 65_536, 98_304, 131_072]
+}
+
 test "no line claims to be from a frequency the dongle has only just moved to" {
     let desk = morcego.desk.Desk.new()
     let watcher = desk.join()

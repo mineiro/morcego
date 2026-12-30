@@ -327,7 +327,7 @@ priv fn crystal(known: i32, ppm: f64) -> i32 { if ppm.abs() > WORST_PPM || (ppm 
 
 /// Pair the spectrum with the same block's main channel, before blending in the other ears.
 priv fn publish(mut desk: morcego.desk.Desk, mut lines: morcego.spectrum.Flow, re: [f32], im: [f32], at: u64, level: u8) fails { morcego.spectrum.Error } {
-    lines.push(re, im) { db => desk.show(at, db, .Some(level)) }?
+    lines.push_at(re, im, at) { db, end => desk.show(end, db, .Some(level)) }?
 }
 
 /// Plays what the desk wants until it wants silence. `pump` runs between blocks, about 60 times a
