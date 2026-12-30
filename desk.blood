@@ -124,6 +124,8 @@ pub struct Desk {
     priv sky_for: u64 = 0
     /// The radio should be playing the past.
     pub echo: Option<morcego.wire.Echo> = .None
+    /// End of the last IQ block, even when no spectrum was published.
+    pub sample_clock: u64 = 0
     priv echo_for: u64 = 0
     /// Demo Air is on: a simulated signal, not the dongle.
     pub demo: bool = false
@@ -765,7 +767,15 @@ priv fn Desk.apply(mut d: Desk, i: u64, r: morcego.wire.Request) {
                 d.clients[i].waiting = true
             },
         },
-        .Replay { station_hz, behind } => {
+        .Replay { station_hz, behind: requested, at } => {
+            let behind = requested
+            if at != 0 {
+                if at > d.sample_clock || behind > at || behind > morcego.past.LONGEST || d.sample_clock - at > morcego.past.LONGEST - behind {
+                    d.say(i, .Refused { why: "The selection is no longer in the last 8 seconds." })
+                    return
+                }
+                behind += d.sample_clock - at
+            }
             let no = if d.want.is_none() { "nothing is playing" } else if d.scan || d.prowling { "Morcego is looking for stations" } else if behind > morcego.past.LONGEST { "only the last 8 seconds can be heard again" } else { "" }
             if !no.is_empty() {
                 d.say(i, .Refused { why: no.clone() })

@@ -28,6 +28,22 @@ priv fn obey(mut d: Desk) {
     if d.want is .Some(w) { d.applied(w.station_hz, w.station_hz - 300_000, w.gain, w.muted) } else { d.stopped(.None) }
 }
 
+test "a selected replay compensates for blocks received since the screen was drawn" {
+    let d = Desk.new()
+    let id = visitor(mut d, "terminal")
+    tell(mut d, id, listen(98_300_000))
+    obey(mut d)
+    let _ = heard(mut d, id)
+    d.sample_clock = 507 * 32_768
+    let request = morcego.wire.Request.Replay { station_hz: 98_300_000, behind: 2 * 32_768, at: 500 * 32_768 }
+    tell(mut d, id, request)
+    assert d.echo is .Some(e) && e.behind == 9 * 32_768
+    d.sample_clock += morcego.past.LONGEST
+    tell(mut d, id, request)
+    assert heard(mut d, id).contains("no longer")
+    assert d.echo is .Some(e) && e.behind == 9 * 32_768
+}
+
 test "messages survive arriving in pieces" {
     let d = Desk.new()
     let id = visitor(mut d, "a")

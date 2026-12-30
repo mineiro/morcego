@@ -393,6 +393,7 @@ fails { morcego.fm.Error, morcego.spectrum.Error, morcego.radio.Error, morcego.s
     let repeat_at: u64 = 0
     let selected: Option<morcego.desk.SliceJob> = .None
     loop {
+        desk.sample_clock = past.written / morcego.iq.CU8_BYTES
         pump(mut desk)?
         // A save and a return to live audio (or Sky) can arrive in the same
         // batch. Finish the save against this stream before discarding it.

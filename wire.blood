@@ -42,7 +42,9 @@ pub enum Request {
     Watch { on: bool }
     /// Play what was heard `behind` samples ago, on any station that was in reach then. It goes on
     /// that far behind until `Live`, or until this client leaves. Nobody's station changes.
-    Replay { station_hz: u32, behind: u64 }
+    /// When `at` is present, measure the delay from that sample clock. Older
+    /// clients and held replay use zero, meaning the current receiver clock.
+    Replay { station_hz: u32, behind: u64, at: u64 = 0 }
     /// Release a held replay only if this client still owns it.
     ReleaseReplay
     /// Explicitly end the shared replay, from any human surface.

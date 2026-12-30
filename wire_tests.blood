@@ -1,5 +1,12 @@
 namespace morcego.wire
 
+test "a replay may be anchored to a sample or relative as in older clients" {
+    let old = std.json.decode<Request>(r#"{"do":"replay","station_hz":98300000,"behind":32768}"#)?
+    assert old == Request.Replay { station_hz: 98_300_000, behind: 32_768, at: 0 }
+    let anchored = Request.Replay { station_hz: 98_300_000, behind: 32_768, at: 98_304 }
+    assert std.json.decode<Request>(encode(anchored))? == anchored
+}
+
 test "a slice request, its saved reply and reveal survive json" {
     let ask = Request.Slice { station_hz: 98_300_000, behind_from: 409_600, behind_to: 102_400, at: 603_119, looping: true }
     let back = std.json.decode<Request>(encode(ask))?
