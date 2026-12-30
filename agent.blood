@@ -144,8 +144,10 @@ pub struct Report {
     pub calibration: Option<str> = .None
     /// Hunting for voices in the band of the station. While `scanning` too, there is none yet.
     pub hunting: bool = false
-    /// Nobody speaks on this channel now.
+    /// No signal has opened the squelch for half a second.
     pub quiet: bool = false
+    @std.Json(omit_empty: true)
+    pub voice: Option<morcego.voice.Reading> = .None
     pub replaying: bool = false
     /// The user is recording. Another station would end that.
     pub recording: bool = false
@@ -226,12 +228,12 @@ priv const MHZ: str = "{\"type\":\"number\",\"minimum\":64,\"maximum\":468,\"des
 
 pub fn catalog() -> mcp.Catalog fails { mcp.Error } {
     mcp.Catalog.new(mcp.Catalog.Spec { tools: [
-        tool(Sign { name: "status", title: "Radio status", about: "What is playing, the station's name and what it says (often the song), how well it comes in, who chose it, the stations found by the last scan, and the user's favourites.", reads: true })?,
+        tool(Sign { name: "status", title: "Radio status", about: "What is playing, the station's name and what it says (often the song), how well it comes in, who chose it, the stations found by the last scan, and the user's favourites. On AM and narrow FM, voice reports the last 50 ms: signal above local noise, squelch and audio before mute. An open gate alone cannot identify speech.", reads: true })?,
         tool(Sign { name: "scan", title: "Find stations", about: "Sweep the whole FM band and list the stations that can be received here, with their strength. Takes about 5 seconds, and the sound pauses meanwhile." })?,
         tool(Sign { name: "play", title: "Play a station", about: "Tune to a station. If the radio is off, this opens Morcego's window, which plays it until the user closes it. The answer says how well the station comes in.", properties: "\"mhz\":$MHZ", required: "\"mhz\"" })?,
         tool(Sign { name: "replay", title: "Hear again", about: "Play again what was on the air up to 8 seconds ago, for the user to hear, then return to live. `mhz` can be another station within about 1 MHz of the one playing. Answers when the replay is over.", properties: "\"seconds_ago\":{\"type\":\"number\",\"exclusiveMinimum\":0,\"maximum\":8},\"seconds\":{\"type\":\"number\",\"exclusiveMinimum\":0,\"maximum\":30,\"description\":\"How long to replay; as long as seconds_ago if left out\"},\"mhz\":$MHZ", required: "\"seconds_ago\"" })?,
         tool(Sign { name: "mute", title: "Mute", about: "Silence the radio, or bring the sound back, without changing the station.", properties: "\"on\":{\"type\":\"boolean\",\"description\":\"true for silence\"}", required: "\"on\"" })?,
-        tool(Sign { name: "hunt", title: "Hunt for voices", about: "Sweep a band, `aircraft` unless you name another, until someone speaks, stay until they are done, and go on. It starts in the background: ask `status` later what it found. Playing a station also ends it.", properties: "\"on\":{\"type\":\"boolean\",\"description\":\"false to stop hunting\"},\"band\":{\"type\":\"string\",\"enum\":[\"aircraft\",\"ham\",\"marine\",\"ham UHF\",\"walkies\",\"pmr446\"]}", required: "\"on\"" })?,
+        tool(Sign { name: "hunt", title: "Hunt for voices", about: "Sweep a band, `aircraft` unless you name another, stop on a new signal, wait for a reply, and go on. It starts in the background: ask `status` later what it found. Playing a station also ends it.", properties: "\"on\":{\"type\":\"boolean\",\"description\":\"false to stop hunting\"},\"band\":{\"type\":\"string\",\"enum\":[\"aircraft\",\"ham\",\"marine\",\"ham UHF\",\"walkies\",\"pmr446\"]}", required: "\"on\"" })?,
         tool(Sign { name: "adjust", title: "Turn a knob", about: "Change how the band of the current station is received, from now on. `gain`: \"auto\", or 0 to 60 dB; more hears farther, but too much smears strong stations. `squelch`, for voices only: how many dB above the noise a voice must be, up to 30, or \"open\". `width` of the channel in kHz: 6 to 25 for voices, 100 to 200 for FM stations. \"usual\" undoes it.", properties: "\"knob\":{\"type\":\"string\",\"enum\":[\"gain\",\"squelch\",\"width\"]},\"to\":{\"type\":\"string\",\"description\":\"A number, like \\\"12.5\\\", or \\\"usual\\\"\"}", required: "\"knob\",\"to\"" })?,
         tool(Sign { name: "also", title: "Hear another station too", about: "Add or remove a station alongside the main one, up to 8 in all within 1.8 MHz. The main station stays in the centre and each secondary station keeps its stereo position. `play` changes the main station and keeps the others in reach.", properties: "\"mhz\":$MHZ,\"on\":{\"type\":\"boolean\",\"description\":\"false to stop hearing it\"}", required: "\"mhz\",\"on\"" })?,
         tool(Sign { name: "planes", title: "See the aircraft around", about: "Listen to what aircraft say about themselves, and list them: flight, airline, position, altitude, speed, and how far and in which direction from the user. The dongle can't play at the same time, so the sound pauses for as long as this takes, and then comes back. Longer finds more: in a quiet sky the first one can take a minute.", properties: "\"seconds\":{\"type\":\"number\",\"minimum\":1,\"maximum\":60,\"description\":\"How long to listen; 20 if left out\"}" })?,
@@ -288,6 +290,7 @@ priv fn report(place: morcego.helper.Place, name: str) -> Report needs { Local }
     out.reception = s.reception
     out.calibration = some(s.calibration())
     out.quiet = s.quiet
+    out.voice = s.voice
     out.name = some(if s.card.name.is_empty() || !book.nickname(s.station_hz).is_empty() { book.name(s.station_hz) } else { s.card.name })
     out.message = some(s.card.message)
     out.stereo = s.card.stereo
@@ -300,7 +303,11 @@ priv fn report(place: morcego.helper.Place, name: str) -> Report needs { Local }
     out.width = .Some(morcego.knobs.Knob.Width.text(s.at(.Width)))
     out.chosen_by = .Some(if s.tuned_by.starts_with("MCP · ") { s.tuned_by["MCP · ".len()..].clone() } else { s.tuned_by.clone() })
     out.listeners = s.listeners
-    if !s.scanning && !s.sky && line.measure()? is .Some(db) {
+    // Use the same noise reference and instant as the gate on voice bands.
+    if s.voice is .Some(v) {
+        out.signal = .Some(morcego.find.word(v.above_noise_db.to_f32()))
+        out.signal_db = .Some(v.above_noise_db)
+    } else if !s.scanning && !s.sky && line.measure()? is .Some(db) {
         out.signal = .Some(morcego.find.word(db))
         out.signal_db = .Some(tenth(db))
     }

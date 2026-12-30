@@ -72,6 +72,9 @@ priv fn work(place: morcego.helper.Place) -> u64 needs { Local } fails { mcp.Err
     if use_tool(place, "adjust", r#"{"knob":"width","to":"150"}"#)?.contains(r#""width":"150 kHz""#) { good += 1 }
     if use_tool(place, "adjust", r#"{"knob":"squelch","to":"9"}"#)?.contains("no squelch") { good += 1 }
     if use_tool(place, "adjust", r#"{"knob":"gain","to":"loud"}"#)?.contains("no place") { good += 1 }
+    let _ = use_tool(place, "play", r#"{"mhz":123.4}"#)?
+    let air = use_tool(place, "status", "{}")?
+    if air.contains(r#""voice":{"#) && air.contains("above_noise_db") && air.contains("audio_dbfs") { good += 1 }
     if use_tool(place, "stop", "{}")?.contains(r#""playing":false"#) { good += 1 }
     good
 }
@@ -99,7 +102,7 @@ test "an agent tunes, replays, scans and stops a radio someone else listens to" 
             }
             good = std.tasks.Task.join_ok(move guest)
         }
-        assert good == 8 && ended.is_some()
+        assert good == 9 && ended.is_some()
     }
 }
 

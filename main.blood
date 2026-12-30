@@ -151,7 +151,7 @@ pub enum Command {
         @cli.Command(help: "Where the antenna is, like \"-23.55, -46.63\"; kept for next time")
         home: Option<str>
     }
-    /// Hunt for voices until Ctrl-C: sweep a band, stop where someone speaks, and go on.
+    /// Hunt for voices until Ctrl-C: sweep a band, stop on new signals, and go on.
     Hunt {
         @cli.Command(positional: true, help: "aircraft, ham, marine, ham-uhf, pmr446 or walkies", default: "aircraft")
         band: str
@@ -624,6 +624,7 @@ pub fn status(json: bool) needs { Local } fails { Invalid, morcego.client.Error,
         let source = if s.demo { "Demo Air · " } else { "" }
         std.sys.Stdio.write_out("$source$what, chosen by ${s.tuned_by}. ${s.listeners} listening.\n")?
         if s.reception is .Some(r) { std.sys.Stdio.write_out("${r.summary()}\n")? }
+        if s.voice is .Some(v) { std.sys.Stdio.write_out("${v.summary()}\n")? }
         let correction = s.calibration()
         if !correction.is_empty() { std.sys.Stdio.write_out("$correction.\n")? }
     } else {

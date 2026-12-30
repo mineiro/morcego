@@ -180,9 +180,9 @@ the same choices as the **Band** menu, with each frequency shown below its name.
 
 The inspector docks when there is room for it beside the receiver and floats
 over smaller windows. Its **Night Log** keeps the latest 120 events in this
-window, including station messages, voices, saved files and aircraft emergencies.
-Filter by text, click a recent voice to replay it, or click a saved file to show
-it in Finder.
+window, including station messages, squelch openings, saved files and aircraft
+emergencies. Filter by text, click a recent opening to replay the signal from
+the start of the measured window, or click a saved file to show it in Finder.
 
 If the receiver window changes size unexpectedly, turn on **Help → Log Window
 Changes** before switching bands. Choose **Help → Reveal Window Log in Finder**
@@ -224,7 +224,9 @@ station you were on. While you hold R, move the pointer to go to another moment
 or another station. Away from the waterfall, R repeats the last 4 seconds. The
 sound is shared, so everyone hears the replay.
 
-The history beside **Replay** shows eight seconds of audio levels. When the
+The history beside **Replay** shows eight seconds of audio levels. On AM and
+narrow FM the receiver measures 50 ms at a time. The bars hold the last level
+until the next measurement fills in the corresponding waterfall rows. When the
 dongle covered a frequency you weren't tuned to, the bars show its signal
 strength instead. Gaps mean there was no measurement. You can pick another
 station in the waterfall and keep scrubbing it here.
@@ -410,11 +412,10 @@ All but the aircraft are in narrow FM. Many radios now speak in digital modes, w
 Morcego can't decode: they sound like a buzz. What you may listen to depends on the
 country.
 
-Most of the time nobody speaks, so Morcego is silent until a voice rises above the
-noise. The first time you go to a band it starts a hunt, and F starts another: it
-sweeps the band over and over, stops where someone starts to speak, waits a moment
-for the answer, and goes on. Channels where someone spoke stay on the wire at the
-bottom.
+The squelch keeps the radio quiet until a signal rises above the noise.
+The first time you go to a band it starts a hunt, and F starts another: it
+sweeps the band over and over, stops on a new signal, waits a moment for an
+answer, and goes on. Channels it heard stay on the wire at the bottom.
 
 The hunt skips what was already there when it started, since that is usually
 interference. That includes recorded weather; tune to it by hand. Press X when a
@@ -424,6 +425,30 @@ Settings. Both tuning and hunting use the selected spacing.
 
 Aircraft are far away and quiet. An antenna by a window, about 60 cm long and
 upright, hears much more than one indoors. For walkie-talkies, 16 cm is best.
+
+### Reading the squelch
+
+Open the receiver inspector with ⌥⌘I or run `morcego status`. **Signal** is
+how far the main channel rises above nearby noise. **Squelch** shows whether
+the gate is open, closed or bypassed. **Audio** is the level after the gate,
+before mixing or muting. A strong carrier can open the gate and carry very
+little sound. Hiss can be loud too. Listen to tell whether someone is speaking.
+
+The gate opens above the selected threshold and stays open a little below
+it to avoid cutting in and out. `status --json` and MCP `status` report the
+latest AM or narrow FM measurement in `voice` once available:
+
+| Field | Meaning |
+|---|---|
+| `start` | First input sample in this window, on the waterfall clock at 2,048,000 samples per second |
+| `above_noise_db` | Signal above local noise, in dB |
+| `squelch_db` | Opening threshold in use. Zero bypasses the gate. A hunt uses 6 dB in place of zero |
+| `open` | Gate decision for this window, including a bypass |
+| `audio_dbfs` | RMS audio level in decibels relative to full scale. The meter reads silent at its floor of −96 dBFS |
+
+After the gate closes, the receiver waits half a second before setting
+`quiet` so a short pause won't end a transmission. During that pause,
+`voice.open` and `quiet` can both be false.
 
 ### The dongle's crystal
 
