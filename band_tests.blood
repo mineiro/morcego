@@ -33,6 +33,23 @@ test "signals stay over their frequency when the band moves" {
     assert h.line(1) is .Some(l) && h.shade(l, 99_500_000.0, 99_501_000.0).is_none()
 }
 
+test "a completed voice window cannot overwrite another channel or centre" {
+    let hz: u32 = 123_400_000
+    let centre = hz - 300_000
+    let db = scenery(centre, hz, 30.0)
+    for other in [hz, hz + 25_000] {
+        let h = Heard.new()
+        h.push(centre, hz, true, db, 32_768, 0, [], .Some(21))
+        h.push(if other == hz { centre + 50_000 } else { centre }, other, true, db, 65_536, 0, [], .Some(37))
+        h.push(centre, hz, true, db, 98_304)
+        h.push(centre, hz, true, db, 131_072, 0, [], .Some(208))
+        h.voice_level(hz, 0, 208)
+        assert h.line(1) is .Some(l) && h.audio_at(l, hz) == .Some(208)
+        assert h.line(2) is .Some(l) && h.audio_at(l, other) == .Some(37)
+        assert h.line(3) is .Some(l) && h.audio_at(l, hz) == .Some(21)
+    }
+}
+
 test "the past is as long as the ring, and no longer" {
     let h = Heard.new()
     assert h.line(0).is_none()

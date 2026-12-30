@@ -18,7 +18,7 @@ pub const REPLAY_WINDOW: u64 = REPLAY_SECONDS * SAMPLE_RATE
 pub enum EntryKind {
     /// A station's RDS RadioText (often the song).
     Rds
-    /// Someone spoke on a voice channel.
+    /// A signal opened the squelch on a voice channel.
     Voice
     /// A station was knotted or unknotted.
     Knot
@@ -90,6 +90,7 @@ priv fn Journal.duplicate(j: Journal, e: Entry) -> bool {
         .Voice => {
             for old in j.entries {
                 if old.kind != .Voice || old.station_hz != e.station_hz { continue }
+                if old.behind_at_start.is_none() && e.behind_at_start.is_some() { return false }
                 return within(e.clock, old.clock, VOICE_DEDUP_S)
             }
             false
@@ -142,6 +143,11 @@ pub fn Journal.find(j: Journal, id: u64) -> Option<Entry> {
 /// Empties the log without reusing ids.
 pub fn Journal.clear(mut j: Journal) { j.entries.clear() }
 
+/// A new sample clock can reuse an old counter, but it cannot replay the old air.
+pub fn Journal.expire_replays(mut j: Journal) {
+    for e in mut j.entries { e.behind_at_start = .None }
+}
+
 /// Case-insensitive search over time, kind tag, title and detail, newest first.
 pub fn Journal.search(j: Journal, query: str) -> Vec<Entry> {
     let want = query.trim().lower()
@@ -160,7 +166,7 @@ pub fn Journal.search(j: Journal, query: str) -> Vec<Entry> {
 pub fn EntryKind.tag(k: EntryKind) -> str {
     match k {
         .Rds => "RDS"
-        .Voice => "Voice"
+        .Voice => "Voice band"
         .Knot => "Knot"
         .Saved => "Saved"
         .Emergency => "Emergency"

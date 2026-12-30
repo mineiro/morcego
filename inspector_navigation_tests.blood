@@ -172,5 +172,5 @@ test "clicking rendered Night Log rows tunes, reveals and replays their targets"
     r.click(log_row(3))
     assert r.pane.app.echo == .Some(morcego.wire.Echo { station_hz: 121_500_000, behind: 2_000_000 })
     assert r.pane.app.echo_latched && r.pane.app.outbox.len() == 2
-    assert r.pane.app.outbox[1] == morcego.wire.Request.Replay { station_hz: 121_500_000, behind: 2_000_000 }
+    assert r.pane.app.outbox[1] == morcego.wire.Request.Replay { station_hz: 121_500_000, behind: 2_000_000, at: 3_000_000 }
 }

@@ -609,6 +609,8 @@ pub fn App.lose(mut a: App, why: str) {
     a.confirm = .None
     a.radio = .Off
     a.state.playing = false
+    a.state.voice = .None
+    a.journal.expire_replays()
     a.state.missing = false
     a.muted_since = 0.0
     a.seeking = false
@@ -680,12 +682,20 @@ priv fn App.receive(mut a: App, r: morcego.wire.Reply) {
             if db.len() != morcego.play.BINS { return }
             if row.at < a.received {
                 a.capture += 1
+                a.journal.expire_replays()
                 a.heard = morcego.band.Heard.new()
                 a.paused_fall = false
                 a.paused_view = .None
             }
             a.received = row.at
             a.heard.push(row.centre_hz, row.station_hz, row.muted, db, row.at, row.width_hz, row.ears, row.audio_level)
+            if row.voice is .Some(v) && row.audio_level is .Some(level) {
+                a.heard.voice_level(row.station_hz, v.start, level)
+            }
+            if row.voice is .Some(v) && row.station_hz == a.state.station_hz && row.centre_hz == a.state.centre_hz &&
+                a.state.playing && !a.state.scanning && !a.state.sky && a.state.echo.is_none() {
+                a.observe_voice(v)
+            }
             // Only the hunt knows that this just started. Anything else could be a hum that is always there.
             // Demo Air is never a real station for the book.
             if a.state.hunting && !a.state.scanning && !row.muted && a.book.voice(row.station_hz, a.heard.strength) && !a.state.demo { a.unsaved = true }
@@ -784,6 +794,7 @@ priv fn App.receive(mut a: App, r: morcego.wire.Reply) {
                 a.turned = .None
                 a.heard = morcego.band.Heard.new()
                 a.capture += 1
+                a.journal.expire_replays()
                 a.received = 0
                 a.seeking = false
                 a.held = false
@@ -795,7 +806,6 @@ priv fn App.receive(mut a: App, r: morcego.wire.Reply) {
                 a.alarm = .None
                 a.echo = .None
                 a.echo_latched = false
-                for e in mut a.journal.entries { e.behind_at_start = .None }
             }
             if state.ears.is_empty() || changing_source { a.ear_start = 0 }
             if state.agent_request_id != 0 && state.agent_request_id != a.state.agent_request_id {
@@ -807,8 +817,13 @@ priv fn App.receive(mut a: App, r: morcego.wire.Reply) {
             if !state.card.name.is_empty() && state.card != a.state.card {
                 let _ = a.journal.rds(a.clock, state.station_hz, state.card.name, state.card.message)
             }
-            if state.playing && !state.sky && !state.quiet && !state.scanning && morcego.dial.of(state.station_hz).speaks() && (state.station_hz != a.state.station_hz || a.state.quiet) {
-                let _ = a.journal.voice(a.clock, state.station_hz, mhz(state.station_hz), "Voice", .Some(a.received))
+            if state.playing && !state.sky && !state.scanning && state.echo.is_none() && !moved &&
+                morcego.dial.of(state.station_hz).speaks() {
+                if state.voice is .Some(v) { a.observe_voice(v) }
+                else if !state.quiet && a.state.quiet && (state.squelch_db > 0 || state.hunting) {
+                    // Older helpers only send the transition out of quiet.
+                    let _ = a.journal.voice(a.clock, state.station_hz, mhz(state.station_hz), "Squelch opened", .Some(a.received))
+                }
             }
             if state.saved is .Some(s) && !s.path.is_empty() && state.saved != a.state.saved && s.path != a.saved_slice {
                 a.saved_slice = ""
@@ -912,6 +927,21 @@ priv fn App.receive(mut a: App, r: morcego.wire.Reply) {
     }
 }
 
+/// An opening can arrive on a row before the status change, or during the
+/// half-second hold with no status change at all. Record it on the first report.
+priv fn App.observe_voice(mut a: App, v: morcego.voice.Reading) {
+    let previous = a.state.voice
+    let closed = if previous is .Some(old) { !old.open } else { a.state.quiet }
+    if closed && v.open && v.squelch_db > 0 {
+        let hz = a.state.station_hz
+        let _ = a.journal.voice(a.clock, hz, mhz(hz), "Squelch opened · ${v.signal()} above noise", .Some(v.start))
+    }
+    // Show gate changes immediately, but let the numbers rest for a quarter second.
+    if previous is .Some(old) && old.open == v.open && old.squelch_db == v.squelch_db &&
+        old.silent() == v.silent() && old.start <= v.start && v.start - old.start < morcego.play.RATE.to_u64() / 4 { return }
+    a.state.voice = .Some(v)
+}
+
 /// What to say about an ear that has just come or gone.
 priv fn ear_news(was: morcego.wire.State, now: morcego.wire.State) -> str {
     for e in now.ears {
@@ -1002,7 +1032,7 @@ priv fn App.again(mut a: App) {
     a.recall(e)
 }
 
-pub fn App.recall(mut a: App, e: morcego.wire.Echo) {
+pub fn App.recall(mut a: App, e: morcego.wire.Echo, at: u64 = 0) {
     if e.behind > morcego.past.LONGEST {
         a.notice = "only the last 8 seconds can be heard again."
         a.notice_left = NOTICE_S
@@ -1010,7 +1040,7 @@ pub fn App.recall(mut a: App, e: morcego.wire.Echo) {
     }
     if a.echo == .Some(e) { return }
     a.echo = .Some(e)
-    a.outbox.push(.Replay { station_hz: e.station_hz, behind: e.behind })
+    a.outbox.push(.Replay { station_hz: e.station_hz, behind: e.behind, at })
 }
 
 /// Pauses or resumes the waterfall. What the radio hears keeps going into the 8-second ring.
@@ -1437,7 +1467,7 @@ pub fn App.act(mut a: App, m: Msg) -> bool {
             if !e.path.is_empty() { a.reveal = e.path.clone() }
             else if e.icao is .Some(icao) && a.state.sky { a.chart.chosen = .Some(icao) }
             else if e.replay_behind(a.received) is .Some(behind) && !a.state.sky {
-                a.recall(morcego.wire.Echo { station_hz: e.station_hz, behind })
+                a.recall(morcego.wire.Echo { station_hz: e.station_hz, behind }, a.received)
                 a.echo_latched = a.echo.is_some()
             } else if morcego.dial.covers(e.station_hz) { a.ask(e.station_hz.to_f64()) }
         },
@@ -2214,9 +2244,10 @@ pub fn App.press_kind(a: App, y: f32, on_width_edge: bool) -> SpectrumPress {
     if a.near_squelch(y) { .Squelch } else { .Tune }
 }
 
-/// Whether a voice is crossing above the squelch now, so the tag brightens.
+/// Whether the squelch is passing the main channel now.
 pub fn App.squelch_loud(a: App) -> bool {
-    a.has_squelch() && a.state.playing && !a.state.sky && !a.state.scanning && !a.state.quiet
+    let open = if a.state.voice is .Some(v) { v.open } else { !a.state.quiet }
+    a.has_squelch() && a.state.playing && !a.state.sky && !a.state.scanning && a.state.echo.is_none() && open
 }
 
 priv fn App.set_squelch(mut a: App, db: i32) {
@@ -2379,14 +2410,14 @@ pub fn App.caption(a: App) -> str {
     let name = a.book.name(a.station_hz)
     let who = if name.is_empty() { "" } else { "$name. " }
     if morcego.dial.of(a.station_hz).speaks() {
-        if a.state.squelch_db == 0 && !a.state.hunting { return "${who}the squelch is open. ${std.text.fmt_f32_fixed(a.strength, 0)} dB above the noise." }
+        if a.state.voice.is_none() && a.state.squelch_db == 0 && !a.state.hunting { return "${who}the squelch is open. ${std.text.fmt_f32_fixed(a.strength, 0)} dB above the noise." }
         if a.state.quiet && !a.state.ears.is_empty() {
             for (hz, awake) in a.others() { if awake { return "a signal on ${mhz(hz)}${if a.book.name(hz).is_empty() { "" } else { ", ${a.book.name(hz)}" }}." } }
             return "quiet. waiting for a voice on ${a.others().len() + 1} channels."
         }
         if a.state.quiet { return if a.state.hunting { "${who}waiting for an answer." } else { "${who}quiet. waiting for a voice." } }
-        let what = if a.state.hunting { "someone is speaking." } else { "a signal." }
-        return "$who$what ${std.text.fmt_f32_fixed(a.strength, 0)} dB above the noise."
+        if a.state.voice is .Some(v) { return "$who${v.summary()}" }
+        return "${who}a signal. ${std.text.fmt_f32_fixed(a.strength, 0)} dB above the noise."
     }
     if a.strength < morcego.find.FAINT_DB { return "nothing here but the dark." }
     if !a.state.card.message.is_empty() { return "$who${a.state.card.message}" }
@@ -2427,8 +2458,10 @@ pub fn App.state_line(a: App) -> str {
     let band = morcego.dial.of(a.here_hz())
     let width = if a.state.width_hz == 0 { morcego.knobs.Knob.Width.usual(band) } else { a.state.width_hz.to_i32() }
     let khz = std.text.fmt_f64_fixed(width.to_f64() / 1000.0, if width % 1000 == 0 { 0 } else { 1 })
-    if band.speaks() { "SNR $db dB · $khz kHz · SQL ${a.state.squelch_db} dB" }
-    else { "SNR $db dB · $khz kHz · ${a.deemphasis_us()} µs" }
+    if band.speaks() {
+        if a.state.voice is .Some(v) { return "SNR ${v.signal()} · $khz kHz · SQL ${v.squelch_db} dB" }
+        "SNR $db dB · $khz kHz · SQL ${a.state.squelch_db} dB"
+    } else { "SNR $db dB · $khz kHz · ${a.deemphasis_us()} µs" }
 }
 
 /// The FM de-emphasis the receiver runs, in microseconds.

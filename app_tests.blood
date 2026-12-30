@@ -1,5 +1,60 @@
 namespace morcego.app
 
+test "a voice window fills in the history it measured and anchors Night Log replay" {
+    let hz: u32 = 123_400_000
+    let centre = hz - 300_000
+    let a = App.new(morcego.screen.NAME, .Some(hz))
+    let s = morcego.wire.State { playing: true, station_hz: hz, centre_hz: centre, quiet: true, muted: true, squelch_db: 6 }
+    a.hear(.State { state: s.clone() })
+    let gate = morcego.voice.Reading { start: 102_400, above_noise_db: 17.3, squelch_db: 6, open: true, audio_dbfs: -12 }
+    let db: Vec<f32> = Vec.filled(morcego.play.BINS, -90.0)
+    for n in 1..=7u64 {
+        let row = morcego.wire.Row.new(centre, hz, true, n * 32_768, db)
+        row.audio_level = .Some(if n == 7 { 201 } else { 0 })
+        if n == 7 { row.voice = .Some(gate) }
+        a.hear(.Row { row })
+    }
+    for age in 0..7u64 {
+        let .Some(l) = a.heard.line(age) else { assert false; return }
+        assert a.heard.audio_at(l, hz) == .Some(if age < 4 { 201 } else { 0 })
+    }
+    s.voice = .Some(gate)
+    s.quiet = false
+    a.hear(.State { state: s.clone() })
+    assert a.journal.len() == 1 && a.journal.entries[0].detail.contains("17.3 dB")
+    assert a.squelch_loud() && a.playing_hz().is_none()
+    let entry = a.journal.entries[0].id
+    a.outbox.clear()
+    assert a.act(.LogEntry { id: entry })
+    assert a.outbox == [.Replay { station_hz: hz, behind: a.received - gate.start, at: a.received }]
+    // The clock starts over after Sky. Keep the log, never play unrelated samples.
+    s.sky = true
+    s.voice = .None
+    a.hear(.State { state: s })
+    assert a.journal.len() == 1 && a.journal.entries[0].replay_behind(229_376).is_none()
+}
+
+test "forcing the squelch open does not log a transmission, and the hold does not light the gate" {
+    let a = App.new(morcego.screen.NAME, .Some(123_400_000))
+    let s = morcego.wire.State { playing: true, station_hz: 123_400_000, centre_hz: 123_100_000, quiet: true }
+    a.hear(.State { state: s.clone() })
+    s.quiet = false
+    s.voice = .Some(morcego.voice.Reading { start: 0, above_noise_db: 0.2, squelch_db: 0, open: true, audio_dbfs: -15 })
+    a.hear(.State { state: s.clone() })
+    assert a.journal.is_empty()
+    s.squelch_db = 6
+    s.voice = .Some(morcego.voice.Reading { start: 102_400, above_noise_db: 0.2, squelch_db: 6, open: false, audio_dbfs: -96 })
+    a.hear(.State { state: s })
+    assert !a.squelch_loud() && !a.state.quiet
+    // The gate can reopen during the hold without any new State message.
+    let db: Vec<f32> = Vec.filled(morcego.play.BINS, -90.0)
+    let row = morcego.wire.Row.new(123_100_000, 123_400_000, false, 327_680, db)
+    row.voice = .Some(morcego.voice.Reading { start: 204_800, above_noise_db: 9.1, squelch_db: 6, open: true, audio_dbfs: -54 })
+    a.hear(.Row { row })
+    assert a.squelch_loud() && a.journal.len() == 1
+    assert a.journal.entries[0].behind_at_start == .Some(204_800u64)
+}
+
 test "a recording prompt survives progress but never saves a new recording on a late answer" {
     let a = App.new(morcego.screen.NAME, .None)
     let s = morcego.wire.State { playing: true, station_hz: 88_900_000, centre_hz: 88_600_000 }

@@ -107,6 +107,16 @@ pub fn Heard.audio_at(h: Heard, l: Line, hz: u32) -> Option<u8> {
     if station == hz { level } else { .None }
 }
 
+/// The squelch decides after several rows have already arrived. Replace their
+/// provisional levels back to the start of this window, never across a retune.
+pub fn Heard.voice_level(mut h: Heard, hz: u32, start: u64, level: u8) {
+    for age in 1..std.num.min(h.count, LINES) {
+        let row = (h.count - 1 - age) % LINES
+        if h.ends[row] <= start || h.audio[row].0 != hz || h.centres[row] != h.centre_hz { break }
+        h.audio[row] = (hz, .Some(level))
+    }
+}
+
 pub fn Heard.line(h: Heard, age: u64) -> Option<Line> {
     if age >= std.num.min(h.count, LINES) { return .None }
     let row = (h.count - 1 - age) % LINES
