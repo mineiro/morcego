@@ -453,13 +453,14 @@ pub fn draw(p: Pane, mut v: ui.View<morcego.app.Msg>) {
             if voice { sql_tag(a, mut v, vp.w) }
             if a.deaf() { welcome(a, mut v) }
         }
-        // Priority on a press: passband width edges (checked before this handler when present), then the
-        // squelch line on voice bands, then tuning. The squelch line only claims its own ±8 pt band.
+        // At a crossing, keep the vertical cursor's target after a squelch
+        // drag. A fresh hover on a rail gives the width handle priority.
         v.on_input({ (move e: ui.InputEvent) -> ui.Reply<morcego.app.Msg> => match e.kind {
             .Down { button: .Left, clicks } => if a.deaf() { .Take }
                 else if e.mods.shift && e.y >= fall_y { .Send(.Mark { x: e.x, y: (e.y - fall_y) / art.fall_h, w: e.rect.w }) }
                 else if e.mods.shift { .Send(.Also { x: e.x, w: e.rect.w }) }
                 else if e.y >= fall_y && (a.echo_latched || e.x < 46.0) { .Send(.Scrub { x: e.x, y: (e.y - fall_y) / art.fall_h, w: e.rect.w }) }
+                else if sql_grip is .Hover && a.near_squelch(e.y) { .Send(.Squelch { y: e.y, clicks }) }
                 else if e.y < ruler_y && rail_at(a, e.x, e.y, e.rect.w) is .Some(side) {
                     if clicks >= 2 { .Send(.WidthReset { side }) } else { .Send(.Hold { side }) }
                 } else if voice && (e.y - sql_y).abs() <= 8.0 { .Send(.Squelch { y: e.y, clicks }) }

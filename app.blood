@@ -376,6 +376,8 @@ pub struct App {
     priv alarm: Option<u32> = .None
     pub clock: str = "00:00:00"
     pub received: u64 = 0
+    /// Distinguish sample clocks when a new source starts at the same offset.
+    pub capture: u64 = 0
     pub high_contrast: bool = false
     pub book: morcego.book.Book = morcego.book.Book {}
     /// The station book and last channels are set aside during a simulation.
@@ -674,8 +676,15 @@ priv fn App.receive(mut a: App, r: morcego.wire.Reply) {
             if launch.settings { a.settings_requested = true }
         },
         .Row { row } => {
-            a.received = row.at
             let db = row.db() catch { std.Malformed { .. } => return }
+            if db.len() != morcego.play.BINS { return }
+            if row.at < a.received {
+                a.capture += 1
+                a.heard = morcego.band.Heard.new()
+                a.paused_fall = false
+                a.paused_view = .None
+            }
+            a.received = row.at
             a.heard.push(row.centre_hz, row.station_hz, row.muted, db, row.at, row.width_hz, row.ears, row.audio_level)
             // Only the hunt knows that this just started. Anything else could be a hum that is always there.
             // Demo Air is never a real station for the book.
@@ -774,6 +783,7 @@ priv fn App.receive(mut a: App, r: morcego.wire.Reply) {
             if changing_source || up || down || new_file || state.showing.is_some() != shown || (was && !state.playing) {
                 a.turned = .None
                 a.heard = morcego.band.Heard.new()
+                a.capture += 1
                 a.received = 0
                 a.seeking = false
                 a.held = false
@@ -883,7 +893,17 @@ priv fn App.receive(mut a: App, r: morcego.wire.Reply) {
             a.station_hz = state.station_hz
             if a.wanted_hz == .Some(state.station_hz) { a.wanted_hz = .None }
             // Don't pull the ground from under someone dragging.
-            if moved && !a.held && !state.sky { a.view.follow(state.station_hz, state.centre_hz) }
+            if moved && !a.held && !state.sky {
+                a.view.follow(state.station_hz, state.centre_hz)
+                // A pan between disjoint plots would label frequencies the radio never visited.
+                if (a.view.goal - a.view.lo).abs() >= a.view.span {
+                    a.view.lo = a.view.goal
+                    a.bat_hz = a.here_hz().to_f64()
+                    a.speed = 0.0
+                    a.flying = false
+                    a.pointed_hz = .None
+                }
+            }
             // A scan, a hunt or another front end has landed on a known station or knot.
             if state.station_hz != was_at && wanted != .Some(state.station_hz) && !state.sky && !state.scanning && !state.muted && state.showing.is_none() && a.notch(state.station_hz) { a.align() }
         },
@@ -1532,6 +1552,7 @@ pub fn App.act(mut a: App, m: Msg) -> bool {
             a.tip_left = 0.0
         },
         .Rail { side } => if a.stretchable() && !a.dragging {
+            a.squelch_grip = .None
             a.rail = side
             a.pointed_hz = .None
             a.spot = .None

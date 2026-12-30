@@ -179,6 +179,17 @@ test "someone else's choice is shown and followed" {
     assert r.pane.app.bat_hz == 104_000_000.0 && r.pane.app.view.lo == 103_700_000.0 - 1_024_000.0 && !r.pane.app.flying
 }
 
+test "the first frame of a distant retune shows the new band and its bat" {
+    let r = playing()
+    for hz in [121_350_000u32, 93_500_000, 432_015_000, 156_425_000, 446_006_250] {
+        let centre = hz - morcego.play.OFFSET_HZ
+        r.confirm(hz, centre, false)
+        r.pane.app.advance(0.016)
+        assert r.pane.app.view == morcego.band.View.around(centre)
+        assert r.pane.app.bat_hz == hz.to_f64() && !r.pane.app.flying
+    }
+}
+
 test "with reduced motion everything is simply there" {
     let r = playing()
     r.pane.app.calm = true
