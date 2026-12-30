@@ -73,6 +73,20 @@ test "status speech reads frequency, name, SNR, stereo and ear count" {
     assert status_speech(sky) == "watching the sky. 1 aircraft."
 }
 
+test "status speech distinguishes calibration, decoded messages and mapped aircraft" {
+    let a = playing()
+    a.state.calibrated = .Some(true)
+    a.state.ppm = 69
+    a.state.applied_ppm = .Some(0)
+    assert status_speech(a).contains("69 parts per million on next retune")
+    a.state.sky = true
+    a.state.applied_ppm = .Some(69)
+    a.chart.hear([jet(1, (-19.8, -43.94)), morcego.sky.Plane { icao: 2 }], 3.0, 4, .Some(7))
+    let report = status_speech(a)
+    assert report.contains("7 messages received. 2 confirmed aircraft, 1 with a position.")
+    assert report.contains("Correction: 69 parts per million.")
+}
+
 test "knob labels and ranges cover gain, squelch and width on FM and voices" {
     let a = playing()
     // Gain auto reads 0 with a label that says auto.

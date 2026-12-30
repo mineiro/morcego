@@ -184,6 +184,13 @@ window, including station messages, voices, saved files and aircraft emergencies
 Filter by text, click a recent voice to replay it, or click a saved file to show
 it in Finder.
 
+If the receiver window changes size unexpectedly, turn on **Help → Log Window
+Changes** before switching bands. Choose **Help → Reveal Window Log in Finder**
+to inspect `window.log`. It records elapsed time, window and screen geometry,
+focus, zoom, full screen and band changes. It stays on your Mac and starts
+over at 1 MiB. Logging is off by default. Choose the same command again or
+close the receiver to stop it.
+
 Settings opens in its own window, so you can keep listening and tuning as you
 change preferences. You can turn off single-key shortcuts or trackpad haptics, show the
 frequency in the menu bar, pick a channel grid for aircraft and change FM
@@ -192,6 +199,7 @@ de-emphasis. The window follows the Mac's contrast and motion preferences.
 It is light or dark as the system is, until you pick a theme with T, which the
 window and the terminal remember. It starts on the last station you
 heard. The first time, it stays silent, finds stations and waits by the strongest.
+If someone is already listening, it joins their station even when muted.
 Without a dongle it says so, and wakes up once you plug one in. If you unplug it while
 listening, it goes on when the dongle is back.
 
@@ -302,8 +310,16 @@ upright, and by a window: aircraft must be in its sight, and then it can hear th
 away. In a quiet sky the first one can take a minute. Not every aircraft takes part, mostly
 small ones don't.
 
-`./morcego planes` prints them, `--json` for programs, and `--home "-23.55, -46.63"` says
-where you are.
+Sky counts every decoded message, including the first from an unfamiliar
+aircraft. A second message from the same address within 60 seconds confirms
+the aircraft. It can appear in the list before it sends enough information
+to place it on the map. After two minutes of silence it leaves the list.
+Message totals continue until you leave Sky.
+
+`./morcego planes` prints aircraft and ends with a reception summary. `--json`
+keeps the aircraft array for programs. While watching Sky, `./morcego status
+--json` includes `reception` with `received`, `confirmed_messages`, `aircraft`
+and `positioned`. Use `--home "-23.55, -46.63"` with `planes` to say where you are.
 
 ## Recording
 
@@ -411,12 +427,17 @@ upright, hears much more than one indoors. For walkie-talkies, 16 cm is best.
 
 ### The dongle's crystal
 
-Cheap dongles tune a little beside the mark: 50 millionths is common. An FM station
-doesn't mind, but among walkie-talkies that is a whole channel. FM stations are
-exact, so Morcego measures the mistake by itself whenever one comes in clearly in
-stereo for 8 seconds, corrects it the next time the dongle moves, and remembers it.
-So with a new dongle, listen to a good FM station first. `./morcego status --json`
-shows it as `ppm`.
+Cheap dongles can tune a little off frequency. An error of 50 parts per million
+(ppm) can put a walkie-talkie a whole channel away. Listen to a clear stereo FM
+station for at least eight seconds. Morcego estimates the error, remembers it
+and applies it on the next hardware retune. A nearby station may be within the
+same span, so switching bands is a good way to check.
+
+The inspector, Lens and Roost (when space allows), and `./morcego status` show
+when Morcego is learning, when a correction is pending and when it is in use.
+In `status --json`, `calibrated` distinguishes a measured zero from no measurement,
+`ppm` is the learned correction and `applied_ppm` is the current driver setting.
+Estimates can vary between stations. Demo Air and raw playback skip calibration.
 
 ## The terminal
 

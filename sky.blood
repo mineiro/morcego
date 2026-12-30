@@ -52,9 +52,11 @@ pub fn Reception.summary(r: Reception) -> str {
     "${r.total()} · ${r.aircraft} aircraft · ${r.positioned} with position"
 }
 
-pub fn Reception.waiting(r: Reception) -> str {
+pub fn Reception.waiting(r: Reception, compact: bool = false) -> str {
     if r.aircraft > 0 { return "Waiting for a position" }
-    if r.received is .Some(n) && n > 0 && r.confirmed_messages == 0 { return "Waiting for a second message from the same aircraft" }
+    if r.received is .Some(n) && n > 0 && r.confirmed_messages == 0 {
+        return if compact { "Waiting for a second message" } else { "Waiting for a second message from the same aircraft" }
+    }
     "Listening for aircraft"
 }
 

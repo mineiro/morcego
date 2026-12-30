@@ -747,7 +747,7 @@ priv fn inspector(a: morcego.app.App, mut v: ui.View<morcego.app.Msg>, plain: ui
                     if a.state.sky {
                         let rx = a.chart.reception
                         v.text("sky", "${rx.aircraft} aircraft · ${rx.positioned} with position", heading)
-                        v.text("messages", if rx.received is .Some(n) { "$n received · ${rx.confirmed_messages} confirmed" } else { rx.total() }, meta)
+                        v.text("messages", if rx.received is .Some(n) { "Messages: $n received · ${rx.confirmed_messages} confirmed" } else { rx.total() }, meta)
                         v.describe(0, "ADS-B messages. ${rx.total()}. ${rx.confirmed_messages} from confirmed aircraft.")
                         let correction = a.state.calibration()
                         if !correction.is_empty() { v.text("calibration", correction, quiet) }
@@ -1046,7 +1046,7 @@ priv fn sky(a: morcego.app.App, art: Art, mut v: ui.View<morcego.app.Msg>, quiet
                 let speed = if b.plane.knots is .Some(k) { " · ${std.text.fmt_f64_fixed(k, 0)} kt" } else { "" }
                 "${morcego.fleet.name(b.plane)}$alt$speed"
             } else if alarm is .Some(b) { "${morcego.fleet.name(b.plane)} · ${morcego.chart.squawk_meaning(b.plane.squawk)}" }
-            else if a.chart.reception.positioned == 0 { a.chart.reception.waiting() }
+            else if a.chart.reception.positioned == 0 { a.chart.reception.waiting(a.inspector && !inspector_docked(a, v.vp().w)) }
             else { "Select an aircraft to follow" }
             let room = vp.w - 240.0 - (if alarm.is_some() { 90.0 } else { 0.0 })
             v.text_box("summary", fitted(mut v, info, face, room), .Fill, .Fixed(18.0), label)

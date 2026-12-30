@@ -187,17 +187,23 @@ pub fn ear_count(a: morcego.app.App) -> u64 {
     a.others().len() + 1
 }
 
-/// The full status spoken by `I` and by `Radio > Speak Status`: frequency, band, name, state,
-/// SNR, stereo and ear count, or a short sentence when not playing or watching the sky.
+/// The full status spoken on request, including calibration and Sky reception
+/// without interrupting the listener on every incoming message.
 pub fn status_speech(a: morcego.app.App) -> str {
     let source = if a.state.demo { "Demo Air. " } else { "" }
     let owner = a.ownership()
     let intro = if owner.is_empty() { source } else { "$source$owner. " }
+    let correction = a.state.calibration().replace(" ppm", " parts per million")
+    let tail = if correction.is_empty() { "" } else { " $correction." }
     if a.state.sky {
         let n = a.chart.blips.len()
-        if n == 0 { return "${intro}watching the sky. no aircraft yet." }
-        if n == 1 { return "${intro}watching the sky. 1 aircraft." }
-        return "${intro}watching the sky. $n aircraft."
+        let rx = a.chart.reception
+        if rx.received is .Some(count) {
+            let messages = if count == 1 { "1 message" } else { "$count messages" }
+            return "${intro}watching the sky. $messages received. $n confirmed aircraft, ${rx.positioned} with a position.$tail"
+        }
+        if n == 0 { return "${intro}watching the sky. no aircraft yet.$tail" }
+        return "${intro}watching the sky. $n aircraft.$tail"
     }
     let hz = a.here_hz()
     let band = morcego.dial.of(hz)
@@ -219,7 +225,7 @@ pub fn status_speech(a: morcego.app.App) -> str {
         else if a.state.scanning { if a.state.hunting { "hunting" } else { "scanning" } }
         else if a.state.echo is .Some(e) { "replaying ${morcego.app.ago(e)}" }
         else { "playing" }
-    "$head. $activity, $db dB above the noise, $stereo, $ear_word."
+    "$head. $activity, $db dB above the noise, $stereo, $ear_word.$tail"
 }
 
 /// The signal strength known for `hz`, in dB above the noise, if any.
