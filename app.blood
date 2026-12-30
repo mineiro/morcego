@@ -761,7 +761,7 @@ priv fn App.receive(mut a: App, r: morcego.wire.Reply) {
             // still acknowledges the request even when the measured value differs.
             if a.turned is .Some((k, at)) && (state.at(k) == at || state.picked.get(k) == .Some(at) || morcego.dial.of(state.station_hz) != morcego.dial.of(a.station_hz)) { a.turned = .None }
             let news = if state.playing && was { ear_news(a.state, state) } else { "" }
-            let up = state.sky && !a.state.sky
+            let up = state.sky && (!a.state.sky || state.demo != a.state.demo)
             let down = a.state.sky && !state.sky && state.playing
             let changing_source = state.demo != a.state.demo
             if changing_source {
@@ -880,8 +880,10 @@ priv fn App.receive(mut a: App, r: morcego.wire.Reply) {
                 a.shy = false
                 a.muted_since = 0.0
             }
-            // Someone new to this has no idea where the stations are.
-            if a.shy && !was && !resting && !from_agent && !state.sky && !state.demo &&
+            // First-run discovery is only for a receiver we started. The
+            // initial Watch can show someone else's muted session before Join.
+            if a.shy && !was && !resting && state.tuned_by == a.name && state.frames == 0 && state.listeners == 1 &&
+                !state.sky && !state.demo && !state.scanning && !state.hunting &&
                 state.taping.is_none() && state.keeping.is_none() && state.showing.is_none() && a.book.all(.Fm).is_empty() { a.outbox.push(.Scan) }
             if !a.state.demo && !state.card.name.is_empty() && a.book.learn(state.station_hz, state.card.name) { a.unsaved = true }
             a.trouble = ""
@@ -967,7 +969,7 @@ priv fn App.answered(mut a: App) {
     a.notice = if n == 0 { "nothing answered. try moving the antenna." } else if n == 1 { "1 station answered." } else { "$n stations answered." }
     a.notice_left = NOTICE_S
     a.speak = a.notice.clone()
-    if !a.shy || n == 0 || a.state.tuned_by.starts_with("MCP · ") { return }
+    if !a.shy || n == 0 || a.state.tuned_by != a.name || a.state.listeners != 1 { return }
     // Still silent, but in front of something worth a click.
     let best = a.book.found[0]
     for f in a.book.found { if f.db > best.db { best = f } }
@@ -1985,6 +1987,7 @@ priv const LONELY_S: f64 = 60.0
 priv fn App.sky_caption(a: App) -> str {
     let c = a.chart
     if c.blips.is_empty() {
+        if c.reception.received is .Some(n) && n > 0 && c.reception.confirmed_messages == 0 { return c.reception.waiting() }
         if c.seconds < LONELY_S { return "ears up. the first one can take a minute." }
         return "nobody yet. aircraft like an antenna by a window, about 7 cm long."
     }

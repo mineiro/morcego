@@ -52,6 +52,20 @@ test "Demo Air cannot overwrite a real name, scan or remembered station" {
     }
 }
 
+test "loading the map preserves a Sky report delivered with the initial state" {
+    provide { std.sys.MemFs, morcego.earth.EarthSys } {
+        let place = morcego.helper.Place { dir: "/receiver" }
+        let app = morcego.app.App.new("window", .Some(98_300_000))
+        app.hear(.State { state: morcego.wire.State { playing: true, sky: true, station_hz: 98_300_000 } })
+        let plane = morcego.sky.Plane { icao: 1, lat: .Some(40.0), lon: .Some(-73.0) }
+        app.hear(.Planes { planes: [plane], seconds: 2.0, messages: 2, received: .Some(3) })
+        chart(place, mut app)
+        assert app.chart.ready && app.chart.blips.len() == 1 && app.chart.reception.received == .Some(3)
+        assert app.chart.reception.positioned == 1 && app.chart.seconds == 2.0
+        assert !app.chart.settled && app.chart.home == (40.0, -73.0)
+    }
+}
+
 test "undoing the first placement leaves no manual antenna location on disk" {
     provide { std.sys.MemFs, morcego.earth.EarthSys } {
         let place = morcego.helper.Place { dir: "/receiver" }

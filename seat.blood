@@ -197,9 +197,7 @@ pub fn chart(place: morcego.helper.Place, mut app: morcego.app.App) needs { morc
     if app.state.sky && !app.chart.ready {
         app.chart.earth = morcego.earth.load()
         let said = morcego.earth.home(place)
-        app.chart.settle(said ?? morcego.earth.guess(), said.is_some())
-        app.chart.rise()
-        app.chart.ready = true
+        app.chart.locate(said ?? morcego.earth.guess(), said.is_some())
         app.dirty = true
     }
     if !app.chart.unsaved { return }

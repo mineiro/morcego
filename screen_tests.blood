@@ -142,6 +142,19 @@ test "the pointer in the 8-second waterfall names a line out of 500" {
     assert r.pane.app.outbox == [morcego.wire.Request.Replay { station_hz: 98_300_000, behind: 250 * 32_768 }]
 }
 
+test "a new profile joining a muted receiver leaves the shared station alone" {
+    for who in ["another listener", NAME] {
+        let r = rig(.None)
+        r.pane.app.outbox.clear()
+        let live = morcego.wire.State { playing: true, station_hz: 93_500_000, centre_hz: 93_200_000, muted: true, listeners: 1, tuned_by: who.clone(), frames: 24_000 }
+        r.pane.app.hear(.State { state: live.clone() })
+        assert r.pane.app.outbox.is_empty() && r.pane.app.station_hz == 93_500_000
+        r.pane.app.hear(.State { state: morcego.wire.State { listeners: 2, ..live } })
+        r.pane.app.hear(.Finds { reached_hz: 108_000_000, stations: [spot(94_500_000, 40.0)], done: true })
+        assert r.pane.app.outbox.is_empty()
+    }
+}
+
 test "the first run is silent until a station is chosen" {
     let r = rig(.None)
     assert r.pane.app.outbox[1] is .Join { muted: true, .. }

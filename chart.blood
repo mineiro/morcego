@@ -102,6 +102,16 @@ pub fn Chart.settle(mut c: Chart, at: (f64, f64), sure: bool) {
     if !c.moved { c.goal = (at, c.goal.1) }
 }
 
+/// A client joining a running Sky can get its first aircraft before the map
+/// loads. Centre the map without clearing those tracks or their counters.
+pub fn Chart.locate(mut c: Chart, at: (f64, f64), sure: bool) {
+    c.settle(at, sure)
+    if !sure { c.surmise() }
+    c.at = c.home
+    c.refit()
+    c.ready = true
+}
+
 pub fn Chart.hear(mut c: Chart, planes: Vec<morcego.sky.Plane>, seconds: f64, messages: u64, received: Option<u64> = .None) {
     c.seconds = seconds
     c.reception = morcego.sky.Reception.from(planes, messages, received)
