@@ -8,6 +8,9 @@ pub extern service DockSys {
     /// Once a window is open.
     pub fn open() = "morcego_dock_open";
     pub fn window_log(host: u64, directory: [u8]) = "morcego_window_log";
+    pub fn gestures(host: u64) = "morcego_gestures";
+    pub fn grabbing(host: u64, down: i32) = "morcego_grabbing";
+    pub fn context(host: u64, x: f32, y: f32, labels: [u8]) -> i32 = "morcego_context";
     pub fn settings() = "morcego_dock_settings";
     priv fn settings_sync(show: i32, theme: i32, keys: i32, tap: i32, title: i32, fine: i32, us: i32, access: i32) = "morcego_settings_sync";
     priv fn settings_choice() -> std.ffi.CStr = "morcego_settings_choice";

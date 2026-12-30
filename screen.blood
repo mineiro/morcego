@@ -458,15 +458,16 @@ pub fn draw(p: Pane, mut v: ui.View<morcego.app.Msg>) {
         // drag. A fresh hover on a rail gives the width handle priority.
         v.on_input({ (move e: ui.InputEvent) -> ui.Reply<morcego.app.Msg> => match e.kind {
             .Down { button: .Left, clicks } => if a.deaf() { .Take }
+                else if e.mods.opt && !e.mods.shift { .Send(.Pan { x: e.x, w: e.rect.w }) }
                 else if e.mods.shift && e.y >= fall_y { .Send(.Mark { x: e.x, y: (e.y - fall_y) / art.fall_h, w: e.rect.w }) }
-                else if e.mods.shift { .Send(.Also { x: e.x, w: e.rect.w }) }
+                else if e.mods.shift { .Send(.Also { hz: a.channel_at((e.x / e.rect.w).to_f64(), false) }) }
                 else if e.y >= fall_y && (a.echo_latched || e.x < 46.0) { .Send(.Scrub { x: e.x, y: (e.y - fall_y) / art.fall_h, w: e.rect.w }) }
                 else if sql_grip is .Hover && a.near_squelch(e.y) { .Send(.Squelch { y: e.y, clicks }) }
                 else if e.y < ruler_y && rail_at(a, e.x, e.y, e.rect.w) is .Some(side) {
                     if clicks >= 2 { .Send(.WidthReset { side }) } else { .Send(.Hold { side }) }
                 } else if voice && (e.y - sql_y).abs() <= 8.0 { .Send(.Squelch { y: e.y, clicks }) }
                 else { .Send(.Press { x: e.x, w: e.rect.w }) },
-            .Move => if a.stretching() {
+            .Move => if a.panning.is_some() { .Send(.Pan { x: e.x, w: e.rect.w }) } else if a.stretching() {
                 .Send(.Stretch { hz: a.view.hz(std.f64.clamp((e.x / e.rect.w).to_f64(), 0.0, 1.0)) })
             } else if sql_grip is .Drag { .Send(.Aim { x: e.x, y: e.y, w: e.rect.w }) } else {
                 let side: Option<u8> = if e.y < ruler_y { rail_at(a, e.x, e.y, e.rect.w) } else { .None }
@@ -476,7 +477,7 @@ pub fn draw(p: Pane, mut v: ui.View<morcego.app.Msg>) {
             },
             .Up { .. } => if sql_grip is .Drag { .Send(.SquelchDrop { y: e.y }) } else { .Send(.Release) },
             .Leave | .Cancel => .Send(.Away),
-            .Wheel { dx, dy, .. } => if a.stretching() { .Pass } else if dx.abs() > dy.abs() { .Send(.Slide { by: dx / e.rect.w }) } else { .Send(.Zoom { x: e.x, w: e.rect.w, by: dy }) },
+            .Wheel { dx, dy, .. } => if !a.can_navigate() { .Take } else if dx.abs() > dy.abs() { .Send(.Slide { by: dx / e.rect.w }) } else { .Send(.Zoom { x: e.x, w: e.rect.w, by: dy }) },
             _ => .Pass,
         } })
         // Far from the wire of the bat: two wires of different scales side by side look like a mistake.
@@ -1062,7 +1063,9 @@ priv fn sky(a: morcego.app.App, art: Art, mut v: ui.View<morcego.app.Msg>, quiet
             .Move => .Send(.Drift { x, y }),
             .Up { .. } => .Send(.Drop),
             .Leave | .Cancel => .Send(.Away),
-            .Wheel { dy, .. } => .Send(.Scale { x, y, by: dy.to_f64() }),
+            .Wheel { dx, dy, precise } => if !a.can_navigate() { .Take } else if precise || dx != 0.0 {
+                .Send(.PanMap { dx: (dx / e.rect.h).to_f64(), dy: (dy / e.rect.h).to_f64() })
+            } else { .Send(.Scale { x, y, by: dy.to_f64() }) },
             _ => .Pass,
         }
     })

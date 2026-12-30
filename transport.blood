@@ -74,6 +74,9 @@ pub fn history(a: morcego.app.App, trace: ui.ImageId, mut v: ui.View<morcego.app
             let x = if e.x >= e.rect.w - 2.0 { 1.0f32 } else { std.f32.max(e.x / e.rect.w, 0.0) }
             match e.kind {
                 .Down { button: .Left, .. } => .Send(.Seek { fraction: x }),
+                .Wheel { dx, dy, .. } => if a.echo_latched && !a.seeking && dx.abs() > dy.abs() {
+                    .Send(.ScrubBy { fraction: dx / e.rect.w })
+                } else { .Pass },
                 .Move => if a.seeking { .Send(.Seek { fraction: x }) } else { .Pass },
                 .Up { .. } | .Cancel | .Leave => if a.seeking { .Send(.EndSeek) } else { .Pass },
                 _ => .Pass,

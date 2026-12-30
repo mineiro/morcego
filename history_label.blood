@@ -23,7 +23,8 @@ pub fn history_label(a: morcego.app.App) -> str {
     let replay = if pos < 1.0 {
         let ago = (1.0 - pos.to_f64()) * SPAN_S
         let percent = std.f32.clamp(pos, 0.0, 1.0) * 100.0
-        " Replaying ${std.text.fmt_f64_fixed(ago, 1)} seconds ago; last position ${std.text.fmt_f32_fixed(percent, 0)} percent."
+        let scroll = if a.echo_latched { " Scroll sideways to scrub." } else { "" }
+        " Replaying ${std.text.fmt_f64_fixed(ago, 1)} seconds ago; last position ${std.text.fmt_f32_fixed(percent, 0)} percent.$scroll"
     } else { "" }
     let paused = if a.paused_fall { " A paused waterfall is independent; history continues." } else { "" }
     "Audio and signal history: 8 seconds of replay and scrub$short.$replay Choose Live for newest.$paused"

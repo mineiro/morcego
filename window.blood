@@ -246,7 +246,7 @@ priv fn action(p: morcego.screen.Pane, c: morcego.dock.Cmd, width: f32) -> morce
         .ToggleInspector => .Inspect, .ToggleKnobs => .Knobs, .TogglePause => .PauseFall,
         .ZoomIn => .Zoom { x: 0.5, w: 1.0, by: -60.0 },
         .ZoomOut => .Zoom { x: 0.5, w: 1.0, by: 60.0 },
-        .ActualSpan => .Zoom { x: 0.5, w: 1.0, by: 2500.0 },
+        .ActualSpan => .FitView,
         .ThemeSystem => .Preference { key: "system" },
         .ThemeDark => .Preference { key: "dark" },
         .ThemeLight => .Preference { key: "light" },
@@ -302,6 +302,9 @@ pub fn run(place: morcego.helper.Place, o: Options) needs { Local, morcego.speak
     defer sh.close()
     morcego.dock.DockSys.open()
     morcego.dock.DockSys.window_log(sh.host_handle(), std.bytes.of_str(place.dir))
+    morcego.dock.DockSys.gestures(sh.host_handle())
+    defer morcego.dock.DockSys.gestures(0)
+    let scroll = morcego.screen.Scroll.new()
     if o.screenshot.is_none() && morcego.dock.in_bar(place) { to_bar(mut p.app, o.resting || o.demo || o.sky || o.station_hz.is_some()) }
     let w = ui.Scene.open<morcego.app.Msg>(256, wide, tall)
     let easel = Easel.new(p.app.look)
@@ -329,15 +332,20 @@ pub fn run(place: morcego.helper.Place, o: Options) needs { Local, morcego.speak
     let undo_title = "Undo"
     let open = true
     let cursor = ui.PointerCursor.Default
+    let grabbing = false
     while open {
         let now = std.sys.Clock.now()
         let seconds = std.f64.min((now - before).to_f64() / 1.0e9, 0.05)
         before = now
         let want_cursor = if p.app.resizes() { ui.PointerCursor.ResizeEW } else { morcego.screen.cursor(p.app) }
+        let drag = p.app.panning.is_some() || (p.app.state.sky && p.app.chart.holding())
+        if grabbing && !drag { morcego.dock.DockSys.grabbing(sh.host_handle(), 0) }
         if want_cursor != cursor {
             cursor = want_cursor
             let _ = sh.set_cursor(cursor)
         }
+        if !grabbing && drag { morcego.dock.DockSys.grabbing(sh.host_handle(), 1) }
+        grabbing = drag
         if now >= comfort_at {
             p.app.calm = morcego.comfort.calm()
             p.app.high_contrast = morcego.comfort.stronger_edges()
@@ -474,6 +482,10 @@ pub fn run(place: morcego.helper.Place, o: Options) needs { Local, morcego.speak
             if e.kind == ui.engine.EV_BLUR { p.app.seeking = false }
             if (e.kind == ui.engine.EV_KEY_UP && (e.a == 'r' || e.a == 'R')) || e.kind == ui.engine.EV_BLUR { p.app.let_go() }
             p.focus = w.focused()
+            if !scroll.route(mut e, p, w) { continue }
+            if open && morcego.screen.gesture(e, mut p, mut w, { x, y, labels =>
+                morcego.dock.DockSys.context(sh.host_handle(), x, y, std.bytes.of_str(labels))
+            }) { continue }
             if open { open = sh.route_event_with(e, mut w, mut p, morcego.screen.draw, morcego.screen.on) }
         }
         if p.app.take_pulse() && p.app.prefs.haptics && !p.app.calm { let _ = sh.haptic(ui.HAPTIC_ALIGNMENT) }

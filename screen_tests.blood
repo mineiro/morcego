@@ -857,7 +857,7 @@ test "a leaves an ear on a station, and shift with a click adds the one under it
     r.type_in("a")
     assert r.pane.app.outbox == [morcego.wire.Request.Ear { station_hz: 98_300_000, on: true }]
     r.pane.app.outbox.clear()
-    let _ = r.pane.app.act(.Also { x: at(97.5), w: W })
+    let _ = r.pane.app.act(.Also { hz: 97_500_000 })
     assert r.pane.app.outbox == [morcego.wire.Request.Ear { station_hz: 97_500_000, on: true }] && r.pane.app.wanted_hz.is_none()
     r.pane.app.outbox.clear()
     let s = morcego.wire.State { playing: true, station_hz: 98_300_000, centre_hz: 98_000_000, listeners: 1, tuned_by: NAME }
@@ -1396,6 +1396,160 @@ priv fn receiver(w: f32, h: f32, inspect: bool = false) -> Rig {
     r.pane.app.outbox.clear()
     r.settle()
     r
+}
+
+priv fn Rig.magnify(mut r: Rig, x: f32, y: f32, scale: u32) {
+    let event = ui.engine.HostEvent { kind: if scale == 0 { SMART_ZOOM } else { PINCH }, mods: scale, a: (x * 16.0).round().to_i32(), b: (y * 16.0).round().to_i32(), t_ns: 0 }
+    assert gesture(event, mut r.pane, mut r.scene, { _, _, _ => assert false; 0 })
+    r.settle()
+}
+
+test "pinch and Smart Zoom anchor to the visible dial and respect covering controls" {
+    for (w, h) in [(640.0f32, 480.0f32), (1180.0, 760.0)] {
+        let r = receiver(w, h, true)
+        let .Some(dial) = r.scene.rect_of(ui.key("frame").child("root").child("stage")) else { assert false; return }
+        let x = dial.x + dial.w / 4.0
+        let y = dial.y + 80.0
+        let v = r.pane.app.view
+        assert canvas(r.pane, r.scene, w - 100.0, y).is_none()
+        assert canvas(r.pane, r.scene, x, 30.0).is_none()
+        r.magnify(x, y, 2_000_000)
+        assert r.pane.app.view.span == v.span / 2.0 && r.pane.app.view.hz(0.25) == v.hz(0.25)
+        r.magnify(x, y, 500_000)
+        assert r.pane.app.view == v
+        let fall = dial.y + dial.h - 20.0
+        r.magnify(x, fall, 0)
+        assert r.pane.app.view.span == v.span / 4.0
+        r.magnify(x, fall, 0)
+        assert r.pane.app.view == v && r.pane.app.outbox.is_empty()
+        r.input(.Key { key: .Char { ch: 'k' }, mods: ui.Mods { cmd: true } })
+        r.magnify(x, y, 2_000_000)
+        assert r.pane.app.view == v && r.scene.focused() == morcego.omni.field_id()
+        r.input(.Key { key: .Escape })
+        r.pane.app.confirm = .Some(.SkyOverRecording)
+        r.settle()
+        r.magnify(x, y, 0)
+        assert r.pane.app.view == v && r.pane.app.confirm.is_some()
+    }
+}
+
+test "secondary click choices belong to the clicked channel and cause no tune on dismissal" {
+    let r = playing()
+    let e = ui.engine.HostEvent { kind: CONTEXT, mods: 0, a: (at(97.52) * 16.0).to_i32(), b: (Y * 16.0).to_i32(), t_ns: 0 }
+    assert gesture(e, mut r.pane, mut r.scene, { _, _, labels =>
+        assert labels == "Tune to 97.5 MHz\nMonitor 97.5 MHz\n\nZoom In\n\nFreeze Waterfall"
+        0
+    })
+    assert r.pane.app.outbox.is_empty()
+    r.input(.Move { x: W / 2.0, y: Y })
+    let ctrl = ui.engine.HostEvent { kind: ui.engine.EV_DOWN, mods: 8, ..e }
+    assert gesture(ctrl, mut r.pane, mut r.scene, { _, _, _ => 2 })
+    assert r.pane.app.outbox == [morcego.wire.Request.Ear { station_hz: 97_500_000, on: true }]
+    r.pane.app.outbox.clear()
+    r.pane.app.pause_fall()
+    r.magnify(W / 2.0, Y, 2_000_000)
+    let fall = ui.engine.HostEvent { b: ((HEAD_H + r.pane.app.layout.spec_h + RULER_H + 32.0) * 16.0).to_i32(), ..e }
+    assert gesture(fall, mut r.pane, mut r.scene, { _, _, labels =>
+        assert labels.contains("Monitor 97.5 MHz") && labels.contains("Resume Waterfall")
+        2
+    })
+    assert r.pane.app.outbox == [morcego.wire.Request.Ear { station_hz: 97_500_000, on: true }]
+}
+
+test "Option-drag pans across rails without tuning, recentering or interpreting a second gesture" {
+    let r = playing()
+    r.magnify(W / 2.0, Y, 2_000_000)
+    let v = r.pane.app.view
+    let e = ui.engine.HostEvent { kind: ui.engine.EV_DOWN, mods: 4, a: (W * 8.0).to_i32(), b: (Y * 16.0).to_i32(), t_ns: 0 }
+    let sh = ui.Window.headless(.Dark)
+    provide { ui.WindowHost } {
+        assert sh.route_event_with(e, mut r.scene, mut r.pane, draw, on)
+        sh.close()
+    }
+    r.settle()
+    assert r.pane.app.panning.is_some()
+    r.magnify(W / 2.0, Y, 0)
+    r.input(.Move { x: W * 0.75, y: Y })
+    r.input(.Up { x: W * 0.75, y: Y })
+    let after = r.pane.app.view
+    assert after.span == v.span && after.lo == v.lo - v.span / 4.0 && after.goal == after.lo
+    assert r.pane.app.panning.is_none() && r.pane.app.outbox.is_empty()
+    let next = ui.Window.headless(.Dark)
+    provide { ui.WindowHost } {
+        assert next.route_event_with(e, mut r.scene, mut r.pane, draw, on)
+        assert r.pane.app.panning.is_some()
+        assert next.route_event_with(ui.engine.HostEvent { kind: ui.engine.EV_BLUR, ..e }, mut r.scene, mut r.pane, draw, on)
+        next.close()
+    }
+    assert r.pane.app.can_navigate() && r.pane.app.view == after && r.pane.app.outbox.is_empty()
+}
+
+test "precise dial scrolling locks the axis until lift and only pans with momentum" {
+    let r = playing()
+    r.input(.Move { x: W / 2.0, y: Y })
+    let s = Scroll.new()
+    let begin = ui.engine.WHEEL_PRECISE | (ui.engine.WHEEL_PHASE_BEGAN << ui.engine.WHEEL_PHASE_SHIFT)
+    let change = ui.engine.WHEEL_PRECISE | (ui.engine.WHEEL_PHASE_CHANGED << ui.engine.WHEEL_PHASE_SHIFT)
+    let coast = ui.engine.WHEEL_PRECISE | (ui.engine.WHEEL_PHASE_CHANGED << ui.engine.WHEEL_MOMENTUM_SHIFT)
+    let e = ui.engine.HostEvent { kind: ui.engine.EV_SCROLL, mods: begin, a: 80, b: 16, t_ns: 0 }
+    assert s.route(mut e, r.pane, r.scene) && e.b == 0 && e.a == 80
+    for mods in [change, coast] {
+        e = ui.engine.HostEvent { mods, a: 8, b: 32, ..e }
+        assert s.route(mut e, r.pane, r.scene) && e.b == 0 && e.a == 8
+    }
+    e = ui.engine.HostEvent { mods: begin, a: 16, b: 96, ..e }
+    assert s.route(mut e, r.pane, r.scene) && e.a == 0 && e.b == 96
+    e.mods = coast
+    assert !s.route(mut e, r.pane, r.scene)
+    r.input(.Move { x: 50.0, y: 12.0 })
+    assert !s.route(mut e, r.pane, r.scene)
+    e.mods = begin
+    assert s.route(mut e, r.pane, r.scene)
+    r.input(.Move { x: W / 2.0, y: Y })
+    e.mods = coast
+    assert !s.route(mut e, r.pane, r.scene)
+    r.input(.Wheel { x: W / 2.0, y: Y, dy: -60.0 })
+    assert r.pane.app.view.span < morcego.band.WIDEST_HZ && r.pane.app.outbox.is_empty()
+}
+
+test "Sky pans with both trackpad axes, pinches around a point and keeps the wheel for zoom" {
+    let r = watching()
+    let (x, y) = (W / 2.0 + r.pane.art.sky_h / 4.0, HEAD_H + r.pane.art.sky_h / 4.0)
+    let home = r.pane.app.chart.home
+    let km = r.pane.app.chart.km
+    r.type_in("h")
+    r.input(.Wheel { x, y, dx: 40.0, dy: 24.0, precise: true })
+    let at = r.pane.app.chart.at
+    assert at.0 < home.0 && at.1 > home.1 && r.pane.app.chart.km == km
+    let fixed = r.pane.app.chart.on_earth(0.25, -0.25)
+    r.magnify(x, y, 2_000_000)
+    let now = r.pane.app.chart.on_screen(fixed)
+    assert (now.0 - 0.25).abs() < 0.00001 && (now.1 + 0.25).abs() < 0.00001 && r.pane.app.chart.km == km / 2.0
+    r.magnify(x, y, 0)
+    assert !r.pane.app.chart.manual()
+    r.input(.Wheel { x, y, dy: -60.0 })
+    assert r.pane.app.chart.manual() && r.pane.app.chart.placing_home && !r.pane.app.chart.unsaved
+    assert r.pane.app.chart.home == home && r.pane.app.outbox.is_empty()
+    let e = ui.engine.HostEvent { kind: CONTEXT, mods: 0, a: (x * 16.0).to_i32(), b: (y * 16.0).to_i32(), t_ns: 0 }
+    assert gesture(e, mut r.pane, mut r.scene, { _, _, labels =>
+        assert labels == "Zoom In\nZoom Out\nFit All Aircraft\n\nCancel Placement"
+        5
+    })
+    assert !r.pane.app.chart.placing_home && r.pane.app.chart.home == home
+}
+
+test "sideways scrolling on history only scrubs an active replay and releases at Live" {
+    let r = receiver(1180.0, 760.0)
+    let .Some(rc) = r.scene.rect_of(ui.key("frame").child("root").child("foot").child("deck").child("history")) else { assert false; return }
+    let (x, y) = (rc.x + rc.w / 2.0, rc.y + rc.h / 2.0)
+    r.input(.Wheel { x, y, dx: -24.0, dy: 0.0, precise: true })
+    assert r.pane.app.outbox.is_empty()
+    r.input(.Down { x, y })
+    r.input(.Up { x, y })
+    r.input(.Wheel { x, y, dx: -rc.w / 4.0, dy: 1.0, precise: true })
+    assert !r.pane.app.seeking && r.pane.app.history_position() == 0.25
+    r.input(.Wheel { x, y, dx: rc.w, dy: 0.0, precise: true })
+    assert !r.pane.app.echo_latched && r.pane.app.outbox[2] is .Live
 }
 
 test "sidebar and docked inspector leave every receiver hit in local coordinates" {

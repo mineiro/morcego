@@ -32,6 +32,7 @@ test "history label reports the last replay position and seconds ago" {
     let label = history_label(a)
     assert label.contains("Replaying 6.0 seconds ago")
     assert label.contains("last position 25 percent")
+    assert label.contains("Scroll sideways to scrub")
     assert label.contains("Live for newest")
     assert !label.contains("short history")
     // Going live clears the replay position.
@@ -44,6 +45,7 @@ test "history label reports the last replay position and seconds ago" {
     let remote = history_label(a)
     assert remote.contains("Replaying 4.0 seconds ago")
     assert remote.contains("last position 50 percent")
+    assert !remote.contains("Scroll sideways")
 }
 
 test "history label calls out short history without losing the full span or Live" {

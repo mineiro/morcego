@@ -98,6 +98,7 @@ pub enum Msg {
     Bands
     Mini
     Seek { fraction: f32 }
+    ScrubBy { fraction: f32 }
     EndSeek
     Omni { msg: morcego.omni.Msg }
     Settings
@@ -152,6 +153,13 @@ pub enum Msg {
     Echo
     Zoom { x: f32, w: f32, by: f32 }
     Slide { by: f32 }
+    /// Option-drag moves the spectrum without asking for another station.
+    Pan { x: f32, w: f32 }
+    /// Direct magnification. Coordinates are fractions of the dial width,
+    /// or map coordinates relative to the middle of Sky.
+    Pinch { x: f64, y: f64, by: f64 }
+    PanMap { dx: f64, dy: f64 }
+    FitView
     Step { by: i64 }
     /// Go to the channel nearest to `hz`.
     Tune { hz: f64 }
@@ -186,7 +194,7 @@ pub enum Msg {
     /// Keep an ear on this station while going elsewhere, or take it back.
     Stay
     /// The same for the station under the pointer, without going there.
-    Also { x: f32, w: f32 }
+    Also { hz: u32 }
     /// Take them all back.
     Alone
     /// Show the knobs, or put them away.
@@ -434,6 +442,7 @@ pub struct App {
     /// How far he is with beating his wings, from being one to becoming many, in seconds.
     priv fuse: f64 = 0.0
     priv held: bool = false
+    pub panning: Option<f32> = .None
     /// Where the pointer is on the waterfall: from 0 to 1 across the view, and down.
     priv spot: Option<(f64, f32)> = .None
     /// The box chosen on the waterfall with Shift, if any.
@@ -629,6 +638,7 @@ pub fn App.lose(mut a: App, why: str) {
     a.turned = .None
     a.rail = .None
     a.dragging = false
+    a.panning = .None
     a.tip = .None
     a.tip_left = 0.0
     a.state.echo = .None
@@ -807,6 +817,7 @@ priv fn App.receive(mut a: App, r: morcego.wire.Reply) {
                 a.received = 0
                 a.seeking = false
                 a.held = false
+                a.panning = .None
                 a.marking = .None
                 a.slicing = false
                 a.slice = .None
@@ -923,7 +934,7 @@ priv fn App.receive(mut a: App, r: morcego.wire.Reply) {
             a.station_hz = state.station_hz
             if a.wanted_hz == .Some(state.station_hz) { a.wanted_hz = .None }
             // Don't pull the ground from under someone dragging.
-            if moved && !a.held && !state.sky {
+            if moved && !a.held && a.panning.is_none() && !state.sky {
                 a.view.follow(state.station_hz, state.centre_hz)
                 // A pan between disjoint plots would label frequencies the radio never visited.
                 if (a.view.goal - a.view.lo).abs() >= a.view.span {
@@ -1263,6 +1274,12 @@ pub fn App.advance(mut a: App, seconds: f64) {
 
 priv fn App.near_channel(a: App, hz: f64) -> u32 { morcego.dial.band(hz).snap_air(hz, a.prefs.fine_air) }
 
+/// The frozen waterfall keeps its own dial, even after the spectrum moves.
+pub fn App.channel_at(a: App, across: f64, waterfall: bool) -> u32 {
+    let view = if waterfall { a.paused_view ?? a.view } else { a.view }
+    a.near_channel(view.hz(across))
+}
+
 /// The box on the waterfall now: the slice chosen, or the one being Shift-dragged.
 pub fn App.selection(a: App) -> Option<Slice> {
     if a.marking is .Some(m) {
@@ -1394,7 +1411,7 @@ pub fn App.act(mut a: App, m: Msg) -> bool {
     if m is .Blur && a.naming.is_some() { return a.act(.Go) }
     // Doing something else means never mind.
     match m {
-        .Call { .. } | .Go | .Flip { .. } | .Point { .. } | .Survey { .. } | .Release | .Away | .Rail { .. } | .Zoom { .. } | .Slide { .. } => {},
+        .Call { .. } | .Go | .Flip { .. } | .Point { .. } | .Survey { .. } | .Release | .Away | .Rail { .. } | .Zoom { .. } | .Slide { .. } | .Pan { .. } | .Pinch { .. } | .PanMap { .. } | .FitView => {},
         _ => if a.naming.is_some() {
             a.naming = .None
             if m is .Forget { return true }
@@ -1468,6 +1485,9 @@ pub fn App.act(mut a: App, m: Msg) -> bool {
         .Seek { fraction } => {
             a.seeking = a.can_seek() && fraction >= 0.0 && fraction <= 1.0
             if a.seeking { a.seek_history(fraction) }
+        },
+        .ScrubBy { fraction } => if a.echo_latched {
+            a.seek_history(std.f32.clamp(a.history_position() + fraction, 0.0, 1.0))
         },
         .EndSeek => {},
         .Omni { .. } => {},
@@ -1571,6 +1591,7 @@ pub fn App.act(mut a: App, m: Msg) -> bool {
             a.squelch_grip = if a.near_squelch(y) { .Hover } else { .None }
         },
         .Release => {
+            if a.panning.is_some() { a.panning = .None; return true }
             a.held = false
             if a.dragging {
                 a.dragging = false
@@ -1586,6 +1607,7 @@ pub fn App.act(mut a: App, m: Msg) -> bool {
         },
         .Away => {
             a.held = false
+            a.panning = .None
             a.squelch_grip = .None
             a.marking = .None
             a.pointed_hz = .None
@@ -1740,8 +1762,19 @@ pub fn App.act(mut a: App, m: Msg) -> bool {
             a.naming = .Some(Naming { hz: a.here_hz(), name: a.book.nickname(a.here_hz()) })
         },
         .Call { name } => if a.naming is .Some(n) { a.naming = .Some(Naming { hz: n.hz, name: name.clone() }) },
-        .Zoom { x, w, by } => if a.state.playing { a.view.zoom((x / w).to_f64(), (by.to_f64() * 0.004).exp(), centre) },
-        .Slide { by } => if a.state.playing { a.view.slide(by.to_f64(), centre) },
+        .Zoom { x, w, by } => if a.can_navigate() { a.view.zoom((x / w).to_f64(), (by.to_f64() * 0.004).exp(), centre) },
+        .Slide { by } => if a.can_navigate() { a.view.slide(by.to_f64(), centre) },
+        .Pan { x, w } => if a.state.playing && w > 0.0 {
+            if a.panning is .Some(last) { a.view.slide(((last - x) / w).to_f64(), centre) }
+            a.panning = .Some(x)
+            a.rail = .None
+            a.squelch_grip = .None
+            a.pointed_hz = .None
+            a.spot = .None
+        },
+        .Pinch { x, by, .. } => if a.can_navigate() { a.view.zoom(x, by, centre) },
+        .FitView => if a.can_navigate() { a.view = morcego.band.View.around(centre) },
+        .PanMap { .. } => {},
         .Step { by } => {
             let band = morcego.dial.of(a.station_hz)
             let grid = band.spacing(a.prefs.fine_air)
@@ -1833,7 +1866,7 @@ pub fn App.act(mut a: App, m: Msg) -> bool {
         },
         .Flip { .. } | .Choose { .. } | .Do { .. } | .Air => {},
         .Stay => a.ear(a.station_hz),
-        .Also { x, w } => a.ear(a.near_channel(a.view.hz((x / w).to_f64()))),
+        .Also { hz } => a.ear(hz),
         .Alone => if a.state.playing && !a.state.ears.is_empty() {
             a.undo.push(.ClearEars { ears: a.state.ears.clone() })
             a.outbox.push(.Alone)
@@ -1935,8 +1968,11 @@ priv fn App.soar(mut a: App, m: Msg) -> bool {
     match m {
         .Step { by } => a.chart.next(by > 0),
         .Leap { up } => a.chart.next(up),
-        .Zoom { by, .. } => a.chart.zoom(0.0, 0.0, (by.to_f64() * 0.004).exp()),
+        .Zoom { by, .. } => if a.can_navigate() { a.chart.zoom(0.0, 0.0, (by.to_f64() * 0.004).exp()) },
         .Scale { x, y, by } => a.chart.zoom(x, y, (by * 0.004).exp()),
+        .Pinch { x, y, by } => a.chart.pinch(x, y, by),
+        .PanMap { dx, dy } => a.chart.pan(dx, dy),
+        .FitView => if a.can_navigate() { a.chart.refit() },
         .Grab { x, y } => a.chart.grab(x, y),
         .Drift { x, y } => a.chart.point(x, y),
         .Away => a.chart.away(),
@@ -2223,6 +2259,11 @@ pub fn App.grip(a: App) -> Option<u8> { if a.stretchable() { a.rail } else { .No
 
 /// Whether a passband rail is being dragged.
 pub fn App.stretching(a: App) -> bool { a.dragging && a.stretchable() }
+
+/// A second gesture must not change the scale under a captured drag.
+pub fn App.can_navigate(a: App) -> bool {
+    a.state.playing && !a.held && !a.dragging && !(a.squelch_grip is .Drag) && a.panning.is_none() && !a.seeking && !(a.state.sky && a.chart.holding())
+}
 
 /// Whether the pointer should be the east-west resize cursor.
 pub fn App.resizes(a: App) -> bool { a.stretchable() && (a.rail.is_some() || a.dragging) }

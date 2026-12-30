@@ -145,8 +145,11 @@ the same choices as the **Band** menu, with each frequency shown below its name.
 | Drag either edge of the passband | Change the channel width; double-click to reset |
 | Drag the squelch line on a voice band | Change the threshold; double-click to reset |
 | Left, right | Step to the next channel |
-| Scroll, or up and down | Zoom |
-| Scroll sideways | Move the view |
+| Pinch or scroll vertically over the spectrum or waterfall | Zoom at the pointer; up and down zoom at the centre |
+| Scroll sideways or Option-drag | Pan a zoomed view without tuning |
+| Smart Zoom | Zoom in at the pointer, or return to the full spectrum |
+| ⌘0 | Show the full spectrum, or fit all aircraft in Sky |
+| Right-click or Control-click | Tune or monitor a channel, zoom, or freeze the waterfall |
 | Type `88.9` or `889`, then Return | Go there |
 | F | Find stations, or hunt for voices; Escape ends it early |
 | ⇧⌘F | Hunt pinned channels in the current voice band |
@@ -166,6 +169,7 @@ the same choices as the **Band** menu, with each frequency shown below its name.
 | Hold R | Hear again what is under the pointer, up to 8 seconds back |
 | Click Replay | Keep replaying; drag in the waterfall to scrub, then click Live or press Escape |
 | Click or drag the history below the waterfall | Replay the displayed station; the right edge returns to live |
+| Scroll sideways over the history during replay | Scrub back or forward |
 | Shift-drag a rectangle in the waterfall | Loop the selection or save it as a WAV |
 | W | Freeze or resume the waterfall while reception continues |
 | Space | Mute or unmute the sound, keeping the dongle open; wake a sleeping receiver |
@@ -180,6 +184,10 @@ the same choices as the **Band** menu, with each frequency shown below its name.
 | I | Announce the receiver status with VoiceOver |
 | ⌥E | Hear the visible spectrum as a short stereo sweep |
 | T | Change the theme: the system's, dark or light |
+
+With **Smart Zoom** enabled in System Settings, double-tap with two fingers
+on the trackpad or with one finger on a Magic Mouse. A sideways flick glides
+to a stop. Vertical zoom stops when you lift your fingers.
 
 The inspector docks when there is room for it beside the receiver and floats
 over smaller windows. Its **Night Log** keeps the latest 120 events in this
@@ -299,7 +307,10 @@ to resume listening.
 | Do | To |
 | --- | --- |
 | Click an aircraft, or left and right | Follow it: who it is, how high and fast, and where to look up |
-| Drag, scroll, or up and down | Move the map, or zoom |
+| Drag or scroll with two fingers | Pan the map |
+| Pinch, turn the mouse wheel, or press up or down | Zoom |
+| Smart Zoom | Zoom in at the pointer or fit all aircraft again |
+| Right-click or Control-click | Zoom, fit all aircraft, or start placing the antenna |
 | F | See them all again |
 | H, then click the map | Place the antenna; Escape cancels placement |
 | P or Space | Go back to the radio |

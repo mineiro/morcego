@@ -1,0 +1,137 @@
+/// AppKit sends magnification and secondary clicks through the window's
+/// event queue. Resolve them against the same frame as a primary click.
+namespace morcego.screen
+
+priv const PINCH: u32 = 0x4D01
+priv const SMART_ZOOM: u32 = 0x4D02
+priv const CONTEXT: u32 = 0x4D03
+
+@derive(Copy)
+priv struct Canvas { sky: bool, x: f32, y: f32, w: f32, h: f32 }
+
+priv fn canvas(p: Pane, scene: ui.Scene<morcego.app.Msg>, x: f32, y: f32) -> Option<Canvas> {
+    let a = p.app
+    if p.omni.open || a.confirm.is_some() || a.library.is_some() || a.more || a.drawer ||
+        a.state.agent_request_id != 0 || !a.can_navigate() { return .None }
+    let sky = a.state.sky
+    let id = ui.key("frame").child("root").child(if sky { "sky" } else { "stage" })
+    // The floating inspector, controls over the waterfall and sidebars
+    // keep their own input, even where the canvas extends underneath.
+    let .Some(hit) = scene.pick(.Control, x, y) else { return .None }
+    if hit.target.owner.key != id.bits { return .None }
+    let .Some(r) = scene.rect_of(id) else { return .None }
+    if r.w <= 0.0 || r.h <= 0.0 { return .None }
+    .Some(Canvas { sky, x: x - r.x, y: y - r.y, w: r.w, h: r.h })
+}
+
+priv fn Canvas.zoom(c: Canvas, by: f64) -> morcego.app.Msg {
+    if c.sky {
+        .Pinch { x: ((c.x - c.w / 2.0) / c.h).to_f64(), y: (c.y / c.h - 0.5).to_f64(), by }
+    } else { .Pinch { x: (c.x / c.w).to_f64(), y: 0.0, by } }
+}
+
+priv fn Canvas.smart(c: Canvas, a: morcego.app.App) -> morcego.app.Msg {
+    let closer = if c.sky { a.chart.manual() } else { a.view.span < morcego.band.WIDEST_HZ }
+    if closer { .FitView } else { c.zoom(0.25) }
+}
+
+priv struct Choices {
+    labels: Vec<str> = []
+    actions: Vec<Option<morcego.app.Msg>> = []
+}
+
+priv fn Choices.add(mut m: Choices, title: str, move action: morcego.app.Msg) {
+    m.labels.push(title.clone())
+    m.actions.push(.Some(move action))
+}
+
+priv fn Choices.divide(mut m: Choices) {
+    m.labels.push("")
+    m.actions.push(.None)
+}
+
+priv fn Canvas.menu(c: Canvas, a: morcego.app.App) -> Choices {
+    let m = Choices {}
+    if !c.sky {
+        let hz = a.channel_at((c.x / c.w).to_f64(), c.y >= a.layout.spec_h + RULER_H)
+        let station = "${morcego.dial.mhz(hz)} MHz"
+        m.add("Tune to $station", .Tune { hz: hz.to_f64() })
+        if !a.state.hunting && !a.state.scanning {
+            m.add(if a.stays(hz) { "Stop Monitoring $station" } else { "Monitor $station" }, .Also { hz })
+        }
+        m.divide()
+    }
+    if c.sky || a.view.span > morcego.band.NARROWEST_HZ { m.add("Zoom In", c.zoom(0.5)) }
+    if c.sky || a.view.span < morcego.band.WIDEST_HZ {
+        m.add("Zoom Out", c.zoom(2.0))
+        m.add(if c.sky { "Fit All Aircraft" } else { "Show Full Spectrum" }, .FitView)
+    }
+    m.divide()
+    if c.sky {
+        m.add(if a.chart.placing_home { "Cancel Placement" } else { "Set Antenna Home…" }, .Perch)
+    } else {
+        m.add(if a.paused_fall { "Resume Waterfall" } else { "Freeze Waterfall" }, .PauseFall)
+    }
+    m
+}
+
+/// Choose by the original click, even when the mouse travels to a menu item.
+pub fn gesture(e: ui.engine.HostEvent, mut p: Pane, mut scene: ui.Scene<morcego.app.Msg>, choose: (f32, f32, str) -> i32) -> bool {
+    let control = e.kind == ui.engine.EV_DOWN && ui.engine.mac_mods(e.mods).ctrl
+    if !control && e.kind != CONTEXT && e.kind != PINCH && e.kind != SMART_ZOOM { return false }
+    let (x, y) = (e.a.to_f32() / 16.0, e.b.to_f32() / 16.0)
+    let .Some(c) = canvas(p, scene, x, y) else { return !control }
+    let action = if e.kind == PINCH {
+        if e.mods == 0 { return true }
+        c.zoom(1.0e6 / e.mods.to_f64())
+    } else if e.kind == SMART_ZOOM { c.smart(p.app) } else {
+        let menu = c.menu(p.app)
+        let index = choose(x, y, std.text.join(menu.labels, "\n"))
+        if index <= 0 || index.to_u64() > menu.actions.len() { return true }
+        let .Some(choice) = menu.actions[index.to_u64() - 1] else { return true }
+        choice.clone()
+    }
+    ui.dispatch_with(mut scene, mut p, move action, draw, on)
+    true
+}
+
+/// A diagonal trackpad stroke on the dial should never alternate between
+/// pan and zoom. Keep the initial axis through coasting, but stop zooming
+/// as soon as fingers lift. Lists and Sky retain both native deltas.
+@derive(Copy)
+pub struct Scroll {
+    priv horizontal: Option<bool> = .None
+    priv target: Option<u64> = .None
+}
+
+pub fn Scroll.new() -> Scroll { Scroll {} }
+
+pub fn Scroll.route(mut s: Scroll, mut e: ui.engine.HostEvent, p: Pane, scene: ui.Scene<morcego.app.Msg>) -> bool {
+    if e.kind == ui.engine.EV_BLUR || e.kind == ui.engine.EV_DOWN || e.kind == CONTEXT || e.kind == PINCH || e.kind == SMART_ZOOM { s = Scroll {} }
+    if e.kind != ui.engine.EV_SCROLL || !ui.engine.wheel_precise(e.mods) { return true }
+    let phase = ui.engine.wheel_phase(e.mods)
+    let coasting = ui.engine.wheel_momentum_phase(e.mods) != .None
+    // Keep momentum out of adjacent controls, especially replay. List
+    // rows can change under the pointer, so only latch the three graphs.
+    let root = ui.key("frame").child("root")
+    let dial = root.child("stage").bits
+    let target: Option<u64> = .None
+    if scene.pick(.Control, scene.eph.pointer_x, scene.eph.pointer_y) is .Some(hit) {
+        let key = hit.target.owner.key
+        if key == dial || key == root.child("sky").bits || key == root.child("foot").child("deck").child("history").bits { target = .Some(key) }
+    }
+    if phase == .Began || phase == .MayBegin || (phase == .None && !coasting) {
+        s = Scroll { target }
+    }
+    if phase == .Cancelled { s = Scroll {}; return target.is_none() }
+    if target != s.target { return false }
+    if target.is_none() { return true }
+    if !p.app.can_navigate() { return false }
+    if target != .Some(dial) { return true }
+    if s.horizontal.is_none() && (e.a != 0 || e.b != 0) { s.horizontal = .Some(e.a.abs() > e.b.abs()) }
+    if s.horizontal == .Some(true) { e.b = 0 } else {
+        if coasting { return false }
+        e.a = 0
+    }
+    e.a != 0 || e.b != 0
+}

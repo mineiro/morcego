@@ -321,6 +321,33 @@ pub fn Chart.away(mut c: Chart) {
     c.pointer = .None
 }
 
+pub fn Chart.holding(c: Chart) -> bool { c.grip.is_some() }
+pub fn Chart.manual(c: Chart) -> bool { c.moved }
+
+/// Precise scrolling already includes the Mac's momentum. Take over at
+/// the visible position, even halfway through an animated Fit All.
+pub fn Chart.pan(mut c: Chart, dx: f64, dy: f64) {
+    if c.holding() || (dx == 0.0 && dy == 0.0) { return }
+    c.at = c.on_earth(dx, dy)
+    c.goal = (c.at, c.km)
+    c.moved = true
+    if c.pointer is .Some((x, y)) { c.point(x, y) }
+}
+
+/// Keep the place under the fingers fixed, including the change in the
+/// map's horizontal scale as its centre moves north or south.
+pub fn Chart.pinch(mut c: Chart, x: f64, y: f64, by: f64) {
+    if c.holding() { return }
+    let at = c.on_earth(x, y)
+    c.km = std.f64.clamp(c.km * by, LEAST_KM, MOST_KM)
+    let lat = std.f64.clamp(at.0 + y * c.km / DEGREE_KM, -85.0, 85.0)
+    let narrow = (lat * std.f64.PI / 180.0).cos()
+    c.at = (lat, wrapped(at.1 - x * c.km / DEGREE_KM / narrow))
+    c.goal = (c.at, c.km)
+    c.moved = true
+    c.point(x, y)
+}
+
 /// Zooms around a place on the screen. Below 1, `by` goes closer.
 pub fn Chart.zoom(mut c: Chart, x: f64, y: f64, by: f64) {
     let ((lat, lon), km) = c.goal

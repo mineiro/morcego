@@ -1,5 +1,6 @@
 // tools/check-icons.sh --dialogs. Exercise AppKit in the disposable test app.
 #import "dialogs_macos.h"
+#import "gestures_macos.h"
 #import "window_log_macos.h"
 #include <stdio.h>
 #include <stdlib.h>
@@ -13,6 +14,48 @@ extern void morcego_dock_bands(float, float, const uint8_t *, uint64_t);
 
 static NSWindow *receiver;
 void *blood_mac_nswindow(uint64_t host) { return host == 1 ? (__bridge void *)receiver : NULL; }
+
+static int clicks;
+uint64_t blood_ui_post_event(uint64_t host, uint64_t kind, uint64_t mods, int64_t a, int64_t b) {
+    CHECK(host == 1 && kind == MorcegoContext && mods == 0 && a == 180 * 16 && b == 210 * 16);
+    ++clicks;
+    return 1;
+}
+
+static void checkContext(BOOL choose) {
+    NSRect before = receiver.frame;
+    NSCursor *original = NSCursor.currentCursor;
+    morcego_grabbing(1, 1);
+    CHECK(NSCursor.currentCursor == NSCursor.closedHandCursor);
+    morcego_grabbing(1, 0);
+    CHECK(NSCursor.currentCursor == original);
+    NSEvent *click = [NSEvent mouseEventWithType:NSEventTypeRightMouseDown
+        location:NSMakePoint(180, receiver.contentView.bounds.size.height - 210)
+        modifierFlags:0 timestamp:NSProcessInfo.processInfo.systemUptime
+        windowNumber:receiver.windowNumber context:nil eventNumber:1 clickCount:1 pressure:1];
+    clicks = 0;
+    [NSApp sendEvent:click];
+    CHECK(clicks == 1);
+    __block BOOL tracked = NO;
+    NSNotificationCenter *center = NSNotificationCenter.defaultCenter;
+    id observer = [center addObserverForName:NSMenuDidBeginTrackingNotification object:nil queue:nil
+                                 usingBlock:^(NSNotification *note) {
+        NSMenu *menu = note.object;
+        if (![menu.title isEqual:@"Morcego"]) return;
+        tracked = YES;
+        CHECK(menu.numberOfItems == 3 && [menu itemAtIndex:1].separatorItem);
+        CHECK([[menu itemAtIndex:2].title isEqual:@"Zoom In"] && [menu itemAtIndex:2].enabled);
+        [NSRunLoop.mainRunLoop performInModes:@[NSEventTrackingRunLoopMode] block:^{
+            if (choose) [menu performActionForItemAtIndex:2];
+            [menu cancelTracking];
+        }];
+    }];
+    const char *items = "Tune to 88.9 MHz\n\nZoom In";
+    int32_t result = morcego_context(1, 180, 210, (const uint8_t *)items, strlen(items));
+    [center removeObserver:observer];
+    CHECK(tracked && result == (choose ? 3 : 0));
+    CHECK(NSEqualRects(before, receiver.frame) && receiver.keyWindow);
+}
 
 static void pump(int line, BOOL (^ready)(void)) {
     NSDate *limit = [NSDate dateWithTimeIntervalSinceNow:3];
@@ -188,6 +231,7 @@ static void checkSheet(int theme, int action) {
     CHECK(!morcego_recording_sheet(1, 1, 1, 1, theme));
     eventsUntil(^BOOL { return receiver.attachedSheet && receiver.attachedSheet.keyWindow; });
     NSWindow *sheet = receiver.attachedSheet;
+    CHECK(!morcego_context(1, 180, 210, (const uint8_t *)"Zoom In", 7));
     NSMenu *app = NSApp.mainMenu.itemArray.firstObject.submenu;
     [app update];
     CHECK([app itemWithTitle:@"Settings…"] && ![app itemWithTitle:@"Settings…"].enabled);
@@ -227,10 +271,12 @@ void check_dialogs(void) {
     [NSApp activateIgnoringOtherApps:YES];
     eventsUntil(^BOOL { return receiver.keyWindow && receiver.mainWindow; });
     checkWindowLog();
+    morcego_gestures(1);
     for (int pass = 0; pass < 4; ++pass) {
         int theme = 1 + pass % 2;
         [receiver setContentSize:pass < 2 ? NSMakeSize(640, 480) : NSMakeSize(1180, 760)];
         checkSettings(theme);
+        checkContext(theme == 1);
         checkBands(theme == 1);
         checkPinnedHunt();
         morcego_dock_scope(0, 0, 0);
@@ -242,6 +288,8 @@ void check_dialogs(void) {
         [file update];
         CHECK([file itemWithTitle:@"Play Demo Air"].enabled);
     }
+    morcego_gestures(0);
     [receiver close];
+    puts("ok: native secondary click, menu selection, dismissal, focus and sheet exclusion");
     puts("ok: native Settings, Band popup, pinned Hunt shortcut, recording sheet and focus at both sizes in light and dark");
 }
