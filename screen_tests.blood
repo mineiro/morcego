@@ -337,6 +337,31 @@ test "t goes through the themes, starting with the one that isn't on" {
     }
 }
 
+test "the palette offers pinned hunts only when available and reads a single channel once" {
+    let r = receiver(640.0, 480.0, true)
+    let s = morcego.wire.State { playing: true, demo: true, station_hz: 121_500_000, centre_hz: 121_200_000, hunt_pins: .Some(0), tuned_by: NAME }
+    r.pane.app.hear(.State { state: s.clone() })
+    r.pane.refresh_palette()
+    assert morcego.omni.search("hunt pinned", r.pane.app.book, r.pane.omni.context).is_empty()
+    r.pane.app.book.knots = [118_700_000, 88_900_000]
+    r.pane.refresh_palette()
+    let hits = morcego.omni.search("hunt pinned", r.pane.app.book, r.pane.omni.context)
+    assert hits.len() == 1 && hits[0].label() == "Hunt Pinned Channels"
+    run_hit(mut r.pane.app, hits[0])
+    assert r.pane.app.outbox == [.Hunt { on: true, pinned_hz: .Some([118_700_000]) }]
+    s.hunt_pins = .Some(1)
+    s.hunting = true
+    s.scanning = true
+    s.hunt_progress = .Some(morcego.hunt.Progress { sweep: 2, step: 1, steps: 1, from_hz: 118_700_000, to_hz: 118_700_000, threshold_db: 8,
+        previous: .Some(morcego.hunt.Tally { checked: 1 }) })
+    r.pane.app.hear(.State { state: s })
+    r.settle()
+    assert r.pane.app.identity() == "1 pin · Sweep 2 · 1/1" && r.pane.app.state_line() == "118.7 MHz"
+    let words = morcego.a11y.status_speech(r.pane.app)
+    assert words.contains("Pinned channels: 1") && words.contains("118.7 megahertz") && !words.contains("118.7 to")
+    assert !r.pane.app.can_hunt_pins()
+}
+
 test "the inspector follows a hunt without moving the receiver or taking focus" {
     for (w, h) in [(640.0f32, 480.0f32), (1180.0, 760.0)] {
         let r = receiver(w, h, true)

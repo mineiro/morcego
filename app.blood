@@ -133,6 +133,8 @@ pub enum Msg {
     Leap { up: bool }
     /// Find stations, or hunt for voices.
     Find
+    /// Hunt just the pinned channels on the current voice band.
+    HuntPinned
     /// Go to the band above, or below, going round at the ends.
     Cross { up: bool }
     Knot
@@ -611,6 +613,8 @@ pub fn App.lose(mut a: App, why: str) {
     a.state.playing = false
     a.state.voice = .None
     a.state.hunt_progress = .None
+    a.state.hunt_pins = .None
+    a.state.hunt_id = .None
     a.state.scanning = false
     a.state.hunting = false
     a.reached_hz = .None
@@ -1695,6 +1699,15 @@ pub fn App.act(mut a: App, m: Msg) -> bool {
             else if morcego.dial.of(a.station_hz).speaks() { a.hunt() }
             else if !a.state.scanning { a.outbox.push(.Scan) }
         },
+        .HuntPinned => if a.can_start_pinned() {
+            let pins = morcego.hunt.pins(morcego.dial.of(a.station_hz), a.prefs.fine_air, a.book.knots)
+            let why = a.state.pin_problem(pins)
+            a.trouble = ""
+            if !why.is_empty() { a.tell(why) } else {
+                a.notice = ""
+                a.hunt(.Some(move pins))
+            }
+        },
         .Cross { up } => {
             let to = morcego.dial.of(a.wanted_hz ?? a.station_hz).next(up)
             let known = a.last_in(to)
@@ -2366,14 +2379,27 @@ pub fn App.card(a: App) -> Option<morcego.keys.Card> {
     let spot = "${mhz(a.here_hz())} MHz"
     let playing = !a.state.silenced()
     let message = if a.state.scanning { "" } else if a.state.echo.is_some() { "Replay" } else { a.state.card.message }
-    let title = if a.state.scanning { if a.state.hunting { "Hunting for voices" } else { "Finding stations" } } else if name.is_empty() { spot.clone() } else { "$name, $spot" }
+    let title = if a.state.scanning {
+        if a.state.pinned_hunt() { "Hunting ${a.state.pin_count()}" } else if a.state.hunting { "Hunting for voices" } else { "Finding stations" }
+    } else if name.is_empty() { spot.clone() } else { "$name, $spot" }
     .Some(morcego.keys.Card { title: if a.state.demo { "Demo · $title" } else { title }, by: if message.is_empty() { "Morcego" } else { message.clone() }, playing })
 }
 
+priv fn App.can_start_pinned(a: App) -> bool {
+    a.state.playing && !a.state.sky && a.has_squelch() && a.state.showing.is_none() &&
+        (!a.state.scanning || a.state.hunting) && !a.state.pinned_hunt()
+}
+
+pub fn App.can_hunt_pins(a: App) -> bool {
+    if !a.can_start_pinned() || a.state.hunt_pins.is_none() { return false }
+    let band = morcego.dial.of(a.station_hz)
+    a.book.knots.any({ hz => morcego.hunt.on_grid(band, a.prefs.fine_air, hz) })
+}
+
 /// Hunts for voices, out loud.
-priv fn App.hunt(mut a: App) {
+priv fn App.hunt(mut a: App, pinned_hz: Option<Vec<u32>> = .None) {
     if a.state.muted { a.outbox.push(.Mute { on: false }) }
-    a.outbox.push(.Hunt { on: true, fine_air: a.prefs.fine_air })
+    a.outbox.push(.Hunt { on: true, fine_air: a.prefs.fine_air, pinned_hz: pinned_hz.clone() })
 }
 
 /// The strongest FM station known.
@@ -2397,7 +2423,8 @@ pub fn App.caption(a: App) -> str {
     if a.naming is .Some(n) { return a.question(n) }
     if a.state.hunt_progress is .Some(p) {
         let source = if a.state.demo { "Demo Air · " } else { "" }
-        return "$source${p.position()} · ${p.range()}"
+        let pins = if a.state.pinned_hunt() { "${a.state.pin_count()} · " } else { "" }
+        return "$source$pins${p.position()} · ${p.range()}"
     }
     if a.state.demo {
         return if a.dongle_ready() { "demo air. RTL-SDR detected; switch to live air when ready." } else { "demo air. simulated signal, not live radio." }
@@ -2446,8 +2473,15 @@ pub fn App.clipped(a: App) -> bool { a.state.overloaded || a.state.clipped > CLI
 pub fn App.identity(a: App) -> str {
     if a.state.sky { return "1090 MHz ADS-B Sky" }
     if a.state.showing is .Some(s) { return s.reel.name() }
-    if a.state.hunt_progress is .Some(p) { return "Hunt · ${p.position()}" }
+    if a.state.hunt_progress is .Some(p) {
+        let scope = if a.state.pinned_hunt() { a.state.pin_count() } else { "Hunt" }
+        return "$scope · ${p.position()}"
+    }
     let name = a.here_name()
+    if a.state.pinned_hunt() {
+        let station = if name.is_empty() { "${mhz(a.here_hz())} MHz" } else { name }
+        return "${a.state.pin_count()} · $station"
+    }
     let text = if a.state.echo.is_none() { a.state.card.message.clone() } else { "" }
     if !name.is_empty() && !text.is_empty() { return "$name · $text" }
     if !name.is_empty() { return name }

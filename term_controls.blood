@@ -160,6 +160,7 @@ priv fn Commands.open(t: Term) -> Commands {
         items.push(('b', "b", "Next band"))
         items.push(('B', "Shift-B", "Previous band"))
         items.push(('f', "f", "Find stations / hunt voices"))
+        if a.can_hunt_pins() { items.push(('F', "Shift-F", "Hunt pinned channels")) }
         items.push(('a', "a", "Listen to this station too / release"))
         items.push(('A', "Shift-A", "Listen only to this station"))
         items.push(('g', "g", "Receiver knobs"))
@@ -225,6 +226,8 @@ priv fn term_choose(mut t: Term, code: u32, held: bool) -> bool {
     if code == terminal.KEY_ENTER && t.menu_visible && !held && !list.is_empty() {
         let key = m.items[list[m.pick]].0
         if key >= morcego.dial.FM_LOW_HZ { return t.app.act(.Tune { hz: key.to_f64() }) }
+        // A different listener may have switched to FM while search was open.
+        if key == 'F' { return t.app.act(.HuntPinned) }
         return term_dispatch(mut t, .Key { code: key, key, mods: 0, kind: terminal.KEY_PRESS }, 0, false)
     }
     if !list.is_empty() && code == terminal.KEY_DOWN { m.pick = (m.pick + 1) % list.len() }

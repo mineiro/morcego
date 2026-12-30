@@ -292,7 +292,10 @@ priv fn Term.status(t: Term, mut g: terminal.Grid) {
     let play_key = if a.state.echo.is_some() { "live" } else { "replay" }
     let save_key = if a.state.taping.is_some() { "stop" } else { "rec" }
     let keys = if sky { "p radio   / find   ? keys   q quit" }
-        else if a.state.hunting && a.state.scanning && w >= 60 { "f stop hunt   Space ${if a.state.muted { "listen" } else { "mute" }}   p sky   ? keys   q quit" }
+        else if a.state.hunting && a.state.scanning && w >= 60 {
+            let pins = if a.can_hunt_pins() { "F pins  " } else { "" }
+            "f stop hunt  ${pins}Space ${if a.state.muted { "listen" } else { "mute" }}  p sky  ? keys  q quit"
+        }
         else if w < 60 { "? keys   q quit" }
         else if w < 84 { "r $play_key  l loop  s $save_key  w $hold_key  / find  p sky  q quit" }
         else { "r $play_key   l loop   s $save_key   w $hold_key   Space mute   p sky   / find   ? keys   q quit" }
@@ -675,7 +678,7 @@ priv fn term_dispatch(mut t: Term, ev: terminal.Event, now: u64, releases: bool)
             else if code == terminal.KEY_ESCAPE { .Forget }
             else if (code >= '0' && code <= '9') || code == '.' { .Type { c: code.to_u8() } }
             else if code == ' ' { .Mute }
-            else if code == 'f' || code == 'F' { .Find }
+            else if code == 'f' || code == 'F' { if (shift || code == 'F') && t.app.has_squelch() && !t.app.state.sky { .HuntPinned } else { .Find } }
             else if code == 'b' || code == 'B' { .Cross { up: !shift && code == 'b' } }
             else if code == 'k' || code == 'K' { .Knot }
             else if code == 'p' || code == 'P' { .Sky }

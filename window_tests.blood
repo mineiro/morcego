@@ -1,5 +1,56 @@
 namespace morcego.window
 
+test "a resting window can hunt saved pins as soon as it joins the receiver" {
+    provide { std.sys.MemFs } {
+        let place = morcego.helper.Place { dir: "/receiver" }
+        std.sys.Fs.make_dir_all(place.dir)?
+        std.sys.write_text("/receiver/last-station", "121500000\n")?
+        std.sys.write_text("/receiver/stations.json", r#"{"knots":[119100000,118700000,118008333,94500000]}"#)?
+        let p = morcego.screen.Pane { app: morcego.seat.open(place, morcego.screen.NAME, .None) }
+        p.app.inspector = true
+        p.app.rest()
+        p.app.outbox.clear()
+        let waiting = menu(p.app, 640.0)
+        assert !waiting.can_hunt_pins
+        let reply = std.json.decode<morcego.wire.Reply>(r#"{"is":"state","state":{"playing":true,"muted":true,"station_hz":121500000,"centre_hz":121200000,"hunt_pins":0,"tuned_by":"test","listeners":1}}"#)?
+        p.app.hear(reply)
+        for (width, height) in [(640.0f32, 480.0f32), (1180.0, 760.0)] {
+            let ready = menu(p.app, width)
+            assert ready != waiting && ready.can_hunt_pins && ready.scope.allows(.HuntPinned)
+            let scene = ui.Scene.open<morcego.app.Msg>(256, width, height)
+            let msg = action(p, .HuntPinned, width)
+            ui.dispatch_with(mut scene, mut p, move msg, morcego.screen.draw, morcego.screen.on)
+            assert p.app.outbox == [.Mute { on: false }, .Hunt { on: true, pinned_hz: .Some([118_700_000, 119_100_000]) }]
+            p.app.outbox.clear()
+        }
+    }
+}
+
+test "Hunt Pinned Channels follows the current grid and respects sheets and old helpers" {
+    let p = morcego.screen.Pane { app: morcego.app.App.new("window", .Some(121_500_000)) }
+    p.app.outbox.clear()
+    p.app.state.playing = true
+    p.app.state.muted = true
+    p.app.book.knots = [88_900_000, 118_008_333]
+    assert !menu(p.app, 640.0).can_hunt_pins
+    assert action(p, .HuntPinned, 640.0) == .HuntPinned
+    assert p.app.act(.HuntPinned) && p.app.outbox.is_empty() && p.app.notice.contains("Restart")
+    p.app.state.hunt_pins = .Some(0)
+    assert !menu(p.app, 640.0).can_hunt_pins
+    assert p.app.act(.HuntPinned) && p.app.outbox.is_empty() && p.app.notice.contains("Pin a channel")
+    p.app.prefs.fine_air = true
+    assert menu(p.app, 640.0).can_hunt_pins && !menu_scope(p.app, true).allows(.HuntPinned)
+    p.app.confirm = .Some(.SkyOverRecording)
+    assert !menu_scope(p.app, false).allows(.HuntPinned) && p.app.act(.HuntPinned) && p.app.outbox.is_empty()
+    p.app.confirm = .None
+    p.app.state.sky = true
+    assert !menu(p.app, 1180.0).can_hunt_pins
+    p.app.state.sky = false
+    assert p.app.act(.HuntPinned)
+    p.app.book.knots.clear()
+    assert p.app.outbox == [.Mute { on: false }, .Hunt { on: true, fine_air: true, pinned_hz: .Some([118_008_333]) }]
+}
+
 test "the toolbar and the Band menu tune to the same last or home frequency" {
     let p = morcego.screen.Pane { app: morcego.app.App.new("window", .Some(98_300_000)) }
     assert action(p, .BandAir, 640.0) == .Tune { hz: 121_500_000.0 }

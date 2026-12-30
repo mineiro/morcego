@@ -15,6 +15,7 @@ pub struct Context {
     pub inspector: bool = false
     pub voice: bool = false
     pub hunting: bool = false
+    pub can_hunt_pins: bool = false
     pub scanning: bool = false
     pub raw: bool = false
     pub fine_air: bool = false
@@ -27,6 +28,7 @@ pub enum Command {
     WatchSky
     /// Find stations in the band in view, or hunt for voices.
     FindStations
+    HuntPinned
     /// Open the recordings library.
     OpenLibrary
     /// Open the settings.
@@ -44,9 +46,10 @@ pub enum Command {
 }
 
 /// The commands in the order they show with nothing typed.
-pub const COMMANDS: [Command; 9] = [
+pub const COMMANDS: [Command; 10] = [
     Command.WatchSky,
     Command.FindStations,
+    Command.HuntPinned,
     Command.OpenLibrary,
     Command.Settings,
     Command.PauseWaterfall,
@@ -61,6 +64,7 @@ pub fn Command.label(c: Command, ctx: Context = Context {}) -> str {
     match c {
         .WatchSky => if ctx.sky { "Return to Radio" } else { "Watch Sky" },
         .FindStations => if ctx.sky { "Refit All Aircraft" } else if ctx.hunting { "Stop Hunting" } else if ctx.voice { "Hunt Voices" } else { "Find Stations" },
+        .HuntPinned => "Hunt Pinned Channels",
         .OpenLibrary => "Open Recording…",
         .Settings => "Settings",
         .PauseWaterfall => if ctx.paused { "Resume Waterfall" } else { "Pause Waterfall" },
@@ -75,6 +79,7 @@ priv fn Command.available(c: Command, ctx: Context) -> bool {
     match c {
         .PauseWaterfall | .EchoSweep => !ctx.sky && !ctx.asleep,
         .FindStations => ctx.sky || (!ctx.asleep && !ctx.raw && (!ctx.scanning || ctx.hunting)),
+        .HuntPinned => ctx.can_hunt_pins,
         _ => true,
     }
 }

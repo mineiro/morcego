@@ -24,7 +24,7 @@ pub extern service DockSys {
     priv fn bands(x: f32, y: f32, subtitles: [u8]) = "morcego_dock_bands";
     priv fn scope(receiver: i32, jump: i32, sidebar: i32) = "morcego_dock_scope";
     /// The live state the main menu checks and enables.
-    priv fn sync(band: i32, sky: i32, muted: i32, asleep: i32, taping: i32, keeping: i32, paused: i32, inspector: i32, demo: i32, can_undo: i32, theme: i32, raw: i32, hunting: i32, scanning: i32, replaying: i32, sidebar: i32, controls: i32, pinned: i32) = "morcego_dock_sync";
+    priv fn sync(band: i32, sky: i32, muted: i32, asleep: i32, taping: i32, keeping: i32, paused: i32, inspector: i32, demo: i32, can_undo: i32, theme: i32, raw: i32, hunting: i32, scanning: i32, replaying: i32, sidebar: i32, controls: i32, pinned: i32, can_hunt_pins: i32) = "morcego_dock_sync";
 }
 
 pub fn document() -> str needs { DockSys } { DockSys.document().to_str() ?? "" }
@@ -94,6 +94,7 @@ pub const CMD_FIND: i32 = 42;
 pub const CMD_KNOT: i32 = 43;
 pub const CMD_REPLAY: i32 = 44;
 pub const CMD_ECHO_SWEEP: i32 = 45;
+pub const CMD_HUNT_PINNED: i32 = 46;
 pub const CMD_BAND_FM: i32 = 50;
 pub const CMD_BAND_AIR: i32 = 51;
 pub const CMD_BAND_HAM: i32 = 52;
@@ -132,6 +133,7 @@ pub enum Cmd {
     Mute
     Sleep
     Find
+    HuntPinned
     Knot
     Replay
     EchoSweep
@@ -179,6 +181,7 @@ priv fn named(code: i32) -> Option<Cmd> {
         43 => .Some(.Knot),
         44 => .Some(.Replay),
         45 => .Some(.EchoSweep),
+        46 => .Some(.HuntPinned),
         50 => .Some(.BandFm),
         51 => .Some(.BandAir),
         52 => .Some(.BandHam),
@@ -236,6 +239,7 @@ pub struct MenuState {
     pub sidebar: bool = false
     pub controls: bool = false
     pub pinned: bool = false
+    pub can_hunt_pins: bool = false
     pub demo: bool
     pub can_undo: bool
     pub theme: morcego.app.Theme
@@ -276,7 +280,7 @@ pub fn sync(s: MenuState) needs { DockSys } {
     DockSys.sync(band_number(s.band), flag(s.sky), flag(s.muted), flag(s.asleep),
         flag(s.taping), flag(s.keeping), flag(s.paused), flag(s.inspector), flag(s.demo),
         flag(s.can_undo), theme_number(s.theme), flag(s.raw), flag(s.hunting), flag(s.scanning), flag(s.replaying), flag(s.sidebar),
-        flag(s.controls), flag(s.pinned))
+        flag(s.controls), flag(s.pinned), flag(s.can_hunt_pins))
 }
 
 /// Runs this program again as something else, in a process of its own.

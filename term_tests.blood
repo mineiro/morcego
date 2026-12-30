@@ -50,6 +50,24 @@ test "keys tune, mute and quit" {
     assert r.send("x") && !r.send("q") && !r.send("\u{3}")
 }
 
+test "terminal Shift-F hunts a snapshot of this band's pins with legacy or enhanced keys" {
+    let r = rig(60, 20, false)
+    r.t.app.hear(.State { state: morcego.wire.State { playing: true, station_hz: 121_500_000, centre_hz: 121_200_000, hunt_pins: .Some(0) } })
+    r.t.app.book.knots = [119_100_000, 88_900_000, 118_700_000]
+    let expected = morcego.wire.Request.Hunt { on: true, pinned_hz: .Some([118_700_000, 119_100_000]) }
+    assert r.send("F") && r.asked() == [expected.clone()]
+    assert r.send("\u{1b}[102;2u", true) && r.asked() == [expected.clone()]
+    assert r.send("/hunt pinned") && r.send("\r") && r.asked() == [expected]
+    assert r.send("f") && r.asked() == [.Hunt { on: true }]
+    r.t.app.state.keeping = .Some(morcego.wire.Keeping { bytes: 4096, by: NAME })
+    r.t.app.state.muted = true
+    assert r.send("F") && r.t.pending.is_some() && r.asked().is_empty()
+    assert r.send("\u{1b}[27u") && r.t.pending.is_none() && r.asked().is_empty()
+    assert r.send("/hunt pinned")
+    r.t.app.hear(.State { state: morcego.wire.State { playing: true, station_hz: 98_300_000, centre_hz: 98_000_000, hunt_pins: .Some(0) } })
+    assert r.send("\r") && r.asked().is_empty()
+}
+
 test "terminal Shift-X clears avoided stations with legacy or enhanced keys" {
     let r = rig(100, 36)
     r.t.app.state.avoided = [121_500_000]

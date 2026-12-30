@@ -41,6 +41,23 @@ priv fn Rig.confirm(mut r: Rig, station_hz: u32, centre_hz: u32, tuned_by: str =
     r.settle()
 }
 
+test "the panel follows a pinned hunt from the sweep through the reply" {
+    let r = rig()
+    r.confirm(118_700_000, 118_400_000)
+    r.panel.app.state.hunting = true
+    r.panel.app.state.scanning = true
+    r.panel.app.state.hunt_pins = .Some(2)
+    r.panel.app.state.hunt_progress = .Some(morcego.hunt.Progress { sweep: 3, step: 1, steps: 1, from_hz: 118_700_000, to_hz: 119_100_000, threshold_db: 8 })
+    r.settle()
+    assert r.panel.caption() == ("2 pins · aircraft", "Sweep 3 · 1/1")
+    r.panel.app.state.scanning = false
+    r.panel.app.state.hunt_progress = .None
+    r.panel.app.state.quiet = true
+    r.settle()
+    assert r.panel.caption().1 == "Waiting · 2 pins"
+    assert r.panel.app.identity() == "2 pins · 118.7 MHz"
+}
+
 /// The radio reports there is no dongle at all.
 priv fn Rig.unplug(mut r: Rig) {
     r.panel.app.hear(.State { state: morcego.wire.State { playing: false, trouble: .Some("no RTL-SDR dongle found"), missing: true } })

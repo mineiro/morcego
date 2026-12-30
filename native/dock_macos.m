@@ -41,6 +41,7 @@ enum {
     MorcegoCmdKnot = 43,
     MorcegoCmdReplay = 44,
     MorcegoCmdEchoSweep = 45,
+    MorcegoCmdHuntPinned = 46,
 
     MorcegoCmdBandFm = 50,
     MorcegoCmdBandAir = 51,
@@ -87,6 +88,7 @@ enum { MorcegoCmdSlots = 64 };
 @property BOOL canUndo;
 @property BOOL raw;
 @property BOOL hunting;
+@property BOOL canHuntPins;
 @property BOOL scanning;
 @property BOOL replaying;
 @property BOOL restricted;
@@ -195,6 +197,8 @@ static void attachMenu(NSMenu *bar, NSString *title, NSMenu *submenu) {
             return self.keeping || (!self.sky && !self.asleep && !self.raw && !self.scanning);
         case MorcegoCmdFind:
             return !self.sky && !self.asleep && !self.raw && (!self.scanning || self.hunting);
+        case MorcegoCmdHuntPinned:
+            return self.canHuntPins;
         case MorcegoCmdReplay:
             return !self.sky && !self.asleep && !self.scanning;
         case MorcegoCmdKnot:
@@ -370,6 +374,7 @@ static void attachMenu(NSMenu *bar, NSString *title, NSMenu *submenu) {
     [self commandIn:radioMenu title:@"Sleep & Release Dongle" tag:MorcegoCmdSleep key:@"" mods:0];
     [radioMenu addItem:NSMenuItem.separatorItem];
     [self commandIn:radioMenu title:@"Find Stations / Hunt Voices" tag:MorcegoCmdFind key:@"" mods:0];
+    [self commandIn:radioMenu title:@"Hunt Pinned Channels" tag:MorcegoCmdHuntPinned key:@"F" mods:NSEventModifierFlagCommand | NSEventModifierFlagShift];
     [self commandIn:radioMenu title:@"Pin Station" tag:MorcegoCmdKnot key:@"" mods:0];
     [self commandIn:radioMenu title:@"Replay / Return to Live" tag:MorcegoCmdReplay key:@"" mods:0];
     [self commandIn:radioMenu title:@"Echo Sweep" tag:MorcegoCmdEchoSweep key:@"e" mods:NSEventModifierFlagOption];
@@ -565,7 +570,7 @@ void morcego_dock_scope(int32_t receiver, int32_t jump, int32_t sidebar) {
 void morcego_dock_sync(int32_t band, int32_t sky, int32_t muted, int32_t asleep,
                        int32_t taping, int32_t keeping, int32_t paused, int32_t inspector, int32_t demo,
                        int32_t can_undo, int32_t theme, int32_t raw, int32_t hunting, int32_t scanning, int32_t replaying, int32_t sidebar,
-                       int32_t controls, int32_t pinned) {
+                       int32_t controls, int32_t pinned, int32_t canHuntPins) {
     @autoreleasepool {
         MorcegoDock *d = dock;
         if (!d) return;
@@ -583,6 +588,7 @@ void morcego_dock_sync(int32_t band, int32_t sky, int32_t muted, int32_t asleep,
         d.sidebar = sidebar != 0;
         d.controls = controls != 0;
         d.pinned = pinned != 0;
+        d.canHuntPins = canHuntPins != 0;
         d.demo = demo != 0;
         d.canUndo = can_undo != 0;
         d.raw = raw != 0;

@@ -199,6 +199,7 @@ pub fn status_speech(a: morcego.app.App) -> str {
     let source = if a.state.demo { "Demo Air. " } else { "" }
     let owner = a.ownership()
     let intro = if owner.is_empty() { source } else { "$source$owner. " }
+    if a.state.pinned_hunt() { intro.push("Pinned channels: ${a.state.hunt_pins ?? 0}. ") }
     let correction = a.state.calibration().replace(" ppm", " parts per million")
     let tail = if correction.is_empty() { "" } else { " $correction." }
     if a.state.sky {
@@ -214,7 +215,8 @@ pub fn status_speech(a: morcego.app.App) -> str {
     if a.state.hunt_progress is .Some(p) {
         let mute = if a.state.muted { "Muted. " } else { "" }
         let band = morcego.dial.of(p.from_hz).name()
-        return "$intro${mute}Hunting ${band}. Sweep ${p.sweep}, step ${p.step} of ${p.steps}. ${morcego.app.mhz(p.from_hz)} to ${morcego.app.mhz(p.to_hz)} megahertz. ${p.summary()}$tail"
+        let range = if p.from_hz == p.to_hz { morcego.app.mhz(p.from_hz) } else { "${morcego.app.mhz(p.from_hz)} to ${morcego.app.mhz(p.to_hz)}" }
+        return "$intro${mute}Hunting ${band}. Sweep ${p.sweep}, step ${p.step} of ${p.steps}. $range megahertz. ${p.summary()}$tail"
     }
     let hz = a.here_hz()
     let band = morcego.dial.of(hz)

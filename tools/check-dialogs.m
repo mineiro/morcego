@@ -7,6 +7,8 @@
 #define CHECK(c) do { if (!(c)) { fprintf(stderr, "dialog check failed at line %d: %s\n", __LINE__, #c); exit(1); } } while (0)
 extern int32_t morcego_dock_cmd(void);
 extern void morcego_dock_scope(int32_t, int32_t, int32_t);
+extern void morcego_dock_sync(int32_t, int32_t, int32_t, int32_t, int32_t, int32_t, int32_t, int32_t, int32_t,
+                              int32_t, int32_t, int32_t, int32_t, int32_t, int32_t, int32_t, int32_t, int32_t, int32_t);
 extern void morcego_dock_bands(float, float, const uint8_t *, uint64_t);
 
 static NSWindow *receiver;
@@ -113,6 +115,27 @@ static void checkBands(BOOL choose) {
     CHECK(receiver.keyWindow);
 }
 
+static void checkPinnedHunt(void) {
+    NSMenu *radio = [NSApp.mainMenu itemWithTitle:@"Radio"].submenu;
+    NSMenuItem *hunt = [radio itemWithTitle:@"Hunt Pinned Channels"];
+    NSEvent *shortcut = key(receiver, @"F", 3, NSEventModifierFlagCommand | NSEventModifierFlagShift);
+    NSRect before = receiver.frame;
+    for (int enabled = 0; enabled <= 1; ++enabled) {
+        morcego_dock_sync(1, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, enabled);
+        [radio update];
+        CHECK(hunt && hunt.enabled == enabled);
+        BOOL handled = [NSApp.mainMenu performKeyEquivalent:shortcut];
+        CHECK(!enabled || handled);
+        CHECK(morcego_dock_cmd() == (enabled ? 46 : 0) && !morcego_dock_cmd());
+    }
+    morcego_dock_scope(0, 0, 0);
+    [radio update];
+    [NSApp.mainMenu performKeyEquivalent:shortcut];
+    CHECK(!hunt.enabled && !morcego_dock_cmd());
+    CHECK(NSEqualRects(before, receiver.frame) && receiver.keyWindow);
+    morcego_dock_scope(1, 1, 1);
+}
+
 static void checkSettings(int theme) {
     morcego_settings_sync(1, theme, 1, 0, 1, 0, 75, 1);
     eventsUntil(^BOOL { return [NSApp.keyWindow.title isEqual:@"Settings"]; });
@@ -207,6 +230,7 @@ void check_dialogs(void) {
     for (int theme = 1; theme <= 2; ++theme) {
         checkSettings(theme);
         checkBands(theme == 1);
+        checkPinnedHunt();
         morcego_dock_scope(0, 0, 0);
         NSMenu *file = [NSApp.mainMenu itemWithTitle:@"File"].submenu;
         [file update];

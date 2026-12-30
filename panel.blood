@@ -266,10 +266,13 @@ pub fn Panel.caption(p: Panel) -> (str, str) {
     if a.radio is .Off { return if a.trouble.is_empty() { ("asleep", "not listening") } else { ("no radio", a.trouble.clone()) } }
     if !a.trouble.is_empty() { return ("hm", a.trouble.clone()) }
     if s.demo && !s.muted && !s.scanning && s.echo.is_none() && s.taping.is_none() && s.keeping.is_none() {
-        return (if s.sky { "Sky" } else if name.is_empty() { band.name() } else { move name }, "Demo Air")
+        return (if s.sky { "Sky" } else if name.is_empty() { band.name() } else { move name }, if s.pinned_hunt() { "Demo Air · ${s.pin_count()}" } else { "Demo Air" })
     }
     if s.sky { return ("aircraft around", a.caption()) }
-    if s.hunt_progress is .Some(sweep) { return (if s.demo { "Demo Air · Hunt" } else { "Hunt · ${band.prey().name()}" }, sweep.position()) }
+    if s.hunt_progress is .Some(sweep) {
+        let scope = if s.pinned_hunt() { s.pin_count() } else { "Hunt" }
+        return (if s.demo { "Demo Air · $scope" } else { "$scope · ${band.prey().name()}" }, sweep.position())
+    }
     if s.scanning && s.hunting { return (band.name(), "listening, nobody yet") }
     if s.scanning {
         let n: u64 = 0
@@ -280,6 +283,10 @@ pub fn Panel.caption(p: Panel) -> (str, str) {
     if a.shy { return ("silent", "click a station to listen") }
     if !a.notice.is_empty() { return (if name.is_empty() { "morcego" } else { move name }, a.notice.clone()) }
     if a.state.taping.is_some() || a.state.keeping.is_some() || a.state.showing.is_some() { return (if name.is_empty() { morcego.app.mhz(a.station_hz) } else { move name }, a.aside()) }
+    if s.pinned_hunt() {
+        let activity = if s.muted { "Muted" } else if s.quiet { "Waiting" } else { "Listening" }
+        return (if name.is_empty() { band.name() } else { move name }, "$activity · ${s.pin_count()}")
+    }
     if s.muted { return (if name.is_empty() { "muted" } else { move name }, "muted for everyone") }
     if p.guest_left > 0.0 { return (if air { if name.is_empty() { band.name() } else { move name } } else if a.strength < morcego.find.FAINT_DB { "static" } else if name.is_empty() { "somebody" } else { move name }, "tuned by ${s.tuned_by}") }
     if air { return (if name.is_empty() { band.name() } else { move name }, if s.quiet { "nobody speaks" } else if s.squelch_db == 0 { "the squelch is open" } else { "someone speaks" }) }

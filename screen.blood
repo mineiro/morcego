@@ -96,6 +96,7 @@ pub fn Pane.refresh_palette(mut p: Pane) {
         sky: p.app.state.sky, demo: p.app.state.demo, asleep: !p.app.state.playing,
         paused: p.app.paused_fall, inspector: p.app.inspector,
         voice: morcego.dial.of(p.app.station_hz).speaks(), hunting: p.app.state.hunting,
+        can_hunt_pins: p.app.can_hunt_pins(),
         scanning: p.app.state.scanning, raw: p.app.state.showing.is_some(), fine_air: p.app.prefs.fine_air,
     }
     if ctx == p.omni.context { return }
@@ -116,7 +117,7 @@ priv fn run_hit(mut a: morcego.app.App, hit: morcego.omni.Hit) {
     if hit.hz() is .Some(hz) { let _ = a.act(.Tune { hz: hz.to_f64() }) }
     if hit.command() is .Some(c) {
         let _ = a.act(match c {
-            .WatchSky => .Sky, .FindStations => .Find, .OpenLibrary => .Browse,
+            .WatchSky => .Sky, .FindStations => .Find, .HuntPinned => .HuntPinned, .OpenLibrary => .Browse,
             .Settings => .Settings, .PauseWaterfall => .PauseFall, .Sleep => .Doze,
             .DemoAir => .Demo, .Inspector => .Inspect, .EchoSweep => .Echo,
         })
@@ -767,7 +768,8 @@ priv fn inspector(a: morcego.app.App, mut v: ui.View<morcego.app.Msg>, plain: ui
                             v.text("station", "${morcego.app.mhz(a.here_hz())} MHz · ${morcego.dial.of(a.here_hz()).name()}", heading)
                         }
                         let source = if a.state.demo { "Demo Air" } else if a.state.showing.is_some() { "Raw recording" } else { "RTL-SDR" }
-                        v.text("source", if a.state.echo is .Some(e) { "$source · replay ${morcego.app.ago(e)}" } else if a.state.demo { "Demo Air · simulated" } else if a.state.showing.is_some() { source } else if a.state.playing { "RTL-SDR · live" } else { "Receiver offline" }, quiet)
+                        let origin = if a.state.echo is .Some(e) { "$source · replay ${morcego.app.ago(e)}" } else if a.state.demo { "Demo Air · simulated" } else if a.state.showing.is_some() { source } else if a.state.playing { "RTL-SDR · live" } else { "Receiver offline" }
+                        v.text("source", if a.state.pinned_hunt() { "$origin · Hunting ${a.state.pin_count()}" } else { origin }, quiet)
                         if a.state.playing {
                             for k in a.knobs() {
                                 v.row(k.name(), ui.Box { w: .Fill, gap: 8.0, pad: ui.Insets.xy(8.0, 0.0), align: .Center, style: knob_row }) { mut v =>
@@ -810,7 +812,7 @@ priv fn signal(a: morcego.app.App, mut v: ui.View<morcego.app.Msg>, plain: ui.St
     v.col("signal", ui.Box { w: .Fill, h: if s.hunting { .Fixed(56.0) } else { .Hug }, gap: 6.0, justify: .Center }) { mut v =>
         if s.hunt_progress is .Some(p) {
             if p.previous is .Some(t) {
-                v.text("last", "Last sweep · ${t.checked} channels checked", plain)
+                v.text("last", if t.checked == 1 { "Last sweep · 1 channel checked" } else { "Last sweep · ${t.checked} channels checked" }, plain)
                 v.text("threshold", "${t.above_threshold} reached ${p.threshold_db} dB · ${t.after_quiet} after quiet · ${t.selected} selected", meta)
                 v.describe(0, "${t.above_threshold} channels at least ${p.threshold_db} decibels above noise, ${t.after_quiet} after quiet, ${t.selected} selected.")
                 v.text("excluded", "${t.avoided} skipped · ${t.hidden} hidden by the tuner", meta)
@@ -1422,6 +1424,7 @@ priv fn commands(a: morcego.app.App, w: f32) -> Vec<Chip> {
     }
     let out = main_chips(a)
     let no_radio = !a.state.playing || a.deaf()
+    if a.has_squelch() { out.push(Chip { id: "huntPins", key: "⇧⌘F", verb: "Hunt Pinned Channels", msg: .HuntPinned, off: !a.can_hunt_pins() }) }
     out.push(Chip { id: "name", key: "N", verb: "Rename Station", msg: .Name, off: no_radio || a.state.demo })
     out.push(Chip { id: "knot", key: "K", verb: if a.book.knotted(a.here_hz()) { "Unpin Station" } else { "Pin Station" }, msg: .Knot, off: no_radio })
     out.push(Chip { id: "browse", key: "⌘O", verb: "Open Recording", msg: .Browse })
