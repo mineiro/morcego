@@ -473,6 +473,12 @@ of interference. One signal can cover several channels. Once tuned, the
 squelch measures noise near that channel and decides whether to let sound
 through.
 
+When the tuner can stay put, Hunt listens from the start of the 64 ms
+measurement that found the signal. This can save the first syllable of a
+short call. Replay and recordings include the same opening. If the tuner
+has to move, listening starts after it settles. Both full-band and pinned
+hunts use the usual squelch checks.
+
 `morcego hunt --progress` writes sweep counts to standard error. Standard
 output lists frequencies as squelch opens. `--muted` silences the shared
 receiver and leaves it muted. Ctrl-C or `--seconds` ends the command's own

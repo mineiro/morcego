@@ -53,6 +53,10 @@ pub fn Receiver.follow(mut r: Receiver, old: Receiver) {
     for x in mut r.voice { x.owe(pending) }
 }
 
+pub fn Receiver.pending_frames(r: Receiver) -> u64 {
+    if r.voice.is_empty() { 0 } else { r.voice[0].pending_frames() }
+}
+
 /// Whether there is something to hear. FM never stops.
 pub fn Receiver.open(r: Receiver) -> bool { r.voice.is_empty() || r.voice[0].open() }
 

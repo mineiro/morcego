@@ -146,6 +146,11 @@ pub fn Receiver.set_speed(mut r: Receiver, speed: f64) { r.speed = std.f64.clamp
 /// Samples of the channel that haven't become sound yet.
 pub fn Receiver.pending(r: Receiver) -> u64 { r.re.len() }
 
+/// Time owed to the speakers when a whole new squelch window must start now.
+pub fn Receiver.pending_frames(r: Receiver) -> u64 {
+    (r.pending().to_f64() * morcego.fm.AUDIO_RATE.to_f64() / (r.rate * r.speed)).round().to_u64()
+}
+
 /// Starts with silence, so that at least `pending` samples are on their way.
 pub fn Receiver.owe(mut r: Receiver, pending: u64) {
     if pending <= r.re.len() { return }

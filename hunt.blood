@@ -6,6 +6,7 @@ namespace morcego.hunt
 priv const STOP_HZ: f64 = 1_600_000.0
 /// FFTs averaged at each stop: 64 ms.
 priv const STOP_FFTS: u64 = 32
+pub const STEP_BYTES: u64 = STOP_FFTS * morcego.play.BINS * morcego.iq.CU8_BYTES
 
 /// How high above the noise a voice has to be, and what counts as something being there at all.
 priv const CATCH_DB: f32 = 8.0

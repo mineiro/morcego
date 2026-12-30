@@ -559,6 +559,213 @@ test "a replacement pinned hunt starts fresh and catches a short call without an
     assert landed.get()
 }
 
+test "a call entirely inside the deciding Hunt step reaches the speaker, tape and replay once" {
+    for muted in [false, true] {
+        let desk = morcego.desk.Desk.new()
+        let id = desk.join()
+        request(mut desk, id, .Hello { protocol: morcego.wire.PROTOCOL, name: "window" })
+        request(mut desk, id, .Watch { on: true })
+        let sent = std.cell.Cell.new<u64>(0)
+        let at = std.cell.Cell.new<u32>(0)
+        let pitch = std.cell.Cell.new<u64>(0)
+        let least = std.cell.Cell.new<u64>(100_000)
+        let first = morcego.desk.Want { device: 0, station_hz: 127_850_000, gain: .Auto, deemphasis_us: 75, muted }
+        desk.want = .Some(first)
+        let rows: Vec<u64> = []
+        let opened = std.cell.Cell.new<u64>(0)
+        provide { morcego.radio.Radio.Sky(sent, at), morcego.speaker.Speaker.Ear(pitch, least) } {
+            play(mut desk, first) { mut d =>
+                let block = d.sample_clock / 32_768
+                if block == 0 {
+                    request(mut d, id, .Hunt { on: true, pinned_hz: .Some([first.station_hz]) })
+                    d.tape.start("check")
+                }
+                // Quiet through the first measurement, then a 64 ms whistle.
+                if block == 4 { sent.set(7 * RATE.to_u64()) }
+                if block == 8 { sent.set(9 * RATE.to_u64()) }
+                for line in d.clients[0].output.to_str()?.lines() {
+                    if line.is_empty() { continue }
+                    match std.json.decode<morcego.wire.Reply>(line)? {
+                        .Row { row } => rows.push(row.at),
+                        .State { state } => if !state.scanning && !state.quiet && state.hunting {
+                            assert state.voice is .Some(v) && v.open && v.start == 4 * 32_768 && v.audio_dbfs > -15
+                            opened.set(opened.get() + 1)
+                        },
+                        _ => {},
+                    }
+                }
+                d.clients[0].output.clear()
+                if block == 9 {
+                    assert !d.now.scanning && !d.now.quiet && opened.get() == 1
+                    assert if muted { pitch.get() == 0 } else { about(pitch.get(), 1_000) }
+                    // One 50 ms window, less the resampler's initial delay.
+                    assert d.tape.taped > 2_300 * 4 && d.tape.taped <= 2_400 * 4
+                    assert rows == [5 * 32_768u64, 6 * 32_768, 7 * 32_768, 8 * 32_768, 9 * 32_768]
+                    d.slice = .Some(morcego.desk.SliceJob { at: d.sample_clock, station_hz: first.station_hz, behind_from: 5 * 32_768, behind_to: 32_768, looping: false })
+                }
+                if block == 10 {
+                    let .Some(s) = d.sliced else { assert false; return }
+                    assert s.trouble.is_empty() && s.sound.len() * 2 == d.tape.taped && envelope(s.sound) > 100
+                    let expected = morcego.tape.Tape.new()
+                    expected.start("slice")
+                    expected.push(s.sound)
+                    assert d.tape.fresh == expected.fresh
+                    d.sliced = .None
+                    d.slice = .Some(morcego.desk.SliceJob { at: d.sample_clock, station_hz: first.station_hz, behind_from: 10 * 32_768, behind_to: 6 * 32_768, looping: false })
+                }
+                if block == 11 {
+                    assert d.sliced is .Some(s) && !s.trouble.is_empty() && s.sound.is_empty()
+                }
+                if block == 50 {
+                    assert d.now.quiet && opened.get() == 1
+                    assert d.now.frames <= 50 * 768 && d.now.frames + 2_400 >= 50 * 768
+                    d.want = .None
+                }
+            }?
+        }
+    }
+}
+
+test "a skip or a new hunt just as the call arrives discards the old measurement" {
+    for skip in [true, false] {
+        let desk = morcego.desk.Desk.new()
+        let id = desk.join()
+        request(mut desk, id, .Hello { protocol: morcego.wire.PROTOCOL, name: "window" })
+        let sent = std.cell.Cell.new<u64>(0)
+        let at = std.cell.Cell.new<u32>(0)
+        let pitch = std.cell.Cell.new<u64>(0)
+        let least = std.cell.Cell.new<u64>(100_000)
+        let first = morcego.desk.Want { device: 0, station_hz: 127_850_000, gain: .Auto, deemphasis_us: 75, muted: false }
+        let start = morcego.wire.Request.Hunt { on: true, pinned_hz: .Some([first.station_hz]) }
+        desk.want = .Some(first)
+        provide { morcego.radio.Radio.Sky(sent, at), morcego.speaker.Speaker.Ear(pitch, least) } {
+            play(mut desk, first) { mut d =>
+                let block = d.sample_clock / 32_768
+                if block == 0 {
+                    request(mut d, id, start)
+                    d.tape.start("check")
+                }
+                if block == 4 { sent.set(7 * RATE.to_u64()) }
+                if block == 8 {
+                    assert d.hunt && !d.prowling && d.now.scanning
+                    if skip { request(mut d, id, .Avoid { station_hz: first.station_hz, on: true }) }
+                    else { request(mut d, id, start) }
+                }
+                assert pitch.get() == 0 && d.tape.taped == 0 && d.now.voice.is_none()
+                if block == 17 {
+                    let .Some(p) = d.now.hunt_progress else { assert false; return }
+                    assert p.sweep == (if skip { 5 } else { 3 })
+                    assert p.previous is .Some(t) && t.selected == 0 && t.avoided == (if skip { 1 } else { 0 })
+                    assert d.now.frames == 16 * 768
+                    d.want = .None
+                }
+            }?
+        }
+    }
+}
+
+test "the opening still needs squelch and cannot cross a hardware retune" {
+    for retune in [false, true] {
+        let desk = morcego.desk.Desk.new()
+        let id = desk.join()
+        request(mut desk, id, .Hello { protocol: morcego.wire.PROTOCOL, name: "window" })
+        let sent = std.cell.Cell.new<u64>(0)
+        let at = std.cell.Cell.new<u32>(0)
+        let pitch = std.cell.Cell.new<u64>(0)
+        let least = std.cell.Cell.new<u64>(100_000)
+        // The three pins place the middle one 50 kHz from the centre.
+        // Hunt can detect it there, but the receiver moves before listening.
+        let pins: Vec<u32> = if retune { [127_100_000, 127_850_000, 128_675_000] } else { [127_850_000] }
+        let h = morcego.hunt.Hunt.new(.Air, false, pins.view_of())?
+        let first = morcego.desk.Want { device: 0, station_hz: h.centre_hz() + OFFSET_HZ, gain: .Auto, deemphasis_us: 75, muted: false }
+        desk.want = .Some(first)
+        provide { morcego.radio.Radio.Sky(sent, at), morcego.speaker.Speaker.Ear(pitch, least) } {
+            play(mut desk, first) { mut d =>
+                let block = d.sample_clock / 32_768
+                if block == 0 {
+                    if !retune { request(mut d, id, .Turn { knob: .Squelch, to: .Some(30) }) }
+                    request(mut d, id, .Hunt { on: true, pinned_hz: .Some(pins.clone()) })
+                    d.tape.start("check")
+                }
+                if block == 4 { sent.set(7 * RATE.to_u64()) }
+                if block == 8 {
+                    assert d.hunt && !d.prowling && d.want is .Some(w) && w.station_hz == 127_850_000
+                    sent.set(9 * RATE.to_u64())
+                }
+                if block == 9 {
+                    assert !d.now.scanning && (at.get() != h.centre_hz()) == retune
+                    if retune { assert d.now.voice.is_none() }
+                    else { assert d.now.voice is .Some(v) && v.start == 4 * 32_768 && v.squelch_db == 30 && !v.open && v.silent() }
+                }
+                assert pitch.get() == 0 && d.tape.taped == 0 && d.now.quiet
+                if block == 20 { d.want = .None }
+            }?
+        }
+    }
+}
+
+/// Fragments the USB reads at odd boundaries. The only voice is a slice of
+/// Demo Air on 146.52 MHz during the second measurement after the retune.
+priv layer morcego.radio.Radio.Brief(demo: view morcego.demo.Demo, sent: view std.cell.Cell<u64>, at: view std.cell.Cell<u32>): morcego.radio.Radio {
+    fn list() -> Vec<morcego.radio.Info> { [] }
+    fn open(_index: u32) -> morcego.radio.Device { morcego.radio.Device.pretend() }
+    fn configure(_dev: morcego.radio.Device, want: morcego.radio.Settings) -> morcego.radio.Tuned {
+        at.set(want.freq_hz)
+        morcego.radio.Tuned { freq_hz: want.freq_hz, rate_hz: want.rate_hz, gain: want.gain }
+    }
+    fn tune(_dev: morcego.radio.Device, freq_hz: u32) -> u32 {
+        at.set(freq_hz)
+        freq_hz
+    }
+    fn set_gain(_dev: morcego.radio.Device, want: morcego.radio.Gain) -> morcego.radio.Gain { want }
+    fn start(_dev: morcego.radio.Device) -> morcego.radio.Stream { morcego.radio.Stream.pretend() }
+    fn take(_stream: morcego.radio.Stream, mut into: [u8]) -> u64 {
+        let n = std.num.min(into.len(), 30_000)
+        let from = sent.get()
+        let start = 330_000 + morcego.hunt.STEP_BYTES
+        let active = from >= start && from < start + morcego.hunt.STEP_BYTES
+        let sample = if active { RATE.to_u64() * 5 + (from - start) / 2 } else { from / 2 }
+        morcego.demo.voice_fill(demo, at.get(), RATE, 400, sample, mut into[..n])
+        sent.set(from + n)
+        n
+    }
+    fn dropped(_stream: morcego.radio.Stream) -> u64 { 0 }
+    fn stop(move s: morcego.radio.Stream) { morcego.radio.Stream.forget(move s) }
+    fn close(move d: morcego.radio.Device) { morcego.radio.Device.forget(move d) }
+}
+
+test "a narrow FM call starts on the first fresh sample of its step after uneven USB reads" {
+    let desk = morcego.desk.Desk.new()
+    let id = desk.join()
+    request(mut desk, id, .Hello { protocol: morcego.wire.PROTOCOL, name: "window" })
+    let sent = std.cell.Cell.new<u64>(0)
+    let at = std.cell.Cell.new<u32>(0)
+    let pitch = std.cell.Cell.new<u64>(0)
+    let least = std.cell.Cell.new<u64>(100_000)
+    let demo = morcego.demo.Demo.new()
+    let first = morcego.desk.Want { device: 0, station_hz: 144_000_000, gain: .Auto, deemphasis_us: 75, muted: true }
+    desk.want = .Some(first)
+    provide { morcego.radio.Radio.Brief(demo, sent, at), morcego.speaker.Speaker.Ear(pitch, least) } {
+        play(mut desk, first) { mut d =>
+            if d.sample_clock == 0 {
+                request(mut d, id, .Hunt { on: true, pinned_hz: .Some([146_520_000]) })
+                d.tape.start("check")
+            }
+            assert d.sample_clock * 2 == sent.get() && pitch.get() == 0
+            // Eleven short reads for the 80 ms settling period, then two exact steps.
+            let end = 330_000 + 2 * morcego.hunt.STEP_BYTES
+            if sent.get() > end {
+                assert sent.get() == end + 30_000 && d.now.station_hz == 146_520_000 && d.now.muted
+                assert d.now.voice is .Some(v) && v.open && v.start * 2 == end - morcego.hunt.STEP_BYTES && !v.silent()
+                assert d.tape.taped > 2_300 * 4 && d.tape.taped <= 2_400 * 4
+                let expected = (330_000 / 2 + morcego.hunt.STEP_BYTES / 2) * 48_000 / RATE.to_u64()
+                assert (d.now.frames.to_i64() - expected.to_i64() - 2_400).abs() <= 100
+                d.want = .None
+            }
+        }?
+    }
+}
+
 test "a hunt lands on a voice, is heard, waits for the answer and goes on" {
     let desk = morcego.desk.Desk.new()
     let sent = std.cell.Cell.new<u64>(0)

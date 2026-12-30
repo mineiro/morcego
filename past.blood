@@ -34,6 +34,20 @@ pub fn Past.push(mut p: Past, bytes: [u8], centre_hz: u32) {
     if p.moves.len() > 1 && p.moves[1].from + size <= p.written { p.moves = p.moves.view_of()[1..].to_vec() }
 }
 
+/// Hunt initially marks a sweep as unusable. Keep only the last measurement
+/// when it becomes the beginning of a call, without advancing the clock twice.
+pub fn Past.accept(mut p: Past, bytes: u64, centre_hz: u32) -> bool {
+    if bytes == 0 || bytes > p.written || bytes > p.ring.len() || centre_hz == 0 || p.moves.is_empty() { return false }
+    let from = p.written - bytes
+    let last = p.moves.len() - 1
+    if p.moves[last].centre_hz != 0 || p.moves[last].from > from { return false }
+    if p.moves[last].from == from { p.moves.truncate(last) }
+    if p.moves.is_empty() || p.moves[p.moves.len() - 1].centre_hz != centre_hz {
+        p.moves.push(Move { from, centre_hz })
+    }
+    true
+}
+
 /// The first byte since when the dongle has been at `centre_hz` without a break, at most 8 seconds ago.
 pub fn Past.since(p: Past, centre_hz: u32) -> u64 {
     let n = p.moves.len()
