@@ -364,6 +364,30 @@ test "a restarted sample clock clears the old held capture and ignores short row
     assert r.t.app.heard.count == 1 && r.t.scope.end == LENS_STEP
 }
 
+test "Roost measures all eight seconds when one USB read straddles two rows" {
+    let r = rig(100, 36, false)
+    r.signal(497)
+    let _ = r.send("v")
+    let flow = morcego.spectrum.Flow.new(morcego.play.BINS, LENS_STEP / morcego.play.BINS)?
+    let zeros: Vec<f32> = Vec.filled(LENS_STEP, 0.0)
+    let clock = r.t.app.received
+    // One repaint after three new rows. Stamping the first at 498.5
+    // instead of 498 would put it in the same age bucket as row 499.
+    for count in [LENS_STEP / 2, LENS_STEP, LENS_STEP / 2, LENS_STEP] {
+        clock += count
+        flow.push_at(zeros.view_of()[..count], zeros.view_of()[..count], clock) { db, end =>
+            r.t.app.received = end
+            r.t.app.heard.push(98_000_000, 98_300_000, false, db, end)
+        }?
+    }
+    r.t.paint(mut r.s.grid)
+    assert !r.t.scope.rc.samples.contains(-1)
+    for i in 0..r.t.scope.rc.lanes.len() {
+        let y = r.t.scope.y0 + i * r.t.scope.rc.pitch + (r.t.scope.rc.pitch - 2) / 2
+        assert r.row(y).trim().ends_with("0%")
+    }
+}
+
 test "a missing measurement is neither silence nor the edge of a burst" {
     let r = rig(100, 36, false)
     r.signal(500, 373, 374)
