@@ -510,6 +510,55 @@ test "status forgets the old voice on seek and retune even with no watcher" {
     }
 }
 
+test "a replacement pinned hunt starts fresh and catches a short call without another retune" {
+    let desk = morcego.desk.Desk.new()
+    let id = desk.join()
+    request(mut desk, id, .Hello { protocol: morcego.wire.PROTOCOL, name: "window" })
+    let sent = std.cell.Cell.new<u64>(6 * RATE.to_u64())
+    let at = std.cell.Cell.new<u32>(0)
+    let pitch = std.cell.Cell.new<u64>(0)
+    let least = std.cell.Cell.new<u64>(100_000)
+    let first = morcego.desk.Want { device: 0, station_hz: 127_850_000, gain: .Auto, deemphasis_us: 75, muted: true }
+    let landed = std.cell.Cell.new<bool>(false)
+    let centre = std.cell.Cell.new<u32>(0)
+    desk.want = .Some(first)
+    provide { morcego.radio.Radio.Sky(sent, at), morcego.speaker.Speaker.Ear(pitch, least) } {
+        play(mut desk, first) { mut d =>
+            let block = d.sample_clock / 32_768
+            if block == 0 { request(mut d, id, .Hunt { on: true, pinned_hz: .Some([127_500_000]) }) }
+            if block == 11 {
+                assert d.now.hunt_progress is .Some(p) && p.sweep == 2 && p.from_hz == 127_500_000
+                request(mut d, id, .Hunt { on: true, pinned_hz: .Some([127_500_000, 127_850_000]) })
+            }
+            if block == 12 {
+                assert d.now.hunt_id == .Some(2) && d.now.hunt_pins == .Some(2)
+                assert d.now.hunt_progress is .Some(p) && p.sweep == 1 && p.previous.is_none()
+                centre.set(at.get())
+            }
+            if block > 12 { assert at.get() == centre.get() }
+            if block == 60 {
+                assert d.now.hunt_progress is .Some(p) && p.previous == .Some(morcego.hunt.Tally { checked: 2, above_threshold: 1 })
+            }
+            if block <= 73 && d.now.hunting && !d.now.scanning && !d.now.quiet {
+                assert d.now.station_hz == 127_850_000 && d.now.hunt_pins == .Some(2) && d.now.hunt_progress.is_none()
+                assert d.now.voice is .Some(v) && v.open && pitch.get() == 0
+                landed.set(true)
+            }
+            // The carrier starts at 7 s. Cut it off after 168 ms, before
+            // the next full-band pass would have had time to find it.
+            if block == 73 {
+                assert landed.get()
+                sent.set(9 * RATE.to_u64())
+            }
+            if block == 86 {
+                assert d.now.voice is .Some(v) && !v.open
+                d.want = .None
+            }
+        }?
+    }
+    assert landed.get()
+}
+
 test "a hunt lands on a voice, is heard, waits for the answer and goes on" {
     let desk = morcego.desk.Desk.new()
     let sent = std.cell.Cell.new<u64>(0)

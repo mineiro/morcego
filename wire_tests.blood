@@ -5,6 +5,12 @@ test "older hunts are shared and lack progress; sweep statistics travel only whe
     assert req == .Hunt { on: true, until_disconnect: false }
     let s = std.json.decode<State>(r#"{"playing":true,"hunting":true,"scanning":true}"#)?
     assert s.hunt_progress.is_none() && !std.json.encode(s).contains("hunt_progress")
+    assert s.pin_problem([118_700_000]).contains("Restart")
+    s.hunt_pins = .Some(0)
+    assert std.json.decode<State>(encode(s))?.pin_problem([118_700_000]).is_empty()
+    assert !s.pin_problem([]).is_empty()
+    let pinned = Request.Hunt { on: true, pinned_hz: .Some([118_700_000, 119_100_000]) }
+    assert std.json.decode<Request>(encode(pinned))? == pinned
     let p = morcego.hunt.Progress { sweep: 2, step: 1, steps: 12, from_hz: 118_000_000, to_hz: 119_575_000, threshold_db: 8, previous: .Some(morcego.hunt.Tally { checked: 760 }) }
     s.hunt_progress = .Some(p.clone())
     assert std.json.decode<State>(std.json.encode(s))?.hunt_progress == .Some(p)

@@ -112,6 +112,9 @@ pub struct Desk {
     pub scan: bool = false
     /// The radio should be hunting for voices, and is between two of them.
     pub hunt: bool = false
+    /// Snapshot for the current hunt. A new request discards any partial step.
+    pub hunt_hz: Vec<u32> = []
+    pub hunt_id: u64 = 0
     /// The CLI ends its own hunt on Ctrl-C or timeout, even with other listeners.
     priv hunt_for: u64 = 0
     pub fine_air: bool = false
@@ -208,6 +211,7 @@ priv fn Desk.listeners(d: Desk) -> u64 {
 
 pub fn Desk.state(d: Desk) -> morcego.wire.State {
     let s = d.now.clone()
+    if !s.hunting { s.hunt_pins = .Some(0) }
     if s.echo.is_some() || s.scanning || s.sky || !s.playing { s.voice = .None }
     s.demo = d.demo
     if d.demo { s.missing = !d.dongle_ready() }
@@ -297,7 +301,7 @@ priv fn describe(r: morcego.wire.Request) -> str {
         .Sky { on } => if on { "watch Sky" } else { "return to radio" },
         .Stop => "stop the receiver",
         .Scan => "scan for stations",
-        .Hunt { on, .. } => if on { "hunt for voices" } else { "stop hunting" },
+        .Hunt { on, pinned_hz, .. } => if !on { "stop hunting" } else if pinned_hz.is_some() { "hunt pinned channels" } else { "hunt for voices" },
         .Turn { knob, .. } => "adjust ${knob.name()}",
         .Replay { .. } => "replay audio",
         .Live | .ReleaseReplay => "end replay",
@@ -705,20 +709,31 @@ priv fn Desk.apply(mut d: Desk, i: u64, r: morcego.wire.Request) {
             d.avoided.clear()
             d.avoid_changed(i)
         },
-        .Hunt { on, fine_air, until_disconnect } => match d.want {
+        .Hunt { on, fine_air, until_disconnect, pinned_hz } => match d.want {
             .None => d.say(i, .Refused { why: "nothing is playing" }),
             .Some(w) => {
                 if on && d.reel.is_some() {
                     d.say(i, .Refused { why: ONLY_AIR.clone() })
                     return
                 }
+                let band = morcego.dial.of(w.station_hz).prey()
+                let targets: Vec<u32> = []
+                if on && pinned_hz is .Some(pins) {
+                    targets = morcego.hunt.pins(band, fine_air, pins)
+                    if targets.is_empty() || targets.len() != pins.len() {
+                        d.say(i, .Refused { why: "Choose distinct pinned channels in the current band and spacing." })
+                        return
+                    }
+                }
                 if on {
                     d.tuned_by = d.clients[i].name.clone()
-                    let there = morcego.dial.of(w.station_hz).prey().home()
+                    let there = band.home()
                     if !d.gain_picked { d.want = .Some(Want { gain: to_gain(d.setting(there, .Gain)), ..w }) }
                 }
-                if is_agent(d.clients[i].name) { d.note(d.clients[i].name.clone(), "hunt", if on { morcego.dial.of(w.station_hz).prey().name() } else { "off" }) }
+                if is_agent(d.clients[i].name) { d.note(d.clients[i].name.clone(), "hunt", if !on { "off" } else if targets.is_empty() { band.name() } else { "${band.name()} · pinned channels" }) }
                 if on { d.drop_all_ears() }
+                d.hunt_hz = move targets
+                if on { d.hunt_id += 1 }
                 d.hunt = on
                 d.hunt_for = if on && until_disconnect { d.clients[i].id } else { 0 }
                 d.fine_air = fine_air
@@ -1298,6 +1313,8 @@ pub fn Desk.applied(mut d: Desk, station_hz: u32, centre_hz: u32, gain: morcego.
     d.now.lead_muted = !d.sky && d.quiet_lead == .Some(station_hz)
     d.now.scanning = d.scan || d.prowling
     d.now.hunting = d.hunt
+    d.now.hunt_id = if d.hunt { .Some(d.hunt_id) } else { .None }
+    d.now.hunt_pins = .Some(if d.hunt { d.hunt_hz.len() } else { 0 })
     if !d.prowling { d.now.hunt_progress = .None }
     d.now.echo = d.echo
     d.now.gain_tenths = match gain { .Tenths(t) => .Some(t), .Auto => .None }
@@ -1362,6 +1379,8 @@ pub fn Desk.stopped(mut d: Desk, trouble: Option<str>, missing: bool = false) {
     d.hunt = false
     d.prowling = false
     d.now.hunting = false
+    d.now.hunt_id = .None
+    d.now.hunt_pins = .Some(0)
     d.now.hunt_progress = .None
     d.now.quiet = false
     d.now.card = morcego.wire.Card {}

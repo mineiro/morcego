@@ -1,5 +1,91 @@
 namespace morcego.hunt
 
+test "pinned hunts take a sorted snapshot on the current grid only" {
+    let knots = [121_500_000u32, 118_008_330, 118_008_333, 118_009_000, 88_900_000, 121_500_000, 446_006_250, 446_000_000]
+    assert pins(.Air, true, knots) == [118_008_333u32, 121_500_000]
+    assert pins(.Air, false, knots) == [121_500_000u32]
+    assert pins(.Pmr, false, knots) == [446_006_250u32]
+    assert pins(.Air, true, [117_999_999, 136_975_001]).is_empty()
+    assert pins(.Ham, false, knots).is_empty() && pins(.Fm, false, knots).is_empty()
+}
+
+test "pinned hunts group across old boundaries and keep the receiver still on a single group" {
+    let h = Hunt.new(.Air, false, [119_575_000, 119_600_000, 121_150_000, 136_975_000])?
+    let quiet: Vec<f32> = Vec.filled(32_768, 0.0)
+    let p = h.progress()
+    assert p.steps == 2 && p.from_hz == 119_575_000 && p.to_hz == 121_150_000
+    for _ in 0..3 { assert h.push(quiet, quiet)? == .Wait && h.progress() == p }
+    assert h.push(quiet, quiet)? == .Next
+    assert h.progress().range() == "136.975 MHz"
+    h.avoid([136_975_000])
+    for _ in 0..4 { let _ = h.push(quiet, quiet)? }
+    assert h.progress().previous == .Some(Tally { checked: 3, avoided: 1 })
+    let one = Hunt.new(.Ham, false, [146_520_000])?
+    let at = one.centre_hz()
+    assert one.patience.to_u64() * 64 >= 5_000
+    for _ in 0..8 { let _ = one.push(quiet, quiet)?; assert one.centre_hz() == at }
+    assert one.progress().sweep == 3 && one.progress().previous == .Some(Tally { checked: 1 })
+}
+
+test "pinned hunts ignore stronger unpinned signals and count only pins, including lockouts" {
+    let h = Hunt.new(.Air, false, [118_700_000, 119_100_000, 119_450_000])?
+    let seed: u64 = 1
+    let hum = (119_450_000u32, 0.05f64)
+    assert sweep(mut h, mut seed, [hum])?.is_empty()
+    h.avoid([118_700_000])
+    assert sweep(mut h, mut seed, [hum, (118_700_000, 0.04), (118_800_000, 0.06), (119_100_000, 0.01)])? == [119_100_000u32]
+    assert h.progress().previous == .Some(Tally { checked: 2, avoided: 1, above_threshold: 2, after_quiet: 1, selected: 1 })
+    h.resume(true)
+    h.avoid([118_700_000, 119_100_000, 119_450_000])
+    assert sweep(mut h, mut seed, [(118_800_000, 0.06), (119_100_000, 0.04)])?.is_empty()
+    assert h.progress().previous == .Some(Tally { avoided: 3 })
+}
+
+test "pinned hunts never land on a fine grid neighbour even when its energy fills a pin" {
+    let seed: u64 = 3
+    let quiet: [(u32, f64); 0] = []
+    for (band, hz) in [(morcego.dial.Band.Ham, 146_520_000u32), (.Air, 118_008_333), (.Pmr, 446_006_250), (.Walkie, 462_562_500), (.HamHigh, 439_005_000), (.Sea, 156_800_000)] {
+        let h = Hunt.new(band, true, [hz])?
+        assert sweep(mut h, mut seed, quiet)?.is_empty()
+        assert sweep(mut h, mut seed, [(hz, 0.04)])? == [hz]
+        h.resume(true)
+        let neighbour = band.snap_air(hz.to_f64() + band.spacing(true), true)
+        assert sweep(mut h, mut seed, [(neighbour, 0.04)])?.is_empty()
+        assert h.progress().previous is .Some(t) && t.checked == 1 && t.selected == 0
+    }
+}
+
+test "a pinned hunt rejects simultaneous interference outside the pin list" {
+    let h = Hunt.new(.Air, false, [118_700_000])?
+    let seed: u64 = 1
+    let quiet: [(u32, f64); 0] = []
+    assert sweep(mut h, mut seed, quiet)?.is_empty()
+    assert sweep(mut h, mut seed, [(118_700_000, 0.04), (118_800_000, 0.01), (118_900_000, 0.01), (119_000_000, 0.01)])?.is_empty()
+    assert h.progress().previous == .Some(Tally { checked: 1, above_threshold: 1, after_quiet: 1 })
+}
+
+test "dense pins share the full grid's coverage and can see behind the tuner" {
+    let quiet: Vec<f32> = Vec.filled(morcego.play.BINS * 32, 0.0)
+    for (band, fine, n) in [(morcego.dial.Band.Ham, false, 801u64), (.Air, true, 2278), (.Air, false, 760)] {
+        let grid: Vec<u32> = []
+        for i in 0..n { grid.push((band.reach().0.to_f64() + i.to_f64() * band.spacing(fine)).round().to_u32()) }
+        let h = Hunt.new(band, fine, grid)?
+        let seen = Vec.filled(n, false)
+        for _ in 0..2 {
+            for stop in h.stops {
+                for i in stop.first..stop.end {
+                    let off = (grid[i].to_f64() - h.centre_hz().to_f64()).abs()
+                    assert off <= 850_000.0
+                    if off >= HIDDEN_HZ { seen[i] = true }
+                }
+                assert h.push(quiet, quiet)? == .Next
+            }
+            assert h.progress().previous is .Some(t) && t.checked + t.hidden == n && (fine || band is .Ham || t.hidden == 0)
+        }
+        assert seen.all({ v => v })
+    }
+}
+
 test "every sweep reports the exact grid, including short final steps and alternating blind spots" {
     let quiet: Vec<f32> = Vec.filled(morcego.play.BINS * 32, 0.0)
     for (band, fine, channels) in [(morcego.dial.Band.Air, false, 760u64), (.Air, true, 2278), (.Sea, false, 281),

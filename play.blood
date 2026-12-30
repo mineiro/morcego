@@ -92,7 +92,7 @@ pub fn Clip.add(mut c: Clip, block: f64) -> bool {
 
 /// The dongle can stay put when a station is this far from its centre: clear of the false signal
 /// there, and of the band's edges.
-priv const NEAREST_HZ: i64 = 200_000
+pub const NEAREST_HZ: i64 = 200_000
 priv const FARTHEST_HZ: i64 = 900_000
 
 /// After the dongle moves, this much of what arrives was still heard at the old frequency: 80 ms.
@@ -378,6 +378,7 @@ fails { morcego.fm.Error, morcego.spectrum.Error, morcego.radio.Error, morcego.s
     let sweep = morcego.find.Sweep.new()?
     let sweeping = false
     let hunt = morcego.hunt.Hunt.new(.Air)?
+    let hunt_id: u64 = 0
     let hunting = false
     let prowling = false
     // Since the hunt landed, and since the last word there.
@@ -442,11 +443,13 @@ fails { morcego.fm.Error, morcego.spectrum.Error, morcego.radio.Error, morcego.s
             if desk.scan && !sweeping { sweep = morcego.find.Sweep.new()? }
             sweeping = desk.scan
             let home = centre
-            if desk.hunt && desk.prowling && (!hunting || hunt.band != morcego.dial.of(want.station_hz).prey() || hunt.fine_air != desk.fine_air) {
-                hunt = morcego.hunt.Hunt.new(morcego.dial.of(want.station_hz).prey(), desk.fine_air)?
+            if desk.hunt && desk.prowling && (!hunting || hunt_id != desk.hunt_id || hunt.band != morcego.dial.of(want.station_hz).prey() || hunt.fine_air != desk.fine_air) {
+                hunt = morcego.hunt.Hunt.new(morcego.dial.of(want.station_hz).prey(), desk.fine_air, desk.hunt_hz)?
+                hunt_id = desk.hunt_id
             }
             // The hunt catches a voice where the dongle is now, so it need not move again.
-            centre = if canned { at } else { centre_among(desk.heard(want.station_hz), if prowling && want.station_hz != on.station_hz { at } else { centre }, desk.can.rolling) }
+            let stay = prowling && ((!desk.prowling && desk.hunt) || want.station_hz != on.station_hz)
+            centre = if canned { at } else { centre_among(desk.heard(want.station_hz), if stay { at } else { centre }, desk.can.rolling) }
             // The receiver kept running through the sweep, so it starts afresh.
             let landed = prowling && !desk.prowling
             if landed {

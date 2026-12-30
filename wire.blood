@@ -59,7 +59,8 @@ pub enum Request {
     Scan
     /// Stop on new signals in the station's band (aircraft when on FM).
     /// The CLI ties its hunt to the connection. Other hunts stay shared.
-    Hunt { on: bool, fine_air: bool = false, until_disconnect: bool = false }
+    /// Absent pins mean the full band. A supplied list must never widen to it.
+    Hunt { on: bool, fine_air: bool = false, until_disconnect: bool = false, pinned_hz: Option<Vec<u32>> = .None }
     /// Never stop the hunt on `station_hz`, such as a noisy carrier or an ATIS channel, or let it stop
     /// there again. Session-scoped: it lasts until `ClearAvoid` or the helper ends.
     Avoid { station_hz: u32, on: bool }
@@ -187,6 +188,13 @@ pub struct State {
     pub reception: Option<morcego.sky.Reception> = .None
     /// Hunting for voices in the station's band. While `scanning` too, there is none yet.
     pub hunting: bool = false
+    /// Each new hunt has its own number, even on the same band and pins.
+    @std.Json(omit_empty: true)
+    pub hunt_id: Option<u64> = .None
+    /// The size of the current pinned hunt, including skipped pins. Zero for
+    /// all other modes. Older helpers would silently ignore `pinned_hz`.
+    @std.Json(omit_empty: true)
+    pub hunt_pins: Option<u64> = .None
     /// Only while sweeping. The station remains the one to return to on Stop.
     @std.Json(omit_empty: true)
     pub hunt_progress: Option<morcego.hunt.Progress> = .None
@@ -249,6 +257,19 @@ pub struct State {
 
 /// Replaying a moment is audible even when the live output was muted.
 pub fn State.silenced(s: State) -> bool { s.muted && s.echo.is_none() }
+
+pub fn State.pin_problem(s: State, pins: [u32]) -> str {
+    if s.hunt_pins.is_none() { return "Restart Morcego to hunt pinned channels with the new helper." }
+    if pins.is_empty() { return "Pin a channel in this band at the current channel spacing first." }
+    ""
+}
+
+pub fn State.pinned_hunt(s: State) -> bool { (s.hunt_pins ?? 0) > 0 }
+
+pub fn State.pin_count(s: State) -> str {
+    let n = s.hunt_pins ?? 0
+    if n == 1 { "1 pin" } else { "$n pins" }
+}
 
 pub fn State.calibration(s: State) -> str {
     if !s.playing || s.demo || s.showing.is_some() { return "" }
