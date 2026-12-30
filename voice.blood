@@ -24,7 +24,7 @@ priv const FULL_LEVEL: f32 = 0.8
 
 /// The squelch decides on 50 ms at a time, before any of it is heard.
 priv const FFT: u64 = 128
-priv const WINDOW_S: f64 = 0.05
+pub const WINDOW_MS: u64 = 50
 /// A voice goes on until it drops this far below the squelch, but never less than so far above the noise.
 priv const SLACK_DB: f32 = 2.5
 priv const LEAST_CLOSE_DB: f32 = 0.5
@@ -133,7 +133,7 @@ pub fn Receiver.new(rate: u32, offset_hz: f64, way: Way, width_hz: f64, squelch_
         channel_re: morcego.fm.Fir.lowpass(cr, width_hz / 2.0, edge, 1)
         channel_im: morcego.fm.Fir.lowpass(cr, width_hz / 2.0, edge, 1)
         rate: cr
-        window: (cr * WINDOW_S).to_u64() / FFT * FFT
+        window: (cr * WINDOW_MS.to_f64() / 1_000.0).to_u64() / FFT * FFT
         resampler: audio.MonoResampler.new(cr.to_u32(), morcego.fm.AUDIO_RATE)
         audio: morcego.fm.Fir.lowpass(morcego.fm.AUDIO_RATE.to_f64(), AUDIO_CUTOFF_HZ, AUDIO_EDGE_HZ, 1)
     }

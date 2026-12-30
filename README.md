@@ -442,9 +442,15 @@ clears the skips. Skipped pins stay in the count. If you skip them all, the
 hunt waits for you to clear the list.
 
 Nearby pins share a measurement. When one group fits without moving the
-tuner, Hunt checks it every 64 ms while sweeping. It still pauses to listen
-and wait for a reply. The range shows the first and last pin in the group.
-Only pins count towards the sweep totals.
+tuner, Hunt checks it every 64 ms while sweeping. The range shows the first
+and last pin in the group. Only pins count towards the sweep totals.
+
+While waiting for a reply, Hunt checks each silent 50 ms of audio for
+another pinned channel it can hear without moving the tuner. The current
+conversation has priority. If two people talk at once, you may miss the
+start of the other call. Once the first channel falls silent, Hunt tries
+the strongest eligible pin and switches if its squelch opens. These checks
+leave the sweep count alone. Pins that need a retune wait for the sweep.
 
 ```sh
 morcego name 118.7 "Tower"

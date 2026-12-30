@@ -343,6 +343,35 @@ priv fn Measurement.finish(mut m: Measurement, out: morcego.speaker.Output, pend
 /// A hunt with the squelch open would never leave the first channel, so there it is the usual one.
 priv fn squelch(want: morcego.desk.Want, hunting: bool) -> i32 { if hunting && want.squelch_db == 0 { morcego.knobs.USUAL_SQUELCH_DB } else { want.squelch_db } }
 
+/// The current pin has already had first refusal on this whole squelch
+/// window. Try another pin on those very samples before sending silence.
+/// Keep the tail of the USB read in the winning receiver for the next gate.
+priv fn nearby(mut hunt: morcego.hunt.Hunt, past: morcego.past.Past, start: u64, end: u64, on: morcego.desk.Want, centre: u32, speed: f64,
+    mut rx: morcego.tuner.Receiver, mut live: Vec<f32>) -> Option<u32> fails { morcego.spectrum.Error, morcego.fm.Error } {
+    let window = RATE.to_u64() * morcego.voice.WINDOW_MS / 1_000
+    let count = end - start
+    if count < window || count > window + BLOCK_BYTES / morcego.iq.CU8_BYTES { return .None }
+    let bytes: Vec<u8> = Vec.filled(count * morcego.iq.CU8_BYTES, 0)
+    if past.read(start * morcego.iq.CU8_BYTES, mut bytes.items.slice_mut(0, bytes.len())) != centre { return .None }
+    let re: Vec<f32> = Vec.filled(count, 0.0)
+    let im: Vec<f32> = Vec.filled(count, 0.0)
+    let _ = morcego.iq.decode_cu8(bytes, mut re, mut im)
+    let avg = morcego.spectrum.Averager.new(BINS)?
+    for i in 0..window / BINS {
+        avg.add(re.view_of()[i * BINS..], im.view_of()[i * BINS..])?
+    }
+    let .Some(hz) = hunt.nearby(avg.to_db(), centre) else { return .None }
+    let next = receiver(morcego.desk.Want { station_hz: hz, squelch_db: squelch(on, true), ..on }, centre)?
+    let sound: Vec<f32> = []
+    next.set_speed(speed)
+    next.push(re, im, mut sound)
+    if !next.open() { return .None }
+    hunt.switch_to(hz)
+    rx = move next
+    live = move sound
+    .Some(hz)
+}
+
 /// No crystal is this far off.
 priv const WORST_PPM: f64 = 200.0
 
@@ -622,6 +651,21 @@ fails { morcego.fm.Error, morcego.spectrum.Error, morcego.radio.Error, morcego.s
             let watched = desk.watched()
             if !live.is_empty() && (watched || morcego.dial.of(on.station_hz).speaks()) {
                 desk.now.voice = rx.reading(end, live)
+                // The half-second hold can outlast the actual sound. Keep
+                // the current voice and its fade, then use each silent window.
+                if hunting && spoke && desk.echo.is_none() && desk.hunt_hz.len() > 1 &&
+                    desk.now.voice is .Some(v) && !v.open && v.silent() && v.start >= since {
+                    hunt.avoid(desk.avoided)
+                    if nearby(mut hunt, past, v.start, end, on, centre, speed, mut rx, mut live)? is .Some(hz) {
+                        on.station_hz = hz
+                        since = v.start
+                        stayed = (end - since) * morcego.iq.CU8_BYTES - n
+                        desk.caught(hz)
+                        desk.now.voice = .None
+                        desk.applied(hz, centre, gain, on.muted)
+                        desk.now.voice = rx.reading(end, live)
+                    }
+                }
                 // A replacement receiver pads its first window to stay in step
                 // with the speakers. Never date a reading before we tuned here.
                 if desk.now.voice is .Some(v) && v.start < since {
