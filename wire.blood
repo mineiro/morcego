@@ -188,8 +188,11 @@ pub struct State {
     pub reception: Option<morcego.sky.Reception> = .None
     /// Hunting for voices in the station's band. While `scanning` too, there is none yet.
     pub hunting: bool = false
-    /// Nobody speaks on this channel. FM stations are never quiet.
+    /// The squelch has been closed for half a second. FM stations are never quiet.
     pub quiet: bool = false
+    /// Most recent measurement of the main AM or narrow FM channel.
+    @std.Json(omit_empty: true)
+    pub voice: Option<morcego.voice.Reading> = .None
     pub card: Card = Card {}
     /// The stations that stay, in creation order. The one the radio is on can be among them.
     pub ears: Vec<Ear> = []
@@ -292,7 +295,10 @@ pub struct Row {
     /// Base64 of one byte per bin, lowest frequency first: half-decibels below full scale.
     pub levels: str
     /// Envelope of the demodulated main channel before mixing or muting.
+    /// For AM and narrow FM this holds until the next 50 ms window completes.
     pub audio_level: Option<u8> = .None
+    @std.Json(omit_empty: true)
+    pub voice: Option<morcego.voice.Reading> = .None
 }
 
 priv const HALF_DB: f32 = 2.0

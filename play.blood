@@ -9,7 +9,7 @@ pub const CUSHION: u64 = 9_600
 /// 16 ms of samples.
 priv const BLOCK_BYTES: u64 = 65_536
 
-/// One level per block keeps the scrubber in step with the waterfall without shipping PCM.
+/// One level per completed audio block keeps the scrubber in step without shipping PCM.
 /// Full bar at a quarter of full scale, with headroom on the speaker path.
 pub fn envelope(audio: [f32]) -> u8 {
     if audio.len() == 0 { return 0 }
@@ -325,9 +325,9 @@ priv const WORST_PPM: f64 = 200.0
 /// that isn't worth a new correction.
 priv fn crystal(known: i32, ppm: f64) -> i32 { if ppm.abs() > WORST_PPM || (ppm - known.to_f64()).abs() < 1.5 { known } else { ppm.round().to_i32() } }
 
-/// Pair the spectrum with the same block's main channel, before blending in the other ears.
-priv fn publish(mut desk: morcego.desk.Desk, mut lines: morcego.spectrum.Flow, re: [f32], im: [f32], at: u64, level: u8) fails { morcego.spectrum.Error } {
-    lines.push_at(re, im, at) { db, end => desk.show(end, db, .Some(level)) }?
+/// Pair the spectrum with the latest main channel measurement, before mixing in the other ears.
+priv fn publish(mut desk: morcego.desk.Desk, mut lines: morcego.spectrum.Flow, re: [f32], im: [f32], at: u64, level: Option<u8>) fails { morcego.spectrum.Error } {
+    lines.push_at(re, im, at) { db, end => desk.show(end, db, level) }?
 }
 
 /// Plays what the desk wants until it wants silence. `pump` runs between blocks, about 60 times a
@@ -368,6 +368,8 @@ fails { morcego.fm.Error, morcego.spectrum.Error, morcego.radio.Error, morcego.s
     let sound: Vec<f32> = []
     // The station as it is now, also while the past is heard or it is muted.
     let live: Vec<f32> = []
+    let level: Option<u8> = .None
+    let since: u64 = 0
     let pace = Pace {}
     let ramp = Ramp {}
     let idle: u64 = 0
@@ -430,6 +432,7 @@ fails { morcego.fm.Error, morcego.spectrum.Error, morcego.radio.Error, morcego.s
         }
         let .Some(want) = desk.want else { break }
         if desk.swap { break }
+        let seeking = desk.seek.is_some()
         if desk.seek is .Some(to) {
             desk.seek = .None
             morcego.radio.Radio.seek(stream, to)
@@ -455,6 +458,7 @@ fails { morcego.fm.Error, morcego.spectrum.Error, morcego.radio.Error, morcego.s
             let crowd = desk.heard(want.station_hz)
             // A hunt is one long recording, from voice to voice. Going from ear to ear changes nothing either.
             if want.station_hz != on.station_hz && !same(crowd, on.station_hz, ears) && (!desk.hunt || morcego.dial.of(want.station_hz) != morcego.dial.of(on.station_hz)) { desk.tape.cut() }
+            let gate_changed = squelch(want, desk.hunt) != squelch(on, hunting)
             hunting = desk.hunt
             prowling = desk.prowling
             let goal = if sweeping { sweep.centre_hz() } else if prowling { hunt.centre_hz() } else { centre }
@@ -469,7 +473,14 @@ fails { morcego.fm.Error, morcego.spectrum.Error, morcego.radio.Error, morcego.s
                 stale = STALE_BYTES
             }
             if want.gain != on.gain { gain = morcego.radio.Radio.set_gain(dev, want.gain)? }
-            let afresh = landed || centre != home || want.deemphasis_us != on.deemphasis_us || want.width_hz != on.width_hz
+            // A seek must not finish a voice window with samples from the old position.
+            let afresh = landed || (seeking && morcego.dial.of(want.station_hz).speaks()) || centre != home ||
+                want.deemphasis_us != on.deemphasis_us || want.width_hz != on.width_hz
+            if afresh || seeking || sweeping || prowling || want.station_hz != on.station_hz || want.gain != on.gain || gate_changed {
+                desk.now.voice = .None
+                level = .None
+                since = desk.sample_clock
+            }
             if afresh || want.station_hz != on.station_hz || !same(crowd, on.station_hz, ears) {
                 // Whoever was heard already goes on without a break, and knows its name.
                 let pool: Vec<Ear> = []
@@ -534,9 +545,25 @@ fails { morcego.fm.Error, morcego.spectrum.Error, morcego.radio.Error, morcego.s
         live.clear()
         rx.set_speed(speed)
         rx.push(re.view_of()[..count], im.view_of()[..count], mut live)
-        if !retuned && !sweeping && !prowling && desk.watched() {
-            let level = if rx.open() { envelope(live) } else { 0 }
-            publish(mut desk, mut lines, re.view_of()[..count], im.view_of()[..count], past.written / morcego.iq.CU8_BYTES, level)?
+        let end = past.written / morcego.iq.CU8_BYTES
+        if retuned || sweeping || prowling {
+            since = end
+        } else {
+            // AM and narrow FM deliver 50 ms at once. An empty output means
+            // "still collecting", not a new measurement of silence.
+            let watched = desk.watched()
+            if !live.is_empty() && (watched || morcego.dial.of(on.station_hz).speaks()) {
+                desk.now.voice = rx.reading(end, live)
+                // A replacement receiver pads its first window to stay in step
+                // with the speakers. Never date a reading before we tuned here.
+                if desk.now.voice is .Some(v) && v.start < since {
+                    desk.now.voice = .Some(morcego.voice.Reading { start: since, ..v })
+                }
+                level = .Some(envelope(live))
+            }
+            if watched {
+                publish(mut desk, mut lines, re.view_of()[..count], im.view_of()[..count], end, level)?
+            }
         }
         blend(mut live, on.station_hz, mut ears, re.view_of()[..count], im.view_of()[..count], speed, rx.open(), desk.now.lead_muted)
         if desk.now.echo.is_some() && desk.looping && !repeat.is_empty() {

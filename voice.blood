@@ -1,4 +1,4 @@
-/// Voices, in AM or narrow FM: IQ samples in, 48 kHz audio out, silent while nobody speaks. Pure code.
+/// Voice bands in AM or narrow FM: IQ samples in, squelched 48 kHz audio out. Pure code.
 namespace morcego.voice
 
 /// How a voice is sent.
@@ -43,6 +43,36 @@ priv const LOUDNESS: f32 = 0.25
 priv const LEAST_SWING_HZ: f32 = 500.0
 /// Windows without a voice before it counts as quiet: half a second.
 priv const PATIENCE: u64 = 10
+priv const SILENT_DBFS: i32 = -96
+
+/// The main channel's last completed squelch window. A carrier can open the
+/// gate even when there is almost no modulation.
+@derive(Copy, Eq, Show, std.Json)
+pub struct Reading {
+    /// Sample clock at the beginning of this window, before decimation.
+    pub start: u64
+    pub above_noise_db: f64
+    /// Opening threshold in use, including the hunt's override. Zero forces the gate open.
+    pub squelch_db: i32
+    pub open: bool
+    /// RMS after the gate and filters, before mute and mixing. Floor: -96 dBFS.
+    pub audio_dbfs: i32
+}
+
+pub fn Reading.gate(v: Reading) -> str {
+    if v.squelch_db == 0 { "bypassed" } else if v.open { "open" } else { "closed" }
+}
+
+pub fn Reading.signal(v: Reading) -> str { "${std.text.fmt_f64_fixed(v.above_noise_db, 1)} dB" }
+
+pub fn Reading.silent(v: Reading) -> bool { v.audio_dbfs <= SILENT_DBFS }
+
+pub fn Reading.audio(v: Reading) -> str { if v.silent() { "silent" } else { "${v.audio_dbfs} dBFS" } }
+
+pub fn Reading.summary(v: Reading) -> str {
+    let gate = if v.squelch_db == 0 { "bypassed" } else { "${v.gate()} (${v.squelch_db} dB)" }
+    "Squelch $gate. Signal ${v.signal()} above local noise. Audio ${v.audio()}."
+}
 
 pub struct Receiver {
     priv way: Way
@@ -61,6 +91,7 @@ pub struct Receiver {
     /// Samples of the channel that don't fill a window yet.
     priv re: Vec<f32> = []
     priv im: Vec<f32> = []
+    priv above_noise: Option<f32> = .None
     priv heard: bool = false
     /// Windows since the last voice.
     priv silence: u64 = PATIENCE
@@ -127,8 +158,26 @@ pub fn Receiver.owe(mut r: Receiver, pending: u64) {
     r.im = im
 }
 
-/// Whether someone is speaking, or was half a second ago.
+/// Whether the squelch passed any signal in the last half second.
 pub fn Receiver.open(r: Receiver) -> bool { r.silence < PATIENCE }
+
+/// Live blocks are shorter than a window, so `audio` contains at most one.
+/// Date it by the input samples still pending, independent of speaker pacing.
+pub fn Receiver.reading(r: Receiver, end: u64, audio: [f32]) -> Option<Reading> {
+    if audio.len() == 0 { return .None }
+    let .Some(db) = r.above_noise else { return .None }
+    let back = r.first_re.inputs_for(r.window + r.pending())
+    let power: f64 = 0.0
+    for x in audio { power += (x * x).to_f64() }
+    let mean = power / audio.len().to_f64()
+    .Some(Reading {
+        start: end - std.num.min(end, back)
+        above_noise_db: (db.to_f64() * 10.0).round() / 10.0
+        squelch_db: r.squelch.to_i32()
+        open: r.heard
+        audio_dbfs: if mean > 0.0 { std.num.max(SILENT_DBFS, (10.0 * std.f64.log10(mean)).round().to_i32()) } else { SILENT_DBFS }
+    })
+}
 
 /// How far the middle of the channel rises above the noise around it, in dB.
 priv fn Receiver.height(r: Receiver) -> f32 fails { morcego.spectrum.Error } {
@@ -164,8 +213,8 @@ pub fn Receiver.push(mut r: Receiver, re: [f32], im: [f32], mut out: Vec<f32>) {
     r.first_im.push(mixed_im, mut r.im)
     let wide: Vec<f32> = []
     while r.re.len() >= r.window {
-        let height: Option<f32> = try r.height()
-        r.heard = r.squelch <= 0.0 || (height ?? 0.0) > (if r.heard { std.f32.max(r.squelch - SLACK_DB, LEAST_CLOSE_DB) } else { r.squelch })
+        r.above_noise = try r.height()
+        r.heard = r.squelch <= 0.0 || (r.above_noise ?? 0.0) > (if r.heard { std.f32.max(r.squelch - SLACK_DB, LEAST_CLOSE_DB) } else { r.squelch })
         r.silence = if r.heard { 0 } else { std.num.min(r.silence + 1, PATIENCE) }
         r.voice(mut wide)
         let left = r.re.len() - r.window

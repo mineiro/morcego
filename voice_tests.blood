@@ -131,12 +131,59 @@ test "an open squelch lets the noise through, and a high one keeps a faint voice
         sky.fill(mut re, mut im, 300_000.0, level)
         rx.push(re, im, mut out)
         assert rx.open() == open && (loudness(out, 1000.0).1 > 0.01) == open
+        let .Some(v) = rx.reading(re.len(), out.view_of()[out.len() - 2400..]) else { assert false; return }
+        assert v.squelch_db == squelch && v.open == open
+        if squelch == 0 { assert v.gate() == "bypassed" && v.audio_dbfs > -60 }
         if !open {
+            assert v.gate() == "closed" && v.audio_dbfs == -96 && v.above_noise_db < 30.0
             rx.set_squelch(6)
             rx.push(re, im, mut out)
             assert rx.open()
         }
     }
+}
+
+test "the voice meter separates carrier power, modulation and the half-second hold" {
+    let rx = Receiver.new(RATE, 300_000.0, .Am, 16_000.0, 6)?
+    let sky = Sky {}
+    let re: Vec<f32> = Vec.filled(102_400, 0.0)
+    let im = re.clone()
+    let out: Vec<f32> = []
+    assert rx.reading(0, out).is_none()
+    for i in 0..6u64 {
+        let carrier = if i < 4 { 0.2 } else { 0.0 }
+        sky.fill(mut re, mut im, 300_000.0, carrier, if i < 2 { 0.6 } else { 0.0 })
+        out.clear()
+        rx.push(re, im, mut out)
+        let .Some(v) = rx.reading((i + 1) * re.len(), out) else { assert false; return }
+        assert v.start == i * re.len()
+        // 0.6 modulation at 0.8 gain gives a 0.48 peak, about -9.4 dBFS RMS before filtering.
+        if i == 1 { assert v.open && v.above_noise_db > 30.0 && v.audio_dbfs >= -11 && v.audio_dbfs <= -9 }
+        if i == 3 { assert v.open && v.above_noise_db > 30.0 && v.audio_dbfs < -40 }
+        if i == 5 { assert !v.open && rx.open() && v.audio() == "silent" }
+    }
+}
+
+test "narrow FM measurements follow the input clock across uneven reads and pacing changes" {
+    let rx = Receiver.new(RATE, 300_000.0, .Fm, 16_000.0, 6)?
+    let re: Vec<f32> = Vec.filled(512_000, 0.0)
+    let im = re.clone()
+    whistle(mut re, mut im, 300_000.0, 0.2, 1_000.0, 2_500.0)
+    let at: u64 = 0
+    let windows: u64 = 0
+    let out: Vec<f32> = []
+    while at < re.len() {
+        let end = std.num.min(re.len(), at + (if at % 2 == 0 { 16_383 } else { 32_767 }))
+        rx.set_speed(if at % 2 == 0 { 1.005 } else { 0.995 })
+        out.clear()
+        rx.push(re.view_of()[at..end], im.view_of()[at..end], mut out)
+        if rx.reading(end, out) is .Some(v) {
+            assert v.start == 102_400 * windows && v.open && v.audio_dbfs > -20
+            windows += 1
+        } else { assert out.is_empty() }
+        at = end
+    }
+    assert windows == 5
 }
 
 test "a narrow channel keeps out a neighbour that a wide one hears" {

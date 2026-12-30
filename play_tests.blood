@@ -194,7 +194,7 @@ test "waterfall timestamps follow the last sample of each row across mixed USB r
     let times: Vec<u64> = []
     for count in [16_384u64, 16_384, 16_384, 32_768, 16_384, 32_768] {
         end += count
-        publish(mut desk, mut lines, samples.view_of()[..count], samples.view_of()[..count], end, 0)?
+        publish(mut desk, mut lines, samples.view_of()[..count], samples.view_of()[..count], end, .Some(0))?
         let text = desk.clients[0].output.to_str()?
         desk.clients[0].output.clear()
         if !text.is_empty() {
@@ -439,8 +439,75 @@ priv layer morcego.radio.Radio.Sky(sent: view std.cell.Cell<u64>, at: view std.c
         into.len()
     }
     fn dropped(_stream: morcego.radio.Stream) -> u64 { 0 }
+    fn seek(_stream: morcego.radio.Stream, byte: u64) { sent.set(byte / 2) }
     fn stop(move stream: morcego.radio.Stream) { let morcego.radio.Stream { .. } = stream }
     fn close(move dev: morcego.radio.Device) { let morcego.radio.Device { .. } = dev }
+}
+
+test "a steady AM tone has no silent rows between squelch windows, even on mute" {
+    let desk = morcego.desk.Desk.new()
+    let id = desk.join()
+    request(mut desk, id, .Hello { protocol: morcego.wire.PROTOCOL, name: "meter" })
+    request(mut desk, id, .Watch { on: true })
+    let sent = std.cell.Cell.new<u64>(7 * RATE.to_u64())
+    let at = std.cell.Cell.new<u32>(0)
+    let pitch = std.cell.Cell.new<u64>(0)
+    let least = std.cell.Cell.new<u64>(100_000)
+    let rows = std.cell.Cell.new<u64>(0)
+    let first = morcego.desk.Want { device: 0, station_hz: 127_850_000, gain: .Auto, deemphasis_us: 75, muted: true }
+    desk.want = .Some(first)
+    provide { morcego.radio.Radio.Sky(sent, at), morcego.speaker.Speaker.Ear(pitch, least) } {
+        play(mut desk, first) { mut d =>
+            for line in d.clients[0].output.to_str()?.lines() {
+                if line.is_empty() { continue }
+                let .Row { row } = std.json.decode<morcego.wire.Reply>(line)? else { continue }
+                if row.at <= 4 * 32_768 { continue }
+                assert row.muted && (row.audio_level ?? 0) > 100
+                let .Some(v) = row.voice else { assert false; return }
+                assert v.open && v.above_noise_db > 6.0 && v.audio_dbfs > -15
+                assert v.start == (row.at / 102_400 - 1) * 102_400
+                rows.set(rows.get() + 1)
+            }
+            d.clients[0].output.clear()
+            if d.sample_clock >= 54 * 32_768 { d.want = .None }
+        }?
+    }
+    assert rows.get() == 50 && pitch.get() == 0
+}
+
+test "status forgets the old voice on seek and retune even with no watcher" {
+    let desk = morcego.desk.Desk.new()
+    let sent = std.cell.Cell.new<u64>(7 * RATE.to_u64())
+    let at = std.cell.Cell.new<u32>(0)
+    let pitch = std.cell.Cell.new<u64>(0)
+    let least = std.cell.Cell.new<u64>(100_000)
+    let first = morcego.desk.Want { device: 0, station_hz: 127_850_000, gain: .Auto, deemphasis_us: 75, muted: true }
+    desk.want = .Some(first)
+    provide { morcego.radio.Radio.Sky(sent, at), morcego.speaker.Speaker.Ear(pitch, least) } {
+        play(mut desk, first) { mut d =>
+            let v = d.state().voice
+            let block = d.sample_clock / 32_768
+            if block == 5 {
+                assert v is .Some(m) && m.open && m.audio_dbfs > -15
+                d.seek = .Some(0)
+                d.changed = true
+            }
+            if block == 6 { assert v.is_none() }
+            if block == 7 {
+                assert v is .Some(m) && !m.open && m.silent() && m.start == 5 * 32_768
+            }
+            if block == 11 {
+                d.want = .Some(morcego.desk.Want { station_hz: 127_500_000, ..first })
+                d.changed = true
+            }
+            // The hardware moves: the next 80 ms still belong to the old centre.
+            if block > 11 && block <= 16 { assert v.is_none() }
+            if block == 20 {
+                assert v is .Some(m) && m.open && m.start >= 16 * 32_768
+                d.want = .None
+            }
+        }?
+    }
 }
 
 test "a hunt lands on a voice, is heard, waits for the answer and goes on" {

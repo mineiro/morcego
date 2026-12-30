@@ -28,6 +28,31 @@ priv fn obey(mut d: Desk) {
     if d.want is .Some(w) { d.applied(w.station_hz, w.station_hz - 300_000, w.gain, w.muted) } else { d.stopped(.None) }
 }
 
+test "a watcher sees the current gate during the hold and only live status reports it" {
+    let d = Desk.new()
+    let id = visitor(mut d, "terminal")
+    tell(mut d, id, listen(123_400_000))
+    obey(mut d)
+    tell(mut d, id, .Watch { on: true })
+    let _ = heard(mut d, id)
+    for open in [true, false] {
+        d.now.quiet = open
+        let m = morcego.voice.Reading { start: 0, above_noise_db: if open { 12.0 } else { 0.1 }, open, squelch_db: 6, audio_dbfs: if open { -12 } else { -96 } }
+        d.now.voice = .Some(m)
+        d.show(131_072, [-80.0], .Some(if open { 180 } else { 0 }))
+        let reply = std.json.decode<morcego.wire.Reply>(heard(mut d, id))?
+        assert reply is .Row { row } && row.muted == !open && row.voice == .Some(m)
+    }
+    assert d.state().voice.is_some()
+    d.now.echo = .Some(morcego.wire.Echo { station_hz: 123_400_000, behind: 32_768 })
+    assert d.state().voice.is_none()
+    d.now.echo = .None
+    d.now.scanning = true
+    assert d.state().voice.is_none()
+    d.stopped(.None)
+    assert d.now.voice.is_none()
+}
+
 test "a selected replay compensates for blocks received since the screen was drawn" {
     let d = Desk.new()
     let id = visitor(mut d, "terminal")

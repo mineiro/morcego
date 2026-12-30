@@ -206,6 +206,7 @@ priv fn Desk.listeners(d: Desk) -> u64 {
 
 pub fn Desk.state(d: Desk) -> morcego.wire.State {
     let s = d.now.clone()
+    if s.echo.is_some() || s.scanning || s.sky || !s.playing { s.voice = .None }
     s.demo = d.demo
     if d.demo { s.missing = !d.dongle_ready() }
     s.listeners = d.listeners()
@@ -1116,9 +1117,11 @@ pub fn Desk.show(mut d: Desk, at: u64, db: [f32], audio_level: Option<u8> = .Non
             if !e.quiet && !e.muted && (!soloing || e.solo) && e.station_hz != d.now.station_hz { ears.push(e.station_hz) }
         }
     }
-    let muted = d.now.muted || d.now.lead_muted || soloing || d.now.quiet || d.now.echo.is_some()
+    let quiet = if d.now.voice is .Some(v) { !v.open } else { d.now.quiet }
+    let muted = d.now.muted || d.now.lead_muted || soloing || quiet || d.now.echo.is_some()
     let row = morcego.wire.Row.new(d.now.centre_hz, d.now.station_hz, muted, at, db, if d.want is .Some(w) { w.width_hz } else { 0 }, ears)
     row.audio_level = audio_level
+    row.voice = d.now.voice
     let line = morcego.wire.encode(morcego.wire.Reply.Row { row: move row })
     for c in mut d.clients { if c.watching && c.output.len() < MAX_ROWS_UNREAD { c.output.push_str(line) } }
 }
@@ -1332,6 +1335,7 @@ pub fn Desk.stopped(mut d: Desk, trouble: Option<str>, missing: bool = false) {
     d.sky = false
     d.now.sky = false
     d.now.reception = .None
+    d.now.voice = .None
     d.seek = .None
     d.swap = false
     d.now.showing = .None

@@ -56,5 +56,9 @@ pub fn Receiver.follow(mut r: Receiver, old: Receiver) {
 /// Whether there is something to hear. FM never stops.
 pub fn Receiver.open(r: Receiver) -> bool { r.voice.is_empty() || r.voice[0].open() }
 
+pub fn Receiver.reading(r: Receiver, end: u64, audio: [f32]) -> Option<morcego.voice.Reading> {
+    if r.voice.is_empty() { .None } else { r.voice[0].reading(end, audio) }
+}
+
 /// How far a station is from where it should be, in Hz, once it is sure. Only for clear FM stations.
 pub fn Receiver.astray(r: Receiver) -> Option<f64> { if r.fm.is_empty() { .None } else { r.fm[0].astray() } }

@@ -10,6 +10,18 @@ test "legacy status has no evidence of whether a correction was applied" {
     assert old.calibration().is_empty() && old.applied_ppm.is_none()
 }
 
+test "voice diagnostics are optional on both status and rows" {
+    let old = std.json.decode<State>(r#"{"playing":true,"station_hz":123400000,"quiet":false}"#)?
+    assert old.voice.is_none() && !std.json.encode(old).contains("\"voice\"")
+    let row = Row.new(123_100_000, 123_400_000, true, 131_072, [-77.0])
+    assert !std.json.encode(row).contains("\"voice\"") && std.json.decode<Row>(std.json.encode(row))?.voice.is_none()
+    let v = morcego.voice.Reading { start: 0, above_noise_db: -1.5, open: true, squelch_db: 0, audio_dbfs: -18 }
+    row.voice = .Some(v)
+    old.voice = .Some(v)
+    assert std.json.decode<Row>(std.json.encode(row))?.voice == .Some(v)
+    assert std.json.decode<State>(std.json.encode(old))?.voice == .Some(v)
+}
+
 test "a replay may be anchored to a sample or relative as in older clients" {
     let old = std.json.decode<Request>(r#"{"do":"replay","station_hz":98300000,"behind":32768}"#)?
     assert old == Request.Replay { station_hz: 98_300_000, behind: 32_768, at: 0 }

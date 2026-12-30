@@ -99,6 +99,13 @@ pub fn Fir.push(mut f: Fir, input: [f32], mut out: Vec<f32>) {
     f.held.truncate(left)
 }
 
+/// How many input samples fed the last `n` outputs. The first output of a
+/// decimating filter arrives on the first input, so its last stride can be short.
+pub fn Fir.inputs_for(f: Fir, n: u64) -> u64 {
+    if n == 0 { return 0 }
+    n * f.every - (f.taps.len() - 1 - f.held.len())
+}
+
 /// Plays a signal slightly faster or slower, by reading between its samples.
 @derive(Copy)
 pub struct Stretch {
