@@ -1,0 +1,260 @@
+namespace morcego.term
+
+// Heard stores six shade steps per dB starting at +2.5 dB. Open at +6 dB.
+priv const ROOST_OPEN: i32 = 21
+
+@derive(Copy)
+priv struct RoostPeak {
+    first: u64 = 0
+    stop: u64 = 0
+    at: u64 = 0
+    level: i32 = -1
+    measured: u64 = 0
+    active: u64 = 0
+}
+
+priv struct RoostCache {
+    // Keep one sweep of measurements even if a frozen screen outlives Heard.
+    lanes: Vec<u32> = []
+    samples: Vec<i32> = []
+    peaks: Vec<RoostPeak> = []
+    last: u64 = 0
+    pitch: u64 = 0
+}
+
+// One turn of padding lets the first sweep have a full, unmeasured past.
+priv fn roost_clock(end: u64) -> u64 { end / LENS_STEP + FALL_TARGET_LINES }
+
+priv fn RoostCache.receive(mut c: RoostCache, heard: morcego.band.Heard, end: u64) {
+    let now = roost_clock(end)
+    if now == c.last { return }
+    let n = c.lanes.len()
+    let span = FALL_TARGET_LINES
+    let fresh = now - std.num.min(now, c.last)
+    let full = now < c.last || fresh >= span
+    let added = if full { span } else { fresh }
+    if full {
+        c.samples = Vec.filled(span * n, -1)
+        c.peaks.clear()
+    } else {
+        for age in 0..added {
+            let base = (now - age) % span * n
+            for i in 0..n { c.samples[base + i] = -1 }
+        }
+    }
+    // A skipped row stays empty in its own place on the clock. Each line
+    // knows its own passband, including on the other side of a retune.
+    let previous = std.u64.MAX
+    for age in 0..std.num.min(heard.count, morcego.band.LINES) {
+        let .Some(line) = heard.line(age) else { break }
+        if line.end > previous || line.end == 0 { break }
+        previous = line.end
+        if line.end > end { continue }
+        let behind = (end - line.end) / LENS_STEP
+        if behind >= added { break }
+        let base = (now - behind) % span * n
+        for i in 0..n {
+            let sample = lens_channel(heard, line, c.lanes[i])
+            if sample > 0 && sample <= 256 { c.samples[base + i] = sample.to_i32() - 1 }
+        }
+    }
+    c.last = now
+}
+
+priv fn RoostCache.level(c: RoostCache, at: u64, lane: u64) -> i32 {
+    c.samples[at % FALL_TARGET_LINES * c.lanes.len() + lane]
+}
+
+// A column owns a half-open interval of absolute line times. Only the
+// leading and trailing intervals change between steps of the sweep. At the
+// seam, give the unexpired tail of the old column to its oldest neighbour:
+// all 500 lines remain visible and an old spike can never appear at NOW.
+priv fn RoostCache.bucket(mut c: RoostCache, width: u64) {
+    let n = c.lanes.len()
+    if c.peaks.len() != width * n { c.peaks = Vec.filled(width * n, RoostPeak {}) }
+    let span = FALL_TARGET_LINES
+    let head = c.last % span * width / span
+    let base = c.last - c.last % span
+    for x in 0..width {
+        let turn = if x > head { base - span } else { base }
+        let first = if x == (head + 1) % width { c.last + 1 - span } else { turn + (x * span + width - 1) / width }
+        let stop = if x == head { c.last + 1 } else { turn + ((x + 1) * span + width - 1) / width }
+        if c.peaks[x * n].first == first && c.peaks[x * n].stop == stop { continue }
+        for i in 0..n {
+            let p = RoostPeak { first, stop }
+            for at in first..stop {
+                let value = c.level(at, i)
+                if value < 0 { continue }
+                p.measured += 1
+                if value >= ROOST_OPEN { p.active += 1 }
+                if value >= p.level { p.level = value; p.at = at }
+            }
+            c.peaks[x * n + i] = p
+        }
+    }
+}
+
+priv fn roost_hit(l: Scope, col: u64, row: u64) -> Option<(u32, u64)> {
+    if l.rc.pitch == 0 || row < l.y0 || row >= l.y0 + l.height || col < l.x0 || col >= l.x0 + l.width { return .None }
+    // The markers between two traces point down into the following lane.
+    let lane = (row - l.y0 + 1) / l.rc.pitch
+    let p = l.rc.peaks[(col - l.x0) * l.rc.lanes.len() + lane]
+    let now = roost_clock(l.end)
+    if p.measured == 0 || now != l.rc.last { return .None }
+    // A click on a transient goes to the very line that made the mark.
+    // On the head, prefer following now unless a burst has already ended.
+    if p.stop == now + 1 {
+        let live = l.rc.level(now, lane)
+        if live >= ROOST_OPEN || (live >= 0 && p.active == 0) { return .Some((l.rc.lanes[lane], 0)) }
+    }
+    .Some((l.rc.lanes[lane], now - p.at))
+}
+
+priv fn roost_db(level: i32) -> str {
+    if level < 0 { return "--" }
+    if level == 0 { return "<3" }
+    if level == 255 { return "45+" }
+    "${(level + 18) / 6}"
+}
+
+// The height scale is identical across lanes. Use the same neutral ink for
+// every crest, including the one we hear; the bat carries the accent.
+priv fn roost_bar(mut g: terminal.Grid, x: u64, floor: u64, h: u64, p: RoostPeak, pulse: bool, ascii: bool, k: morcego.paint.Look) {
+    let gap = p.measured < p.stop - p.first
+    if p.active == 0 {
+        let glyph: u32 = if p.measured == 0 { '/' } else if gap { '*' } else { '.' }
+        one(mut g, x, floor, glyph, grounded(k, if gap { k.dim } else { k.border }))
+        return
+    }
+    let level = p.level.to_u64()
+    let steps = std.num.max(1, ((level + 15) * h * 8 + 135) / 270)
+    let top = (steps - 1) / 8
+    let tip = (steps - 1) % 8
+    // Short, repeatable runs of identical terminal styles under the crest.
+    let crest = shade(k, k.ink, 0.46 + 0.036 * (level / 16).to_f32())
+    let fill = shade(k, k.ink, 0.14 + 0.05 * (level / 64).to_f32())
+    for dy in 0..top + 1 {
+        let glyph: u32 = if pulse { if ascii { '!' } else { 0x2503 } }
+            else if ascii { if dy == top { "-:=+o#%@".byte(tip).to_u32() } else { '+' } }
+            else if dy == top { 0x2581 + tip.to_u32() } else { 0x2588 }
+        let rgb = if dy == top || pulse { crest } else { fill }
+        if dy == 0 && gap { one(mut g, x, floor, '*', ink(k.ink, fill)) }
+        else { one(mut g, x, floor - dy, glyph, grounded(k, rgb)) }
+    }
+}
+
+priv fn roost_lane(l: Scope, mut g: terminal.Grid, i: u64, book: morcego.book.Book, heard: u32, ascii: bool, k: morcego.paint.Look) {
+    let hz = l.rc.lanes[i]
+    let chosen = hz == l.look_hz
+    let bat = hz == heard
+    let h = l.rc.pitch - 1
+    let top = l.y0 + i * l.rc.pitch
+    let label = top + (h - 1) / 2
+    let floor = top + h - 1
+    let edge = l.x0 + l.width
+    let dim = grounded(k, k.dim)
+    let text = grounded(k, k.ink)
+    let accent = grounded(k, k.accent_text)
+    let wide = l.x0 >= 21
+    let freq: u64 = if wide { 6 } else { 3 }
+    if chosen { word(mut g, 0, label, ">", text) }
+    if bat { word(mut g, 1, label, if wide { "\\^/" } else { "^" }, accent) }
+    word(mut g, freq, label, mh(hz), if chosen { ink(k.ground, k.ink) } else { text })
+    let tx = freq + std.num.max(6, mh(hz).len() + 1)
+    let _ = terminal.put_str_clipped(mut g, tx, label, l.x0 - tx, book.name(hz), if bat { accent } else { dim })
+    if h >= 2 {
+        let khz = std.text.fmt_f64_fixed(morcego.dial.of(hz).half_channel() / 500.0, 1)
+        word(mut g, freq, label + 1, "$khz kHz", dim)
+    }
+
+    let now = l.rc.last
+    let peak: i32 = -1
+    let active: u64 = 0
+    let seen: u64 = 0
+    for x in 0..l.width {
+        let p = l.rc.peaks[x * l.rc.lanes.len() + i]
+        peak = std.num.max(peak, p.level)
+        active += p.active
+        seen += p.measured
+        // A burst straddling a column boundary must not acquire an impulse.
+        let pulse = p.active == 1 && p.at > now + 1 - FALL_TARGET_LINES && p.at < now &&
+            l.rc.level(p.at - 1, i) >= 0 && l.rc.level(p.at - 1, i) < ROOST_OPEN &&
+            l.rc.level(p.at + 1, i) >= 0 && l.rc.level(p.at + 1, i) < ROOST_OPEN
+        roost_bar(mut g, l.x0 + x, floor, h, p, pulse, ascii, k)
+    }
+    let at = now - std.num.min(l.age, FALL_TARGET_LINES - 1)
+    let value = if l.expired { "--" } else { roost_db(l.rc.level(at, i)) }
+    let high = roost_db(peak)
+    word(mut g, edge + 4 - value.len(), label, value, if chosen { text } else { dim })
+    word(mut g, edge + 9 - high.len(), label, high, text)
+    if edge + 16 <= g.cols {
+        let duty = if seen < FALL_TARGET_LINES { "--" } else if active > 0 && active < 5 { "<1%" } else { "${active * 100 / seen}%" }
+        word(mut g, edge + 15 - duty.len(), label, duty, dim)
+    }
+}
+
+priv fn roost(mut l: Scope, app: morcego.app.App, history: morcego.band.Heard, mut g: terminal.Grid, depth: terminal.ColorDepth) {
+    let k = app.look
+    let ascii = plain(depth) || (g.glyphs is .Ascii)
+    let wide = g.cols >= 80
+    let duty = g.cols >= 92
+    let n = l.rc.lanes.len()
+    let pitch = (g.rows - 6) / n
+    let pad = (g.rows - 6 - pitch * n) / 2
+    let right: u64 = if duty { 16 } else { 10 }
+    l.x0 = if wide { 21 } else { 18 }
+    l.width = std.num.min(g.cols - l.x0 - right, FALL_TARGET_LINES)
+    l.y0 = 4 + pad
+    l.height = pitch * n - 1
+    l.rf_rows = 0
+    l.rc.pitch = pitch
+    l.rc.receive(history, l.end)
+    l.rc.bucket(l.width)
+
+    let text = grounded(k, k.ink)
+    let dim = grounded(k, k.dim)
+    let rule = grounded(k, k.border)
+    let edge = l.x0 + l.width
+    let title = l.y0 - 2
+    let head = l.x0 + l.rc.last % FALL_TARGET_LINES * l.width / FALL_TARGET_LINES
+    let heard = if app.state.echo is .Some(e) { e.station_hz } else { app.playing_hz() ?? 0 }
+    let sample = if l.age > 0 { "Pick" } else if l.frozen { "End" } else { "Now" }
+    word(mut g, if wide { 6 } else { 3 }, title, "MHz   Channel", dim)
+    word(mut g, edge + 4 - sample.len(), title, "$sample  Max", dim)
+    if duty { word(mut g, edge + 12, title, "On", dim) }
+    word(mut g, 1, title + 1, "8 s sweep ->", text)
+    word(mut g, edge + 1, title + 1, if duty { "dB over noise" } else { "   dB" }, dim)
+    for x in l.x0..edge { one(mut g, x, title + 1, if ascii { '-' } else { 0x2500 }, rule) }
+    for sec in 0..8u64 {
+        let x = l.x0 + sec * l.width / 8
+        word(mut g, x, title, "${sec}s", dim)
+        one(mut g, x, title + 1, if ascii { '+' } else { 0x252C }, rule)
+        for i in 1..n { one(mut g, x, l.y0 + i * pitch - 1, '.', rule) }
+    }
+    // Leave every measurement untouched, including a one-line event under
+    // the pointer. The two markers share the rail only on the first lane.
+    let at = l.rc.last - std.num.min(l.age, FALL_TARGET_LINES - 1)
+    let cursor = l.x0 + at % FALL_TARGET_LINES * l.width / FALL_TARGET_LINES
+    if cursor == head && l.age > l.rc.last % FALL_TARGET_LINES {
+        cursor = l.x0 + (head - l.x0 + 1) % l.width
+    }
+    let first = !l.expired && l.look_hz == l.rc.lanes[0]
+    let stamp = if l.frozen { "END" } else { "NOW" }
+    if head + 4 < edge && !(first && cursor > head && cursor <= head + 3) {
+        word(mut g, head + 1, title + 1, stamp, text)
+    } else if head >= l.x0 + 4 && !(first && cursor < head && cursor + 3 >= head) {
+        word(mut g, head - 3, title + 1, stamp, text)
+    } else { word(mut g, 14, title + 1, stamp, text) }
+    one(mut g, head, title + 1, if ascii { 'v' } else { 0x25BC }, text)
+    for i in 1..n { one(mut g, head, l.y0 + i * pitch - 1, if ascii { '|' } else { 0x2502 }, dim) }
+    for i in 0..n {
+        roost_lane(l, mut g, i, app.book, heard, ascii, k)
+        if l.look_hz == l.rc.lanes[i] && !l.expired && (i > 0 || cursor != head) {
+            one(mut g, cursor, l.y0 + i * pitch - 1, if ascii { 'v' } else { 0x25BC }, text)
+        }
+    }
+
+    let key = if duty { "> look   ^ hear   . quiet   / unmeasured   * partial   On = time at 6 dB or more" }
+        else { "> look  ^ hear  . quiet  / gap  * partial  dB over noise" }
+    word(mut g, 1, g.rows - 3, key, dim)
+}

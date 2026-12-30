@@ -1,0 +1,574 @@
+namespace morcego.term
+
+// Lens keeps the tuned passband on the live plot. The crosshair and inspector
+// belong to the selection, including when another station is being replayed.
+priv const LENS_STEP: u64 = 32_768
+priv const LENS_SPAN: u64 = morcego.paint.FALL_TARGET_LINES
+
+@derive(Copy)
+priv struct LensPeak {
+    level: u16 = 0
+    age: u64 = 0
+    gap: u64 = LENS_SPAN
+}
+
+priv struct LensCache {
+    // The first w columns are the RF view. The remaining columns hold an
+    // independent measurement across each channel, including a manual one.
+    lanes: Vec<u32> = []
+    w: u64 = 0
+    lo: f64 = 0.0
+    span: f64 = 0.0
+    clock: u64 = 0
+    count: u64 = 0
+    manual: u32 = 0
+    channel: u64 = 0
+    lines: Vec<u16> = []
+    field: Vec<LensPeak> = []
+    trace: Vec<LensPeak> = []
+    stations: Vec<LensPeak> = []
+    // Geometry of the last painted inspector, also used for hit testing.
+    tx: u64 = 0
+    ty: u64 = 0
+    th: u64 = 0
+    list: u64 = 0
+    pitch: u64 = 1
+}
+
+priv fn LensCache.stride(c: LensCache) -> u64 { c.w + c.lanes.len() + 1 }
+
+// Zero is missing. 1..256 are the real Heard shades, including measured
+// silence. Bit 9 means only part of this RF interval was captured.
+priv fn lens_sample(h: morcego.band.Heard, line: morcego.band.Line, a: f64, b: f64) -> u16 {
+    if h.shade(line, a, b) is .Some(v) { return 1 + v.to_u16() }
+    let low = line.centre_hz.to_f64() - morcego.band.WIDEST_HZ / 2.0
+    let high = low + morcego.band.WIDEST_HZ
+    if b <= low || a >= high { return 0 }
+    let left = std.f64.max(a, low)
+    // Heard.shade needs a right neighbour for interpolation. Include both
+    // end bins explicitly when this is the last column of a full-span view.
+    let bin = morcego.band.WIDEST_HZ / morcego.play.BINS.to_f64()
+    let last = high - bin
+    let top: u8 = 0
+    if left < last { top = h.shade(line, left, std.f64.min(b, last - 0.001)) ?? 0 }
+    if b >= last {
+        if left <= last - bin { top = std.num.max(top, h.shade(line, last - bin, last - bin) ?? 0) }
+        top = std.num.max(top, h.shade(line, last - 0.001, last - 0.001) ?? 0)
+    }
+    let flag: u16 = if a < low || b > high { 512 } else { 0 }
+    flag + 1 + top.to_u16()
+}
+
+priv fn lens_channel(h: morcego.band.Heard, line: morcego.band.Line, hz: u32) -> u16 {
+    let half = morcego.dial.of(hz).half_channel()
+    lens_sample(h, line, hz.to_f64() - half, hz.to_f64() + half)
+}
+
+// Move by the sample clock, never by packet count. A dropped packet leaves
+// its slot empty. A stationary clock preserves the projection during freeze.
+priv fn LensCache.project(mut c: LensCache, h: morcego.band.Heard, v: morcego.band.View, w: u64, end: u64, hz: u32) -> u64 {
+    let reset = c.w != w || c.lo != v.lo || c.span != v.span || c.count > h.count || end < c.clock || end % LENS_STEP != c.clock % LENS_STEP
+    let fresh = if reset { LENS_SPAN } else { std.num.min(LENS_SPAN, (end - c.clock) / LENS_STEP) }
+    c.lo = v.lo
+    c.span = v.span
+    c.clock = end
+    c.count = h.count
+    c.w = w
+    let stride = c.stride()
+    let last = stride - 1
+    c.channel = last
+    for i in 0..c.lanes.len() { if hz == c.lanes[i] { c.channel = w + i } }
+    let changed = c.channel == last && c.manual != hz
+    if changed { c.manual = hz }
+    if fresh == 0 && !changed { return 0 }
+    if c.lines.len() != stride * LENS_SPAN {
+        c.lines = Vec.filled(stride * LENS_SPAN, 0)
+    } else if fresh > 0 {
+        if fresh < LENS_SPAN { c.lines.copy_within(fresh * stride, 0, (LENS_SPAN - fresh) * stride) }
+        for i in 0..fresh * stride { c.lines[i] = 0 }
+    }
+    if changed { for i in fresh..LENS_SPAN { c.lines[i * stride + last] = 0 } }
+    let step = v.span / w.to_f64()
+    let previous = std.u64.MAX
+    for i in 0..std.num.min(h.count, morcego.band.LINES) {
+        let .Some(line) = h.line(i) else { break }
+        if line.end > previous || line.end == 0 { break }
+        previous = line.end
+        if line.end > end { continue }
+        let age = (end - line.end) / LENS_STEP
+        if age >= LENS_SPAN || (!changed && age >= fresh) { break }
+        let at = age * stride
+        if age < fresh {
+            for x in 0..w {
+                let a = v.lo + x.to_f64() * step
+                c.lines[at + x] = lens_sample(h, line, a, v.lo + (x + 1).to_f64() * step)
+            }
+            for j in 0..c.lanes.len() { c.lines[at + w + j] = lens_channel(h, line, c.lanes[j]) }
+        }
+        if c.manual != 0 { c.lines[at + last] = lens_channel(h, line, c.manual) }
+    }
+    fresh
+}
+
+// Reuse a maximum until it falls out of the cell. Only the incoming strip
+// can beat it. Keep the newest missing sample too, so partial cells recover
+// as soon as the gap has scrolled past. Ties favour the more recent peak.
+priv fn LensCache.peak(c: LensCache, x: u64, first: u64, stop: u64, old: LensPeak, fresh: u64) -> LensPeak {
+    let p = old
+    let until = std.num.min(stop, first + fresh)
+    if p.age + fresh >= stop {
+        p = LensPeak { age: first }
+        until = stop
+    } else {
+        p.age += fresh
+        p.gap = std.num.min(LENS_SPAN, p.gap + fresh)
+    }
+    let stride = c.stride()
+    for age in first..until {
+        let code = c.lines[age * stride + x]
+        if code == 0 || code > 256 { p.gap = std.num.min(p.gap, age) }
+        let level = code & 511
+        if level > p.level || (level == p.level && age < p.age) {
+            p.level = level
+            p.age = age
+        }
+    }
+    if p.gap >= stop { p.gap = LENS_SPAN }
+    p
+}
+
+// The inverse of floor(age * size / 500), for both orientations.
+priv fn lens_edge(i: u64, size: u64) -> u64 { (i * LENS_SPAN + size - 1) / size }
+
+priv fn lens_update(mut c: LensCache, h: morcego.band.Heard, v: morcego.band.View, w: u64, rows: u64, end: u64, hz: u32, tw: u64) {
+    let prior = c.channel
+    let manual = c.manual
+    let fresh = c.project(h, v, w, end, hz)
+    let field_shift = if c.field.len() != w * rows { LENS_SPAN } else { fresh }
+    if c.field.len() != w * rows { c.field = Vec.filled(w * rows, LensPeak {}) }
+    if field_shift > 0 {
+        for y in 0..rows {
+            let first = lens_edge(y, rows)
+            let stop = lens_edge(y + 1, rows)
+            for x in 0..w {
+                let i = y * w + x
+                let next = c.peak(x, first, stop, c.field[i], field_shift)
+                c.field[i] = next
+            }
+        }
+    }
+    let trace_shift = if c.trace.len() != tw || prior != c.channel || manual != c.manual { LENS_SPAN } else { fresh }
+    if c.trace.len() != tw { c.trace = Vec.filled(tw, LensPeak {}) }
+    if trace_shift > 0 {
+        for i in 0..tw {
+            let next = c.peak(c.channel, lens_edge(i, tw), lens_edge(i + 1, tw), c.trace[i], trace_shift)
+            c.trace[i] = next
+        }
+    }
+    if c.stations.is_empty() { c.stations = Vec.filled(c.lanes.len(), LensPeak {}) }
+    if fresh > 0 {
+        for i in 0..c.lanes.len() {
+            let next = c.peak(w + i, 0, LENS_SPAN, c.stations[i], fresh)
+            c.stations[i] = next
+        }
+    }
+}
+
+priv fn lens_hit(l: Scope, col: u64, row: u64) -> Option<(u32, u64)> {
+    let c = l.lc
+    let right = c.tx + c.trace.len()
+    if c.list == 0 && c.th != 0 && row == c.ty && col > right && col <= right + 3 { return .Some((l.look_hz, 0)) }
+    if col < c.tx || col >= right { return .None }
+    let under = c.ty + c.th
+    if row >= c.ty && (row < under || (c.list != 0 && row == under)) {
+        let i = right - col - 1
+        let at = c.trace[i]
+        let age = if at.level == 0 { lens_edge(i, c.trace.len()) } else { at.age }
+        return .Some((l.look_hz, age))
+    }
+    if c.list == 0 { return .None }
+    if row == under + 1 && col + 3 >= right { return .Some((l.look_hz, 0)) }
+    if row >= c.list {
+        let i = (row - c.list) / c.pitch
+        if i < c.lanes.len() && (row - c.list) % c.pitch == 0 {
+            let p = c.stations[i]
+            return .Some((c.lanes[i], if col + 4 >= right && p.level > 0 { p.age } else { l.age }))
+        }
+    }
+    .None
+}
+
+priv fn lens_focus(k: morcego.paint.Look) -> u32 { if k.day { 0x005F73 } else { 0x83E7F1 } }
+
+priv fn lens_right(mut g: terminal.Grid, edge: u64, y: u64, text: str, style: terminal.Style) {
+    word(mut g, edge - std.num.min(edge, text.len()), y, text, style)
+}
+
+// Invert the receiver’s quantised shade scale (band.blood). Avoid a claim of
+// precision below the floor gate or above the saturation point.
+priv fn lens_db(code: u16) -> str {
+    let n = code & 511
+    if n == 0 { "--" } else if n == 1 { "<3" } else if n == 256 { "45+" } else { "${(n + 17) / 6}" }
+}
+
+priv fn lens_time(l: Scope) -> str {
+    if l.expired { return "EXPIRED" }
+    if l.age == 0 { return if l.frozen { "end" } else { "now" } }
+    "-${std.text.fmt_f64_fixed(l.age.to_f64() * 0.016, 3)}s"
+}
+
+priv fn lens_col(l: Scope, hz: f64) -> u64 {
+    let f = l.view.across(hz)
+    if f < 0.0 || f >= 1.0 { l.width } else { std.num.min(l.width - 1, (f * l.width.to_f64()).to_u64()) }
+}
+
+// A vertical bar is scaled in eighths of a cell, including in the small
+// horizontal history. Plain terminals retain a four-step tip.
+priv fn lens_bar(n: u64, ascii: bool) -> u32 {
+    if ascii { " ..::++##".byte(n).to_u32() } else { 0x2580 + n.to_u32() }
+}
+
+priv fn lens_rf(l: Scope, app: morcego.app.App, mut g: terminal.Grid, ascii: bool) {
+    let k = app.look
+    let focus = lens_focus(k)
+    let h = app.heard
+    let chosen = lens_col(l, l.look_hz.to_f64())
+    let tune = app.station_hz
+    let step = l.view.span / l.width.to_f64()
+    let left = h.centre_hz.to_f64() - morcego.band.WIDEST_HZ / 2.0
+    let right = left + morcego.band.WIDEST_HZ
+    let edge = l.x0 + l.width
+    let rf = if app.state.showing.is_some() { " RF FILE " } else if app.state.demo { " RF DEMO " } else if !app.state.playing { " RF OFF  " } else { " RF LIVE " }
+    word(mut g, 0, 2, rf, ink(k.ground, k.ink))
+    word(mut g, 10, 2, "dB over noise", grounded(k, k.dim))
+    let ear = app.here_hz()
+    let heard = app.playing_hz().is_some() || (app.state.echo.is_some() && !app.state.muted)
+    let bat = lens_col(l, ear.to_f64())
+    let art = if heard { "^v^" } else { "-v-" }
+    word(mut g, 24, 2, art, grounded(k, if heard { k.accent_text } else { k.dim }))
+    if bat < l.width && edge >= 75 {
+        word(mut g, 28, 2, mh(ear), grounded(k, k.accent_text))
+    }
+    let marker = if chosen < l.width { "+" } else if l.look_hz.to_f64() < l.view.lo { "<" } else { ">" }
+    if l.lc.list != 0 && chosen < l.width {
+        let span = (l.view.span / 1000.0).round().to_u64()
+        lens_right(mut g, edge - 1, 2, "$span kHz span", grounded(k, k.dim))
+    } else {
+        let label = "$marker ${mh(l.look_hz)}  ${lens_time(l)}"
+        if edge >= 45 + label.len() { label = " LOOK $label " }
+        lens_right(mut g, edge, 2, label, ink(k.ground, focus))
+    }
+    let tall = l.rf_rows * 8
+    for r in 0..l.rf_rows {
+        let y = 3 + r
+        let guide = r == 0 || r == l.rf_rows / 2 || r + 1 == l.rf_rows
+        if guide { lens_right(mut g, l.x0 - 1, y, if r == 0 { "50" } else if r + 1 == l.rf_rows { "0" } else { "25" }, grounded(k, k.dim)) }
+        one(mut g, l.x0 - 1, y, if ascii { '|' } else if guide { 0x251C } else { 0x2502 }, grounded(k, k.border))
+    }
+    for x in 0..l.width {
+        let a = l.view.lo + step * x.to_f64()
+        let b = a + step
+        let missing = h.count == 0 || b <= left || a >= right
+        let level = if missing { 0.0f32 } else { h.level_between(std.f64.max(a, left), std.f64.min(b, right)) }
+        let height = std.num.min(tall, (level * tall.to_f32() / 50.0).round().to_u64())
+        let tuned = ((a + b) / 2.0 - tune.to_f64()).abs() < app.half_channel() || (a <= tune.to_f64() && tune.to_f64() < b)
+        let tone = if tuned { k.accent } else { k.ink }
+        for r in 0..l.rf_rows {
+            let y = 3 + l.rf_rows - 1 - r
+            let n = std.num.min(8, height - std.num.min(height, r * 8))
+            if missing {
+                one(mut g, l.x0 + x, y, '/', grounded(k, k.border))
+            } else if n > 0 {
+                let fill = if n < 8 || r * 8 + 8 >= height || ascii { tone } else { shade(k, tone, 0.46) }
+                one(mut g, l.x0 + x, y, lens_bar(n, ascii), grounded(k, fill))
+            } else if x == chosen {
+                one(mut g, l.x0 + x, y, if ascii { '|' } else { 0x2506 }, grounded(k, focus))
+            } else if y == 3 + l.rf_rows / 2 && x % 3 == 0 {
+                one(mut g, l.x0 + x, y, '.', grounded(k, k.border))
+            }
+        }
+    }
+}
+
+// Give the selected label first choice of columns, then the station, then
+// the regular graduations. No label is allowed to cross into the inspector.
+priv fn lens_label(l: Scope, mut g: terminal.Grid, mut taken: Vec<bool>, x: u64, hz: u32, style: terminal.Style) {
+    if x >= l.width { return }
+    let text = mh(hz)
+    let n = text.len()
+    if n > l.width { return }
+    let start = std.num.min(l.width - n, x - std.num.min(x, n / 2))
+    for i in start..start + n { if taken[i] { return } }
+    word(mut g, l.x0 + start, l.y0 - 1, text, style)
+    for i in (start - std.num.min(start, 1))..std.num.min(l.width, start + n + 1) { taken[i] = true }
+}
+
+priv fn lens_ruler(l: Scope, app: morcego.app.App, mut g: terminal.Grid, ascii: bool) -> Vec<bool> {
+    let k = app.look
+    let focus = lens_focus(k)
+    let tune = app.station_hz
+    let selected = lens_col(l, l.look_hz.to_f64())
+    let at = lens_col(l, tune.to_f64())
+    let half = app.half_channel()
+    let a = lens_col(l, tune.to_f64() - half)
+    let b = lens_col(l, tune.to_f64() + half)
+    let y = l.y0 - 2
+    let taken = Vec.filled(l.width, false)
+    let ticks = Vec.filled(l.width, false)
+    word(mut g, 1, y, "TUNE", grounded(k, k.accent_text))
+    word(mut g, 2, y + 1, "MHz", grounded(k, k.dim))
+    lens_label(l, mut g, mut taken, selected, l.look_hz, ink(k.ground, focus))
+    lens_label(l, mut g, mut taken, at, tune, grounded(k, k.accent_text))
+    let step = morcego.band.ruler_step(l.view.span)
+    // At full span, align the 200 kHz graduations to the FM channel centres.
+    let offset = if step == 200_000.0 && morcego.dial.of(tune) == .Fm { 100_000.0f64 } else { 0.0 }
+    let mark = ((l.view.lo - offset) / step).ceil() * step + offset
+    while mark < l.view.lo + l.view.span {
+        let x = lens_col(l, mark)
+        if x < l.width {
+            ticks[x] = true
+            lens_label(l, mut g, mut taken, x, mark.round().to_u32(), grounded(k, k.dim))
+        }
+        mark += step
+    }
+    for x in 0..l.width {
+        let hz = l.view.hz((x.to_f64() + 0.5) / l.width.to_f64())
+        let inside = (hz - tune.to_f64()).abs() < half
+        let bright = inside || x == a || x == b || x == at
+        let ch: u32 = if x == selected { if ascii { 'v' } else { 0x25BC } }
+            else if x == at { 'T' } else if x == a { '[' } else if x == b { ']' }
+            else if inside { if ascii { '=' } else { 0x2501 } }
+            else if ticks[x] { if ascii { '+' } else { 0x252C } }
+            else if ascii { '-' } else { 0x2500 }
+        let color = if x == selected { focus } else if bright { k.accent_text } else { k.border }
+        one(mut g, l.x0 + x, y, ch, grounded(k, color))
+    }
+    ticks
+}
+
+// Discrete luminance steps keep the floor still. Density carries the same
+// scale when colour is unavailable. There is no age term in either path.
+priv const LENS_DAY: [u32; 9] = [0xF2F6F8, 0xDBE7ED, 0xB7D4E0, 0x8BB9CB, 0x609FB6, 0x398196, 0x186176, 0x0A4051, 0x09202A]
+priv const LENS_NIGHT: [u32; 9] = [0x192026, 0x203544, 0x29526A, 0x307092, 0x428CAC, 0x65ACC8, 0x8DCBD9, 0xB9E5E9, 0xF1FEFF]
+
+priv fn lens_heat(k: morcego.paint.Look, n: u64) -> u32 {
+    if k.day { LENS_DAY[n] } else { LENS_NIGHT[n] }
+}
+
+priv fn lens_density(n: u64, ascii: bool) -> u32 {
+    if ascii { return " .:-=+*#@".byte(n).to_u32() }
+    [32u32, 0x00B7, 0x2591, 0x2591, 0x2592, 0x2592, 0x2593, 0x2593, 0x2588][n]
+}
+
+priv fn lens_field(l: Scope, mut g: terminal.Grid, k: morcego.paint.Look, ascii: bool, ticks: [bool]) {
+    let focus = lens_focus(k)
+    let cx = lens_col(l, l.look_hz.to_f64())
+    let cy = if l.expired { l.height } else { l.age * l.height / LENS_SPAN }
+    let every: u64 = if l.height >= 16 { 1 } else { 2 }
+    let base = lens_heat(k, 0)
+    let quiet = ink(k.dim, base)
+    if !ascii {
+        terminal.fill_rect(mut g, terminal.rect(l.x0, l.y0, l.width, l.height), std.text.Char(32), quiet)
+    }
+    for r in 0..l.height {
+        let y = l.y0 + r
+        let sec = (r * 8 + l.height - 1) / l.height
+        let major = sec % every == 0 && r == (sec * l.height) / 8
+        let picked = r == cy
+        let time = if picked && l.age > 0 && l.age < 7 { "-${l.age * 16}ms" }
+            else if picked && l.age != 0 { "-${std.text.fmt_f64_fixed(l.age.to_f64() * 0.016, 1)}" }
+            else if r == 0 { if l.frozen { "end" } else { "now" } }
+            else if r + 1 == l.height { "-8s" }
+            else if major { "-${sec}s" } else { "" }
+        if !time.is_empty() {
+            lens_right(mut g, l.x0 - 1, y, time, if picked { ink(k.ground, focus) } else { grounded(k, k.dim) })
+        }
+        let edge: u32 = if picked { '>' } else if ascii { '|' } else if major { 0x251C } else { 0x2502 }
+        one(mut g, l.x0 - 1, y, edge, grounded(k, if picked { focus } else { k.border }))
+        if l.pixels { continue }
+        for x in 0..l.width {
+            let p = l.lc.field[r * l.width + x]
+            let cross = x == cx
+            let center = cross && picked
+            let tick = (cross && major) || (picked && ticks[x])
+            let guide = cross || (picked && x % 2 == 0) || tick
+            if p.level == 0 {
+                one(mut g, l.x0 + x, y, '/', if center { ink(k.ground, focus) } else { grounded(k, k.border) })
+                continue
+            }
+            let n = std.num.min(8, (p.level.to_u64() + 16) / 32)
+            let partial = p.gap < LENS_SPAN
+            if n == 0 && !partial && !guide { continue }
+            let bg = lens_heat(k, n)
+            let fg = if n >= 5 { k.ground } else { focus }
+            let ch = lens_density(n, ascii)
+            let style = if ascii { grounded(k, k.ink) } else { ink(lens_heat(k, std.num.min(n + 1, 8)), bg) }
+            if partial {
+                ch = '!'
+                style = if ascii { grounded(k, k.ink) } else { ink(if n == 0 { k.border } else { fg }, bg) }
+            } else if guide {
+                // Keep peak density underneath the cursor on plain terminals.
+                if !ascii || n == 0 {
+                    ch = if center { '+' } else if tick { if ascii { '+' } else { 0x253C } }
+                        else if cross { if ascii { '|' } else { 0x2506 } }
+                        else if ascii { '-' } else { 0x2500 }
+                }
+                style = if center { terminal.style_full(terminal.hex_color(fg), terminal.hex_color(bg), terminal.ATTR_BOLD) }
+                    else if ascii { grounded(k, focus) } else { ink(fg, bg) }
+            }
+            if ascii && (center || (n > 0 && (guide || partial))) {
+                let attr = if center { terminal.ATTR_REVERSE } else if partial || tick { terminal.ATTR_UNDERLINE } else { terminal.ATTR_BOLD }
+                if partial && n > 0 { ch = lens_density(n, true) }
+                style = terminal.style_full(terminal.hex_color(k.ink), terminal.hex_color(k.ground), attr)
+            }
+            one(mut g, l.x0 + x, y, ch, style)
+        }
+    }
+}
+
+priv fn lens_trace(l: Scope, mut g: terminal.Grid, k: morcego.paint.Look, ascii: bool) {
+    let c = l.lc
+    let w = c.trace.len()
+    let focus = lens_focus(k)
+    let under = c.ty + c.th
+    let dim = grounded(k, k.dim)
+    for i in 0..w {
+        let x = c.tx + w - 1 - i
+        let picked = !l.expired && i == l.age * w / LENS_SPAN
+        let p = c.trace[i]
+        let tint = if picked { focus } else { k.dim }
+        let bg = if picked { shade(k, focus, 0.17) } else { k.ground }
+        let height = std.num.max(1, (p.level.to_u64() * c.th * 8 + 128) / 256)
+        for r in 0..c.th {
+            let n = std.num.min(8, height - std.num.min(height, 8 * r))
+            let ch: u32 = if p.level == 0 { '/' } else if r == 0 && p.gap < LENS_SPAN { '!' }
+                else if n > 0 { lens_bar(n, ascii) } else if picked { if ascii { '|' } else { 0x2506 } } else { ' ' }
+            let style = if picked && c.list == 0 {
+                terminal.style_full(terminal.hex_color(focus), terminal.hex_color(k.ground), terminal.ATTR_REVERSE)
+            } else { ink(tint, bg) }
+            one(mut g, x, under - r - 1, ch, style)
+        }
+        if c.list != 0 {
+            let ch: u32 = if picked { '^' } else if i == 0 || i == w / 2 || i + 1 == w { '|' } else if ascii { '-' } else { 0x2500 }
+            one(mut g, x, under, ch, if picked { ink(k.ground, focus) } else { grounded(k, k.border) })
+        }
+    }
+    let last = if l.frozen { "end" } else { "now" }
+    if c.list == 0 {
+        lens_right(mut g, c.tx - 1, c.ty, "-8s", dim)
+        word(mut g, c.tx + w + 1, c.ty, last, dim)
+    } else {
+        word(mut g, c.tx, under + 1, "-8s", dim)
+        word(mut g, c.tx + w / 2 - 1, under + 1, "-4s", dim)
+        lens_right(mut g, c.tx + w, under + 1, last, dim)
+    }
+}
+
+priv fn lens_value(l: Scope, x: u64) -> str {
+    if l.expired || l.age >= LENS_SPAN { return "--" }
+    let code = l.lc.lines[l.age * l.lc.stride() + x]
+    if code > 256 { return "!" }
+    lens_db(code)
+}
+
+priv fn lens_table(l: Scope, app: morcego.app.App, mut g: terminal.Grid) {
+    let c = l.lc
+    let k = app.look
+    let x = c.tx
+    let right = x + c.trace.len()
+    let dim = grounded(k, k.dim)
+    let focus = lens_focus(k)
+    word(mut g, x + 2, c.list - 1, "MHz", dim)
+    lens_right(mut g, right - 4, c.list - 1, "dB", dim)
+    lens_right(mut g, right, c.list - 1, "max", dim)
+    for i in 0..c.lanes.len() {
+        let hz = c.lanes[i]
+        let y = c.list + c.pitch * i
+        let picked = hz == l.look_hz
+        let bg = if picked { shade(k, focus, 0.13) } else { k.ground }
+        let active = ink(if picked { focus } else { k.ink }, bg)
+        if picked {
+            terminal.fill_rect(mut g, terminal.rect(x, y, right - x, 1), std.text.Char(32), active)
+            word(mut g, x, y, ">", active)
+        }
+        if hz == app.station_hz { word(mut g, x + 1, y, "T", ink(k.accent_text, bg)) }
+        word(mut g, x + 2, y, mh(hz), active)
+        let tx = x + 3 + mh(hz).len()
+        let _ = terminal.put_str_clipped(mut g, tx, y, right - tx - 8, app.book.name(hz), ink(k.dim, bg))
+        lens_right(mut g, right - 4, y, lens_value(l, l.width + i), active)
+        let p = c.stations[i]
+        lens_right(mut g, right, y, lens_db(p.level), ink(if p.level == 0 { k.dim } else { focus }, bg))
+    }
+    let last = c.list + (c.lanes.len() - 1) * c.pitch
+    let room = g.rows - 3 - last
+    let hint = last + (if room >= 3 { 2u64 } else { 1 })
+    word(mut g, x, hint, "> look    T tuned", dim)
+    word(mut g, x, hint + 1, "Click max to jump", grounded(k, focus))
+    if room >= 6 {
+        word(mut g, x, hint + 3, "Peak dB over noise", dim)
+        word(mut g, x, hint + 4, if l.pixels { "Hatching: gap" } else { "/ gap    ! partial" }, dim)
+    }
+    if room >= 10 {
+        let y = hint + 6
+        let khz = std.text.fmt_f64_fixed(l.view.span / l.width.to_f64() / 1000.0, 1)
+        let ms = (8000 + l.height / 2) / l.height
+        word(mut g, x, y, if l.pixels { "POINTER CELL" } else { "WATERFALL" }, grounded(k, k.ink))
+        word(mut g, x, y + 1, "$khz kHz x $ms ms", dim)
+        word(mut g, x, y + 2, "Shift+Up/Down   16 ms", dim)
+    }
+}
+
+priv fn lens_inspector(l: Scope, app: morcego.app.App, mut g: terminal.Grid, ascii: bool) {
+    let c = l.lc
+    let k = app.look
+    let focus = lens_focus(k)
+    let x = c.tx
+    let right = x + c.trace.len()
+    let measured = lens_value(l, c.channel)
+    let level = if measured == "--" { "no sample" } else if measured == "!" { "partial" } else { "$measured dB" }
+    if c.list == 0 {
+        word(mut g, 1, c.ty, "At +", grounded(k, k.dim))
+        word(mut g, 6, c.ty, level, grounded(k, focus))
+    } else {
+        for y in 2..g.rows - 2 {
+            one(mut g, x - 2, y, if ascii { '|' } else { 0x2502 }, grounded(k, k.border))
+        }
+        let mode = if l.expired { "EXPIRED" } else if l.frozen { "FROZEN" } else if l.age == 0 { "FOLLOW" } else { "DETACHED" }
+        word(mut g, x, 2, " LOOK ", ink(k.ground, focus))
+        lens_right(mut g, right, 2, mode, grounded(k, focus))
+        word(mut g, x, 3, "${mh(l.look_hz)} MHz", grounded(k, k.ink))
+        let tx = x + mh(l.look_hz).len() + 5
+        let _ = terminal.put_str_clipped(mut g, tx, 3, right - tx, app.book.name(l.look_hz), grounded(k, k.dim))
+        word(mut g, x, 4, level, grounded(k, k.ink))
+        lens_right(mut g, right, 4, lens_time(l), grounded(k, k.ink))
+        if c.ty > 5 {
+            word(mut g, x, c.ty - 1, "8 s channel peaks", grounded(k, k.dim))
+        }
+        lens_table(l, app, mut g)
+    }
+    lens_trace(l, mut g, k, ascii)
+}
+
+priv fn lens(mut l: Scope, app: morcego.app.App, history: morcego.band.Heard, mut g: terminal.Grid, depth: terminal.ColorDepth) {
+    if g.cols < 60 || g.rows < 20 { return }
+    let ascii = plain(depth) || (g.glyphs is .Ascii)
+    let wide = g.cols >= 94
+    let side = if wide { std.num.clamp(g.cols * 28 / 100, 26, 44) } else { 0 }
+    let data = g.rows - (if wide { 7u64 } else { 8 })
+    l.x0 = 6
+    l.width = g.cols - side - l.x0
+    l.rf_rows = std.num.max((data + 3) / 3, data - std.num.min(data, LENS_SPAN))
+    l.y0 = 5 + l.rf_rows
+    l.height = data - l.rf_rows
+    let tw = if wide { side - 3 } else { g.cols - 24 }
+    l.lc.tx = if wide { g.cols - side + 2 } else { 19 }
+    l.lc.ty = if wide { if g.rows >= 26 { 7 } else { 5 } } else { g.rows - 3 }
+    l.lc.th = if wide { std.num.min((g.rows - 12) / 4, 10) } else { 1 }
+    l.lc.list = if wide { l.lc.ty + l.lc.th + (if g.rows >= 26 { 4u64 } else { 3 }) } else { 0 }
+    l.lc.pitch = if g.rows >= 42 { 2 } else { 1 }
+    lens_update(mut l.lc, history, l.view, l.width, l.height, l.end, l.look_hz, tw)
+    lens_rf(l, app, mut g, ascii)
+    let ticks = lens_ruler(l, app, mut g, ascii)
+    lens_field(l, mut g, app.look, ascii, ticks)
+    lens_inspector(l, app, mut g, ascii)
+}

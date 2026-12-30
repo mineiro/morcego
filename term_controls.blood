@@ -1,0 +1,243 @@
+/// Terminal commands shared by the spectrum and channel histories.
+namespace morcego.term
+
+@derive(Eq)
+priv struct Recording {
+    capture: u64
+    station: u32
+    audio: Option<(str, str)> = .None
+    raw: Option<(str, str)> = .None
+}
+
+priv fn recording(a: morcego.app.App) -> Recording {
+    let r = Recording { capture: a.capture, station: a.station_hz }
+    if a.state.taping is .Some(t) { r.audio = .Some((t.by.clone(), t.path.clone())) }
+    if a.state.keeping is .Some(k) { r.raw = .Some((k.by.clone(), k.path.clone())) }
+    r
+}
+
+priv struct Change { from: Recording, title: str, requests: Vec<morcego.wire.Request> }
+
+// A band switch can queue a tune, unmute and hunt together. Keep the entire
+// action local until the user has seen the question and confirmed it.
+priv fn term_protect(mut t: Term, before: u64) {
+    let title = ""
+    for i in before..t.app.outbox.len() {
+        match t.app.outbox[i] {
+            .Tune { station_hz } => if station_hz != t.app.station_hz { title = "tune ${mh(station_hz)}"; break },
+            .Scan => title = "scan",
+            .Hunt { on: true, .. } => title = "hunt",
+            .Shut => title = "return to live air",
+            _ => {},
+        }
+    }
+    if title.is_empty() { return }
+    let requests = t.app.outbox.slice(before, t.app.outbox.len())
+    t.app.outbox.truncate(before)
+    if t.dragging {
+        t.dragging = false
+        let _ = t.app.act(.Release)
+    }
+    t.app.wanted_hz = .None
+    t.pending = .Some(Change { from: recording(t.app), title, requests })
+    t.asked = false
+    t.app.dirty = true
+}
+
+priv fn term_answer(mut t: Term, code: u32, kind: u8) -> bool {
+    if code == terminal.KEY_ESCAPE {
+        t.pending = .None
+        t.asked = false
+        return t.app.act(.KeepRecording)
+    }
+    if code != terminal.KEY_ENTER || !t.asked || kind == terminal.KEY_REPEAT { return code != 'q' && code != 'Q' }
+    t.app.dirty = true
+    t.asked = false
+    let current = recording(t.app)
+    if t.shown != .Some(current.clone()) { return true }
+    if std.mem.take(mut t.pending) is .Some(change) {
+        if change.from != current { t.app.tell("Recording changed. Choose again."); return true }
+        for r in change.requests {
+            if r is .Tune { station_hz } { t.app.wanted_hz = .Some(station_hz) }
+            t.app.outbox.push(r.clone())
+        }
+        return true
+    }
+    t.app.act(.SaveAndSky)
+}
+
+priv fn term_switch_dial(mut t: Term) {
+    t.mapped = false
+    if t.dragging { let _ = t.app.act(.Release) }
+    t.dragging = false
+    t.over = .Nowhere
+    let _ = t.app.act(.Away)
+    if t.app.echo.is_some() { t.app.go_live() }
+    t.dial = !t.dial
+}
+
+// Return false for the production receiver shortcuts handled by Term.dispatch.
+priv fn term_browse(mut t: Term, code: u32, shift: bool, held: bool) -> bool {
+    let arrow = code == terminal.KEY_LEFT || code == terminal.KEY_RIGHT || code == terminal.KEY_UP || code == terminal.KEY_DOWN
+    if held && !arrow { return true }
+    if code == '?' || code == '/' || code == ':' {
+        t.menu = .Some(Commands.open(t))
+        t.app.dirty = true
+        return true
+    }
+    if t.app.state.sky {
+        if code == '!' { return t.app.act(.Focus) }
+        if code == 'h' || code == 'H' { term_switch_dial(mut t); return t.app.act(.Perch) }
+        if arrow { return t.app.act(.Step { by: if code == terminal.KEY_RIGHT || code == terminal.KEY_DOWN { 1 } else { -1 } }) }
+        return false
+    }
+    if code == 'v' || code == 'V' {
+        t.scope.roost_on = !t.scope.roost_on
+        t.mapped = false
+    } else if code == 'c' && t.scope.available && !t.scope.roost_on {
+        t.scope.cells = !t.scope.cells
+    } else if code == '[' || code == ']' {
+        let found = if t.frozen is .Some((h, _)) { scope_burst(mut t.scope, h, code == '[') } else { scope_burst(mut t.scope, t.app.heard, code == '[') }
+        if !found { t.app.tell("No complete burst at +20 dB in that direction.") }
+    } else if code == 'r' || code == 'R' || code == 'l' || code == 'L' {
+        scope_audition(mut t.scope, mut t.app, code == 'l' || code == 'L')
+    } else if code == terminal.KEY_ESCAPE && (t.scope.anchor.is_some() || t.app.paused_fall || t.scope.look_hz != t.app.station_hz || t.app.echo.is_some() || t.app.state.echo.is_some()) {
+        t.app.go_live()
+        if t.app.paused_fall { t.app.pause_fall(); term_freeze(mut t) }
+        scope_mark(mut t.scope, t.app.station_hz, 0)
+        t.app.notice = ""
+    } else if code == terminal.KEY_ENTER && t.scope.tuned != 0 {
+        if t.scope.capture != t.app.capture { return true }
+        let hz = t.scope.look_hz
+        if t.app.paused_fall { t.app.pause_fall(); term_freeze(mut t) }
+        scope_mark(mut t.scope, hz, 0)
+        let _ = t.app.act(.Tune { hz: hz.to_f64() })
+    } else if arrow {
+        scope_arrow(mut t.scope, mut t.app, code, shift)
+    } else if code == '+' || code == '=' || code == '-' {
+        if t.scope.roost_on || t.app.paused_fall { t.app.tell("Zoom in Lens with history running.") }
+        else {
+            let x = std.f64.clamp(t.app.view.across(t.scope.look_hz.to_f64()), 0.0, 1.0)
+            let _ = t.app.act(.Zoom { x: x.to_f32(), w: 1.0, by: if code == '-' { 60.0 } else { -60.0 } })
+        }
+    } else { return false }
+    t.app.dirty = true
+    true
+}
+
+// The list is a snapshot. Scans, RDS updates and changes to the station
+// book must never substitute a different target under the selected row.
+priv struct Commands {
+    items: Vec<(u32, str, str)>
+    query: str = ""
+    pick: u64 = 0
+    sky: bool
+}
+
+priv fn Commands.open(t: Term) -> Commands {
+    let a = t.app
+    let items: Vec<(u32, str, str)> = []
+    if a.state.sky {
+        items.push(('p', "p", "Return to radio"))
+        items.push(('!', "!", "Select emergency"))
+        items.push(('d', "d", "Map with zoom and antenna placement"))
+    } else {
+        let roost = t.scope.roost_on
+        items.push(('v', "v", if roost { "Lens spectrum and waterfall" } else { "Roost channel histories" }))
+        items.push(('d', "d", "Large dial and band map · d to return"))
+        items.push((terminal.KEY_ENTER, "Enter", "Tune selected frequency"))
+        items.push((terminal.KEY_ESCAPE, "Esc", "Return to now"))
+        items.push(('r', "r", if a.echo.is_some() { "Return live" } else { "Replay selection" }))
+        items.push(('l', "l", "Loop up to one second / stop replay"))
+        items.push(('[', "[", "Previous burst (+20 dB)"))
+        items.push((']', "]", "Next burst (+20 dB)"))
+        items.push(('w', "w", if a.paused_fall { "Resume history" } else { "Freeze history" }))
+        items.push(('s', "s", if a.state.taping.is_some() { "Stop audio recording" } else { "Record tuned station (WAV)" }))
+        items.push(('S', "Shift-S", if a.state.keeping.is_some() { "Stop raw recording" } else { "Record raw IQ (SigMF)" }))
+        items.push(('o', "o", "Open recordings"))
+        items.push((' ', "Space", "Mute / listen"))
+        items.push(('p', "p", "Sky · aircraft"))
+        items.push(('b', "b", "Next band"))
+        items.push(('B', "Shift-B", "Previous band"))
+        items.push(('f', "f", "Find stations / hunt voices"))
+        items.push(('a', "a", "Listen to this station too / release"))
+        items.push(('A', "Shift-A", "Listen only to this station"))
+        items.push(('g', "g", "Receiver knobs"))
+        items.push(('n', "n", "Name station"))
+        items.push(('k', "k", "Pin / unpin station"))
+        items.push(('x', "x", "Skip channel in hunt"))
+        items.push(('X', "Shift-X", "Clear skipped channels"))
+        if !roost {
+            items.push(('+', "+", "Zoom in"))
+            items.push(('-', "-", "Zoom out"))
+            if t.scope.available { items.push(('c', "c", if t.scope.cells { "Pixel waterfall" } else { "Cell waterfall" })) }
+        }
+        for band in morcego.dial.BANDS {
+            for hz in a.book.all(band) { items.push((hz, "Tune", "${mh(hz)} MHz  ${a.book.name(hz)}")) }
+        }
+    }
+    items.push(('t', "t", "Change theme"))
+    items.push(('q', "q", "Quit"))
+    Commands { items, sky: a.state.sky }
+}
+
+priv fn Commands.matches(m: Commands) -> Vec<u64> {
+    let out: Vec<u64> = []
+    let q = m.query.lower()
+    for i in 0..m.items.len() {
+        if q.is_empty() || m.items[i].2.lower().contains(q) || m.items[i].1.lower().contains(q) { out.push(i) }
+    }
+    out
+}
+
+priv fn commands_draw(m: Commands, mut g: terminal.Grid, k: morcego.paint.Look) {
+    if g.cols < 30 || g.rows < 10 { word(mut g, 0, 0, "Esc: close", grounded(k, k.ink)); return }
+    let list = m.matches()
+    let rows = std.num.min(list.len(), g.rows - 6)
+    let first = if m.pick < rows { 0 } else { m.pick + 1 - rows }
+    let x = if g.cols > 64 { (g.cols - 60) / 2 } else { 0 }
+    let w = g.cols - 2 * x
+    let y = (g.rows - rows - 3) / 2
+    let bg = ink(k.ink, k.surface)
+    terminal.fill_rect(mut g, terminal.rect(x, y, w, rows + 3), std.text.Char(32), bg)
+    let _ = terminal.put_str_clipped(mut g, x + 1, y, w - 2, "Find  / ${m.query}_", ink(k.accent_text, k.surface))
+    if rows == 0 { word(mut g, x + 1, y + 1, "No matches", bg) }
+    for i in 0..rows {
+        let at = i + first
+        let row = y + i + 1
+        let selected = m.pick == at
+        let fg = if selected { ink(k.ground, k.ink) } else { bg }
+        if selected {
+            terminal.fill_rect(mut g, terminal.rect(x, row, w, 1), std.text.Char(32), fg)
+            word(mut g, x + 1, row, ">", fg)
+        }
+        word(mut g, x + 3, row, m.items[list[at]].1, fg)
+        let _ = terminal.put_str_clipped(mut g, x + 12, row, w - 13, m.items[list[at]].2, fg)
+    }
+    word(mut g, x + 1, y + rows + 2, "Up/Down  Enter go  Esc close", bg)
+}
+
+priv fn term_choose(mut t: Term, code: u32, held: bool) -> bool {
+    let .Some(m) = std.mem.take(mut t.menu) else { return true }
+    t.app.dirty = true
+    if code == terminal.KEY_ESCAPE || m.sky != t.app.state.sky { return true }
+    let list = m.matches()
+    if code == terminal.KEY_ENTER && t.menu_visible && !held && !list.is_empty() {
+        let key = m.items[list[m.pick]].0
+        if key >= morcego.dial.FM_LOW_HZ { return t.app.act(.Tune { hz: key.to_f64() }) }
+        return term_dispatch(mut t, .Key { code: key, key, mods: 0, kind: terminal.KEY_PRESS }, 0, false)
+    }
+    if !list.is_empty() && code == terminal.KEY_DOWN { m.pick = (m.pick + 1) % list.len() }
+    else if !list.is_empty() && code == terminal.KEY_UP { m.pick = (m.pick + list.len() - 1) % list.len() }
+    else if code == terminal.KEY_BACKSPACE && !m.query.is_empty() {
+        let end = m.query.floor_char_boundary(m.query.len() - 1)
+        m.query = m.query[0..end].clone()
+        m.pick = 0
+    } else if code >= 32 && code != 127 && code <= 0x10FFFF && !(code >= 0xE000 && code < 0xF900) && std.text.str_width(m.query) < 24 {
+        m.query.push(letter(std.text.Char(code)))
+        m.pick = 0
+    }
+    t.menu_visible = false
+    t.menu = .Some(move m)
+    true
+}

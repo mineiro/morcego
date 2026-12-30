@@ -1,0 +1,242 @@
+/// Lens and Roost look at the same frequency and the same receiver clock.
+namespace morcego.term
+
+priv struct Scope {
+    roost_on: bool = false
+    capture: u64 = 0
+    tuned: u32 = 0
+    look_hz: u32 = 0
+    // None follows the newest line. Otherwise this is an absolute sample end,
+    // never a row index or a delay from the moving head.
+    anchor: Option<u64> = .None
+    end: u64 = 0
+    age: u64 = 0
+    frozen: bool = false
+    expired: bool = false
+    burst_ms: u64 = 0
+    looping: bool = false
+    view: morcego.band.View = morcego.band.View.around(0)
+    x0: u64 = 0
+    y0: u64 = 0
+    width: u64 = 0
+    height: u64 = 0
+    rf_rows: u64 = 0
+    sky_ids: Vec<u32> = []
+    lc: LensCache = LensCache {}
+    rc: RoostCache = RoostCache {}
+    available: bool = false
+    pixels: bool = false
+    cells: bool = false
+}
+
+priv fn word(mut g: terminal.Grid, x: u64, y: u64, text: str, style: terminal.Style) {
+    if x < g.cols && y < g.rows { let _ = terminal.put_str_clipped(mut g, x, y, g.cols - x, text, style) }
+}
+
+priv fn one(mut g: terminal.Grid, x: u64, y: u64, c: u32, style: terminal.Style) {
+    if x < g.cols && y < g.rows { terminal.put_char(mut g, x, y, std.text.Char(c), style) }
+}
+
+priv fn ink(fg: u32, bg: u32) -> terminal.Style { terminal.style_fg_bg(terminal.hex_color(fg), terminal.hex_color(bg)) }
+priv fn mh(hz: u32) -> str { morcego.dial.mhz(hz) }
+priv fn plain(depth: terminal.ColorDepth) -> bool { depth is .Mono || depth is .C16 }
+
+// Keep the cursor and tuner, then fill up to six rows with other ears,
+// pinned and discovered stations in view, and nearby channels.
+priv fn Scope.channels(l: Scope, a: morcego.app.App) -> Vec<u32> {
+    let out: Vec<u32> = [a.station_hz]
+    if a.station_hz != l.look_hz { out.push(l.look_hz) }
+    for e in a.state.ears {
+        if out.len() < 6 && !out.contains(e.station_hz) { out.push(e.station_hz) }
+    }
+    let band = morcego.dial.of(a.station_hz)
+    for hz in a.named() {
+        if out.len() >= 6 { break }
+        let f = l.view.across(hz.to_f64())
+        if f >= 0.0 && f < 1.0 && !out.contains(hz) { out.push(hz) }
+    }
+    let step = band.spacing(a.prefs.fine_air)
+    for i in 1..7u64 {
+        for sign in [-1.0f64, 1.0] {
+            let hz = band.snap_air(a.station_hz.to_f64() + i.to_f64() * sign * step, a.prefs.fine_air)
+            if out.len() < 6 && !out.contains(hz) { out.push(hz) }
+        }
+    }
+    out.sort()
+    out
+}
+
+priv fn scope_mark(mut l: Scope, hz: u32, rows: u64) {
+    l.look_hz = hz
+    l.age = std.num.min(rows, LENS_SPAN - 1)
+    l.anchor = if l.age == 0 { .None } else { .Some(l.end - std.num.min(l.end, l.age * LENS_STEP)) }
+    l.burst_ms = 0
+    l.expired = false
+}
+
+priv fn Scope.follow(mut l: Scope, a: morcego.app.App, history: morcego.band.Heard) {
+    if l.capture != a.capture {
+        l.capture = a.capture
+        l.lc = LensCache {}
+        l.rc = RoostCache {}
+        l.sky_ids.clear()
+        scope_mark(mut l, a.station_hz, 0)
+    }
+    if a.echo.is_none() { l.looping = false }
+    l.frozen = a.paused_fall
+    l.view = a.paused_view ?? a.view
+    l.end = if history.line(0) is .Some(line) { line.end } else { 0 }
+    if l.tuned != a.station_hz && (!l.frozen || l.tuned == 0) { scope_mark(mut l, a.station_hz, 0) }
+    l.tuned = a.station_hz
+    let at = l.anchor ?? l.end
+    l.expired = at > l.end || (at == 0 && l.anchor.is_some()) || (a.received >= at && a.received - at >= morcego.past.LONGEST)
+    l.age = std.num.min((l.end - std.num.min(l.end, at)) / LENS_STEP, LENS_SPAN - 1)
+    let lanes = l.channels(a)
+    if l.lc.lanes != lanes { l.lc = LensCache { lanes: lanes.clone() } }
+    if l.rc.lanes != lanes { l.rc = RoostCache { lanes: move lanes } }
+}
+
+priv fn scope_draw(mut l: Scope, a: morcego.app.App, history: morcego.band.Heard, mut g: terminal.Grid, depth: terminal.ColorDepth) {
+    l.follow(a, history)
+    if g.cols < LEAST_W || g.rows < LEAST_H { return }
+    if a.state.sky { sky_table(mut l, a, mut g, depth) }
+    else if l.roost_on { roost(mut l, a, history, mut g, depth) }
+    else { lens(mut l, a, history, mut g, depth) }
+}
+
+priv fn scope_arrow(mut l: Scope, mut a: morcego.app.App, code: u32, shift: bool) {
+    let horizontal = code == terminal.KEY_LEFT || code == terminal.KEY_RIGHT
+    if horizontal != l.roost_on {
+        let up = code == terminal.KEY_RIGHT || code == terminal.KEY_DOWN
+        if shift { let _ = a.act(.Leap { up }); return }
+        if l.roost_on {
+            let n = l.rc.lanes.len()
+            for i in 0..n {
+                if l.rc.lanes[i] == l.look_hz {
+                    l.look_hz = l.rc.lanes[(i + (if up { 1u64 } else { n - 1 })) % n]
+                    break
+                }
+            }
+        } else {
+            let band = morcego.dial.of(l.look_hz)
+            let delta = band.spacing(a.prefs.fine_air) * (if up { 1.0 } else { -1.0 })
+            l.look_hz = band.snap_air(l.look_hz.to_f64() + delta, a.prefs.fine_air)
+        }
+        l.burst_ms = 0
+    } else {
+        let by: u64 = if shift { 1 } else { 31 }
+        let older = code == terminal.KEY_DOWN || code == terminal.KEY_LEFT
+        let oldest = std.num.min(LENS_SPAN - 1, (l.end - std.num.min(l.end, LENS_STEP)) / LENS_STEP)
+        let age = if older { std.num.min(oldest, l.age + by) } else { l.age - std.num.min(by, l.age) }
+        let hz = l.look_hz
+        scope_mark(mut l, hz, age)
+    }
+}
+
+// Require measured quiet on both sides, including for single-line bursts.
+// Shade 105 is +20 dB above the noise floor of the observation.
+priv fn scope_burst(mut l: Scope, h: morcego.band.Heard, older: bool) -> bool {
+    let quiet = false
+    let start: Option<u64> = .None
+    let previous = std.u64.MAX
+    let best = LENS_SPAN
+    let duration: u64 = 0
+    for i in 0..std.num.min(h.count, morcego.band.LINES) {
+        let .Some(line) = h.line(i) else { break }
+        if line.end == 0 || line.end > previous || line.end > l.end { break }
+        let age = (l.end - line.end) / LENS_STEP
+        if age >= LENS_SPAN { break }
+        if previous - line.end != LENS_STEP { quiet = false; start = .None }
+        previous = line.end
+        let code = lens_channel(h, line, l.look_hz)
+        if code == 0 || code > 256 { quiet = false; start = .None; continue }
+        if code >= 106 {
+            if quiet { start = .Some(age) }
+            quiet = false
+        } else {
+            if start is .Some(youngest) && age > youngest {
+                let onset = age - 1
+                if (older && onset > l.age) || (!older && onset < l.age) {
+                    best = onset
+                    duration = (age - youngest) * 16
+                    if older { break }
+                }
+            }
+            start = .None
+            quiet = true
+        }
+    }
+    if best == LENS_SPAN { return false }
+    let hz = l.look_hz
+    scope_mark(mut l, hz, best)
+    l.burst_ms = duration
+    true
+}
+
+priv fn scope_audition(mut l: Scope, mut a: morcego.app.App, looping: bool) {
+    if a.echo.is_some() || a.state.echo.is_some() { a.go_live(); return }
+    if !a.state.playing || a.state.scanning || a.state.sky { a.tell("Wait for the receiver."); return }
+    if l.capture != a.capture || l.expired { a.tell("Moment expired. Esc returns to now."); return }
+    let at = l.anchor ?? l.end
+    if at > a.received || at < LENS_STEP || a.received - at > morcego.past.LONGEST - LENS_STEP {
+        a.tell("No replay here. Select a recent sample.")
+        return
+    }
+    // Lines are stamped at their end. Include the selected line in the audio.
+    let span = if l.anchor.is_none() && !l.frozen { std.num.min(at, 250 * LENS_STEP) } else { LENS_STEP }
+    let behind = a.received - at + span
+    let gap = behind - LENS_STEP
+    let .Some(index) = a.heard.age(gap) else { a.tell("Waiting for more history."); return }
+    let .Some(line) = a.heard.line(index) else { return }
+    if line.end != a.received - gap { a.tell("Gap in capture."); return }
+    let code = lens_channel(a.heard, line, l.look_hz)
+    if code == 0 || code > 256 { a.tell("Channel outside capture."); return }
+    let e = morcego.wire.Echo { station_hz: l.look_hz, behind }
+    if looping {
+        if a.state.showing.is_some() { a.tell("Looping needs live air."); return }
+        a.outbox.push(.Slice { station_hz: l.look_hz, at: a.received, behind_from: behind,
+            behind_to: behind - std.num.min(behind, morcego.play.RATE.to_u64()), looping: true })
+    } else { a.outbox.push(.Replay { station_hz: l.look_hz, behind, at: a.received }) }
+    a.echo = .Some(e)
+    l.looping = looping
+    a.echo_latched = true
+}
+
+priv fn scope_pointer(mut l: Scope, mut a: morcego.app.App, x: u64, y: u64, kind: u8, button: u8) {
+    if l.capture != a.capture { return }
+    let press = kind == terminal.MOUSE_PRESS && button == 0
+    if a.state.sky {
+        if press && x < l.width && sky_hit(l, y) is .Some(icao) && a.chart.blips.any({ b => b.plane.icao == icao }) {
+            a.chart.chosen = .Some(icao)
+            a.dirty = true
+        }
+        return
+    }
+    if !l.roost_on && !l.frozen && x >= l.x0 && x < l.x0 + l.width && y >= 3 && y < l.y0 + l.height {
+        if kind == terminal.MOUSE_SCROLL_UP || kind == terminal.MOUSE_SCROLL_DOWN {
+            let _ = a.act(.Zoom { x: (x - l.x0).to_f32(), w: l.width.to_f32(), by: if kind == terminal.MOUSE_SCROLL_UP { -30.0 } else { 30.0 } })
+        } else if kind == terminal.MOUSE_SCROLL_LEFT || kind == terminal.MOUSE_SCROLL_RIGHT {
+            let _ = a.act(.Slide { by: if kind == terminal.MOUSE_SCROLL_LEFT { -0.03 } else { 0.03 } })
+        }
+    }
+    if !press && !(kind == terminal.MOUSE_DRAG && button == 0) { return }
+    a.dirty = true
+    if l.roost_on {
+        if l.rc.pitch == 0 { return }
+        if x < l.x0 && y >= l.y0 && y < l.y0 + l.height {
+            l.look_hz = l.rc.lanes[(y - l.y0 + 1) / l.rc.pitch]
+            l.burst_ms = 0
+        } else if roost_hit(l, x, y) is .Some((hz, age)) { scope_mark(mut l, hz, age) }
+    } else if lens_hit(l, x, y) is .Some((hz, age)) {
+        scope_mark(mut l, hz, age)
+    } else if x >= l.x0 && x < l.x0 + l.width && y >= 3 && y < l.y0 + l.height {
+        let hz = l.view.hz(((x - l.x0).to_f64() + 0.5) / l.width.to_f64())
+        let target = morcego.dial.of(l.tuned).snap_air(hz, a.prefs.fine_air)
+        let age: u64 = 0
+        if y >= l.y0 {
+            let peak = l.lc.field[(y - l.y0) * l.width + x - l.x0]
+            age = if peak.level == 0 { lens_edge(y - l.y0, l.height) } else { peak.age }
+        }
+        scope_mark(mut l, target, age)
+    }
+}

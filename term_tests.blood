@@ -3,11 +3,12 @@ namespace morcego.term
 
 priv struct Rig { t: Term, s: terminal.Screen, now: u64 }
 
-priv fn rig(w: u16, h: u16) -> Rig {
+priv fn rig(w: u16, h: u16, dial: bool = true) -> Rig {
     let app = morcego.app.App.new(NAME, .Some(98_300_000))
     let r = Rig { t: Term.new(move app), s: terminal.Screen.new(terminal.Look { theme: ui.tokens.Theme.Dark, depth: terminal.ColorDepth.Truecolor }, w, h), now: 1 }
     r.t.app.hear(.State { state: morcego.wire.State { playing: true, station_hz: 98_300_000, centre_hz: 98_000_000, listeners: 1, tuned_by: NAME } })
     r.t.app.outbox.clear()
+    r.t.dial = dial
     r.t.paint(mut r.s.grid)
     r
 }
@@ -143,6 +144,8 @@ test "narrow terminal shows the whole draft, PMR channel and recording" {
     r.t.app.state.taping = .Some(morcego.wire.Taping { seconds: 4.0, by: NAME })
     let _ = r.send("88900000")
     assert r.row(1).contains("88900000_") && r.row(1).contains("recording")
+    let _ = r.send("\r")
+    assert r.asked().is_empty() && r.row(19).contains("tune 88.9")
     let _ = r.send("\r")
     assert r.asked() == [.Tune { station_hz: 88_900_000 }]
     let _ = r.send("12345678901234")
@@ -288,4 +291,213 @@ test "the sky fills the terminal, and its keys are at the bottom" {
         let _ = r.send("p")
         assert r.asked() == [.Sky { on: false, station_hz: 98_300_000 }]
     }
+}
+
+/// A single 16 ms event at 98.4 MHz. Line numbers here are sample ends.
+priv fn Rig.signal(mut r: Rig, count: u64, event: u64 = 0, skip: u64 = 0) {
+    let db: Vec<f32> = Vec.filled(morcego.play.BINS, -90.0)
+    let start = r.t.app.received / LENS_STEP
+    for i in start + 1..start + 1 + count {
+        if i == skip { continue }
+        db[2848] = if i == event { -50.0 } else { -90.0 }
+        r.t.app.received = i * LENS_STEP
+        r.t.app.heard.push(98_000_000, 98_300_000, false, db, i * LENS_STEP)
+    }
+    r.t.paint(mut r.s.grid)
+}
+
+test "Lens and Roost keep the exact onset while the live station stays put" {
+    let r = rig(100, 36, false)
+    assert r.row(0).contains("LENS")
+    r.signal(500, 373)
+    let _ = r.send("\u{1b}[C[")
+    assert r.t.scope.look_hz == 98_400_000 && r.t.scope.age == 127
+    assert r.t.scope.burst_ms == 16 && r.asked().is_empty()
+    assert lens_value(r.t.scope, r.t.scope.lc.channel) == "40"
+    let _ = r.send("v")
+    assert r.row(0).contains("ROOST") && r.t.scope.anchor == .Some(373 * LENS_STEP)
+    r.signal(5)
+    assert r.t.scope.age == 132 && r.t.app.station_hz == 98_300_000
+    let _ = r.send("r")
+    assert r.asked() == [.Replay { station_hz: 98_400_000, behind: 133 * LENS_STEP, at: 505 * LENS_STEP }]
+    let _ = r.send("r")
+    assert r.asked() == [.Live]
+    let _ = r.send("vl")
+    assert r.asked() == [.Slice { station_hz: 98_400_000, behind_from: 133 * LENS_STEP, behind_to: 133 * LENS_STEP - 2_048_000, at: 505 * LENS_STEP, looping: true }]
+    let _ = r.send("\u{1b}[27u")
+    assert r.asked() == [.Live] && r.t.scope.look_hz == 98_300_000 && r.t.scope.anchor.is_none()
+    let _ = r.send("\u{1b}[C\r")
+    assert r.asked() == [.Tune { station_hz: 98_400_000 }]
+}
+
+test "a pixel waterfall is removed when leaving Lens, including for overlays" {
+    let r = rig(100, 36, false)
+    r.t.scope.available = true
+    r.signal(10)
+    let p = Pixels { id: 100 }
+    pixels_frame(mut p, r.t.scope, r.t.app, r.t.app.heard, r.s.keys.form)
+    assert p.last.is_some() && r.t.scope.pixels
+    p.out.clear()
+    let _ = r.send("v")
+    pixels_frame(mut p, r.t.scope, r.t.app, r.t.app.heard, r.s.keys.form)
+    assert !r.t.scope.pixels && p.last.is_none()
+    assert p.out.to_str()? == "\x1b_Ga=d,d=I,i=102,q=2\x1b\\"
+    let _ = r.send("v/")
+    assert !r.t.scope.pixels
+    let _ = r.send("\u{1b}[27u")
+    assert r.t.scope.pixels
+    let _ = r.send("c")
+    assert !r.t.scope.pixels && r.row(0).contains("cells")
+}
+
+test "a restarted sample clock clears the old held capture and ignores short rows" {
+    let r = rig(100, 36, false)
+    r.signal(100, 70)
+    let _ = r.send("\u{1b}[C[w")
+    let before = r.t.app.capture
+    r.t.app.hear(.Row { row: morcego.wire.Row.new(98_000_000, 98_300_000, false, LENS_STEP, [-90.0]) })
+    assert r.t.app.capture == before && r.t.app.received == 100 * LENS_STEP
+    let db: Vec<f32> = Vec.filled(morcego.play.BINS, -90.0)
+    r.t.app.hear(.Row { row: morcego.wire.Row.new(98_000_000, 98_300_000, false, LENS_STEP, db) })
+    r.t.paint(mut r.s.grid)
+    assert r.t.app.capture != before && r.t.frozen.is_none() && r.t.scope.anchor.is_none()
+    assert r.t.app.heard.count == 1 && r.t.scope.end == LENS_STEP
+}
+
+test "a missing measurement is neither silence nor the edge of a burst" {
+    let r = rig(100, 36, false)
+    r.signal(500, 373, 374)
+    let _ = r.send("\u{1b}[C[")
+    assert r.t.scope.burst_ms == 0 && r.t.scope.anchor.is_none()
+    scope_mark(mut r.t.scope, 98_400_000, 126)
+    let _ = r.send("r")
+    assert r.asked().is_empty() && r.t.app.notice.contains("Gap")
+    assert lens_value(r.t.scope, r.t.scope.lc.channel) == "--"
+    let _ = r.send("v")
+    assert r.t.scope.rc.samples.contains(-1)
+}
+
+test "both histories survive a long hold, resize and theme change but replay expires" {
+    let r = rig(60, 20, false)
+    r.signal(500, 373)
+    let _ = r.send("\u{1b}[C[w")
+    let old = r.t.scope.lc.lines.clone()
+    r.signal(1100)
+    terminal.resize(mut r.s.grid, 125, 48)
+    let _ = r.send("tv")
+    assert r.t.app.look.day && r.t.scope.expired && r.t.scope.rc.peaks.any({ p => p.level == 225 })
+    terminal.resize(mut r.s.grid, 60, 20)
+    let _ = r.send("vrl")
+    assert r.asked().is_empty() && r.t.scope.lc.lines == old
+    let _ = r.send("\u{1b}[27u")
+    assert !r.t.app.paused_fall && !r.t.scope.expired && r.t.scope.lc.lines != old
+}
+
+test "a new capture discards cursor and peaks even at the same sample number" {
+    let r = rig(108, 28, false)
+    r.signal(100, 70)
+    let _ = r.send("\u{1b}[C[v")
+    r.t.app.capture += 1
+    r.t.app.heard = morcego.band.Heard.new()
+    r.t.app.received = 0
+    let _ = r.send("r")
+    assert r.asked().is_empty()
+    r.signal(100)
+    assert r.t.scope.anchor.is_none() && !r.t.scope.rc.peaks.any({ p => p.level > 0 })
+}
+
+test "mouse selects a real peak in either view without tuning" {
+    let r = rig(108, 36, false)
+    r.signal(500, 373)
+    let l = r.t.scope
+    let x = l.x0 + lens_col(l, 98_400_000.0)
+    let y = l.y0 + 127 * l.height / LENS_SPAN
+    let _ = r.send(mouse(0, x, y))
+    assert r.t.scope.age == 127 && r.t.scope.look_hz == 98_400_000
+    let _ = r.send("v")
+    let rc = r.t.scope.rc
+    let col = r.t.scope.x0 + 373 * r.t.scope.width / LENS_SPAN
+    let row = r.t.scope.y0 + 4 * rc.pitch
+    let _ = r.send("\u{1b}[27u")
+    let _ = r.send(mouse(0, col, row))
+    assert r.t.scope.anchor == .Some(373 * LENS_STEP) && r.asked().is_empty()
+}
+
+test "Lens protects audio and raw recording through retunes, searches and hidden prompts" {
+    let r = rig(60, 20, false)
+    r.t.app.state.taping = .Some(morcego.wire.Taping { seconds: 3.0, by: NAME })
+    r.t.app.state.keeping = .Some(morcego.wire.Keeping { bytes: 4096, by: NAME })
+    let _ = r.send("889\r\r")
+    assert r.asked().is_empty() && r.row(19).contains("tune 88.9") && r.row(19).contains("Esc")
+    let _ = r.send("\u{1b}[27u")
+    assert r.asked().is_empty() && r.t.pending.is_none()
+    let _ = r.send("b")
+    assert r.asked().is_empty() && r.t.pending.is_some()
+    terminal.resize(mut r.s.grid, 18, 5)
+    r.t.paint(mut r.s.grid)
+    let _ = r.send("\r")
+    assert r.asked().is_empty()
+    terminal.resize(mut r.s.grid, 60, 20)
+    r.t.paint(mut r.s.grid)
+    r.t.app.state.keeping = .None
+    let _ = r.send("\r")
+    assert r.asked().is_empty()
+    let _ = r.send("\u{1b}[27u")
+    let _ = r.send("889\r")
+    let _ = r.send("\r")
+    assert r.asked() == [.Tune { station_hz: 88_900_000 }]
+    let _ = r.send("p\r")
+    assert r.asked().is_empty() && r.row(19).contains("keep recording")
+}
+
+test "command search filters real stations and preserves receiver keys" {
+    let r = rig(100, 36, false)
+    r.t.app.book.call(98_700_000, "Café FM")
+    let _ = r.send("/cafê\u{7f}é")
+    assert r.t.menu is .Some(m) && m.query == "café"
+    assert r.row(17).contains("Café FM") || r.row(18).contains("Café FM")
+    let _ = r.send("\r")
+    assert r.asked() == [.Tune { station_hz: 98_700_000 }]
+    let _ = r.send("?knob")
+    let _ = r.send("\r")
+    assert r.t.app.knob.is_some()
+    let _ = r.send("g")
+    let _ = r.send("S")
+    assert r.asked() == [.Keep { on: true }]
+    let _ = r.send("d")
+    assert r.t.dial
+    let _ = r.send("d")
+    assert !r.t.dial
+}
+
+test "both plots handle small screens and long channel names on all bands" {
+    let r = rig(60, 20, false)
+    for band in morcego.dial.BANDS {
+        let hz = band.home()
+        r.t.app.hear(.State { state: morcego.wire.State { playing: true, station_hz: hz, centre_hz: hz - 300_000 } })
+        r.t.app.book.call(hz, "Rádio 🦇".repeat(8))
+        for (w, h) in [(1u64, 1u64), (42, 12), (60, 20), (94, 20), (102, 26), (150, 52)] {
+            terminal.resize(mut r.s.grid, w, h)
+            for depth in [terminal.ColorDepth.Mono, .C16, .Truecolor] {
+                r.t.depth = depth
+                for _ in 0..2u64 {
+                    let _ = r.send("v")
+                    assert w < 60 || (r.row(1).contains(mh(hz)) && r.row(h - 1).contains("quit"))
+                }
+            }
+        }
+    }
+}
+
+test "Sky list keeps aircraft without positions and selects the displayed address" {
+    let r = rig(120, 44, false)
+    r.t.app.chart.settle((-19.59, -43.94), true)
+    r.t.app.hear(.State { state: morcego.wire.State { playing: true, sky: true, station_hz: 98_300_000, listeners: 1 } })
+    r.t.app.hear(.Planes { planes: [morcego.sky.Plane { icao: 0, flight: "TEST01" }, morcego.sky.Plane { icao: 1, flight: "TEST02", alarm: true, squawk: "7700", lat: .Some(-19.0), lon: .Some(-43.0) }], seconds: 3.0, messages: 9 })
+    r.t.paint(mut r.s.grid)
+    assert r.row(5).contains("no position") && r.row(2).contains("7700")
+    let _ = r.send(mouse(0, 6, 5))
+    assert r.t.app.chart.chosen == .Some(0)
+    let _ = r.send("!")
+    assert r.t.app.chart.chosen == .Some(1)
 }

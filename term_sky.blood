@@ -1,0 +1,227 @@
+namespace morcego.term
+
+// Keep the actual addresses that were on screen when the user clicked. Zero is
+// a possible address; use a value outside the 24-bit ICAO space for empty rows.
+priv const SKY_BLANK: u32 = 0x1000000
+
+priv fn sky_hit(l: Scope, row: u64) -> Option<u32> {
+    if row >= l.sky_ids.len() || l.sky_ids[row] == SKY_BLANK { return .None }
+    .Some(l.sky_ids[row])
+}
+
+// For subsecond updates show the fix itself. Beyond that, distinguish the
+// chart's extrapolation from the last known position when coasting ends.
+priv fn sky_estimate(b: morcego.chart.Blip) -> bool {
+    let age = b.plane.placed + b.age
+    age >= 1.0 && age < 40.0 && b.plane.at().is_some() && b.plane.knots.is_some() && b.plane.track.is_some()
+}
+
+priv fn sky_location(b: morcego.chart.Blip) -> Option<(f64, f64)> {
+    if sky_estimate(b) { b.now() } else { b.plane.at() }
+}
+
+priv fn sky_age(seconds: f64) -> str {
+    if seconds < 1.0 { "<1s" } else if seconds >= 10000.0 { ">9999s" } else { "${seconds.to_u64()}s" }
+}
+
+priv fn sky_position(b: morcego.chart.Blip) -> str {
+    if b.plane.at().is_none() { return "no position" }
+    let age = b.plane.placed + b.age
+    let stale = if age >= 10.0 { "STALE " } else { "" }
+    let coast = if sky_estimate(b) { "est " } else { "" }
+    "$stale$coast${sky_age(age)}"
+}
+
+priv fn sky_alarm(p: morcego.sky.Plane) -> str {
+    if p.squawk.is_empty() { "EMERGENCY" } else { "EMERGENCY ${p.squawk}" }
+}
+
+// Turning demo aircraft can report a signed heading.
+priv fn sky_track(p: morcego.sky.Plane) -> str {
+    let .Some(deg) = p.track else { return "--" }
+    let whole = deg.round()
+    std.text.fmt_f64_fixed(whole - (whole / 360.0).floor() * 360.0, 0)
+}
+
+priv fn sky_status(p: morcego.sky.Plane, quiet: bool) -> str {
+    if p.alarm { return sky_alarm(p) }
+    if quiet { return "STALE" }
+    let .Some(rate) = p.climb else { return "" }
+    if rate == 0 { "level" } else if rate > 0 { "+$rate ft/min" } else { "$rate ft/min" }
+}
+
+// All table fields are ASCII (ADS-B flight identifiers are at most eight
+// characters). Keep each numeric field inside its own column.
+priv fn sky_right(mut g: terminal.Grid, end: u64, y: u64, size: u64, text: str, style: terminal.Style) {
+    if text.len() <= size && text.len() <= end { word(mut g, end - text.len(), y, text, style) }
+    else if end > 0 { word(mut g, end - 1, y, ">", style) }
+}
+
+priv fn sky_columns(mut g: terminal.Grid, wide: u64, k: morcego.paint.Look) {
+    let label = grounded(k, k.dim)
+    word(mut g, 3, 3, "FLIGHT", label)
+    word(mut g, 14, 3, "km", label)
+    word(mut g, 18, 3, "ALT ft", label)
+    word(mut g, 25, 3, "HEARD", label)
+    word(mut g, 37, 3, "POS AGE", label)
+    word(mut g, 45, 3, "STATUS", label)
+    if wide >= 67 { word(mut g, 63, 3, "kt", label) }
+    if wide >= 76 { word(mut g, 67, 3, "TRK deg", label) }
+    if wide >= 84 { word(mut g, 76, 3, "ICAO", label) }
+    if wide >= 92 { word(mut g, 84, 3, "SQUAWK", label) }
+}
+
+priv fn sky_row(mut g: terminal.Grid, wide: u64, y: u64, k: morcego.paint.Look, c: morcego.chart.Chart, b: morcego.chart.Blip) {
+    let p = b.plane
+    let selected = c.chosen == .Some(p.icao)
+    let quiet = p.heard + b.age >= 10.0
+    let old = p.at().is_none() || p.placed + b.age >= 10.0
+    let bg = if selected { shade(k, k.ink, 0.12) } else { k.ground }
+    let body = ink(k.ink, bg)
+    let muted = ink(if selected { k.ink } else { k.dim }, bg)
+    let signal = if p.alarm { ink(k.danger, bg) } else { body }
+    if selected {
+        terminal.fill_rect(mut g, terminal.rect(0, y, wide, 1), std.text.Char(32), body)
+        word(mut g, 0, y, ">", body)
+    }
+    if p.alarm { word(mut g, 1, y, "!", signal) }
+    word(mut g, 3, y, morcego.fleet.name(p), if selected { ink(k.ground, k.ink) } else { signal })
+    let km = if sky_location(b) is .Some(at) {
+        let d = morcego.sky.km(c.home, at)
+        std.text.fmt_f64_fixed(d, if d < 10.0 { 1 } else { 0 })
+    } else { "--" }
+    let alt = if p.alt_ft is .Some(ft) { morcego.fleet.thousands(ft) } else { "--" }
+    sky_right(mut g, 16, y, 4, km, body)
+    sky_right(mut g, 24, y, 7, alt, body)
+    let heard = sky_age(p.heard + b.age)
+    sky_right(mut g, 30, y, 5, if quiet { "!$heard" } else { heard }, if quiet { body } else { muted })
+    sky_right(mut g, 44, y, 13, sky_position(b), if old { body } else { muted })
+    word(mut g, 45, y, sky_status(p, quiet), if p.alarm || quiet { signal } else { muted })
+    if wide >= 67 { sky_right(mut g, 65, y, 5, if p.knots is .Some(speed) { std.text.fmt_f64_fixed(speed, 0) } else { "--" }, body) }
+    if wide >= 76 { sky_right(mut g, 74, y, 7, sky_track(p), muted) }
+    if wide >= 84 { word(mut g, 76, y, morcego.fleet.hex(p.icao), muted) }
+    if wide >= 92 { word(mut g, 84, y, if p.squawk.is_empty() { "----" } else { p.squawk.clone() }, signal) }
+}
+
+// A north-up overview with a fixed home and two range rings. Scale only in
+// 25 km steps and use the same locations as the table. No clock-driven sweep.
+priv fn sky_radar(mut g: terminal.Grid, left: u64, c: morcego.chart.Chart, k: morcego.paint.Look, ascii: bool) {
+    let wide = g.cols - left
+    let mid = left + wide / 2
+    let cy = g.rows / 2
+    let r = std.num.min((wide - 6) / 4, (g.rows - 12) / 2)
+    let far: f64 = 1.0
+    for b in c.blips { if sky_location(b) is .Some(at) { far = std.f64.max(far, morcego.sky.km(c.home, at)) } }
+    let rim = (far / 25.0).ceil() * 25.0
+    let label = grounded(k, k.dim)
+    let title = "NORTH UP    + home    ${rim.to_u64()} km rim"
+    word(mut g, mid - title.len() / 2, 3, title, label)
+    let dots = new_dots(4 * r + 1, 2 * r + 1)
+    for ring in 1..3u64 {
+        let radius = (2 * r * ring).to_f64()
+        let n = (radius * (if ascii { 1.2 } else { 3.0 })).to_u64()
+        for i in 0..n {
+            let (sn, cs) = (std.f64.TAU * i.to_f64() / n.to_f64()).sin_cos()
+            put_dot(mut dots, (2 * r).to_i64() * 2 + 1 + (radius * cs).to_i64(), (4 * r).to_i64() + 2 + (radius * sn).to_i64(), k.border)
+        }
+    }
+    for y in 0..dots.h {
+        for x in 0..dots.w {
+            let mask = dots.masks[y * dots.w + x]
+            if mask == 0 { continue }
+            let glyph: u32 = if ascii { 46 } else { terminal.braille_char(mask) }
+            one(mut g, mid - 2 * r + x, cy - r + y, glyph, grounded(k, k.border))
+        }
+    }
+    word(mut g, mid, cy - r - 1, "N", label)
+    word(mut g, mid, cy + r + 1, "S", label)
+    word(mut g, mid - 2 * r - 2, cy, "W", label)
+    word(mut g, mid + 2 * r + 2, cy, "E", label)
+    word(mut g, mid, cy, "+", grounded(k, k.ink))
+    // Higher priority symbols survive collisions; every target has a list row.
+    for tier in 0..3u64 {
+        for b in c.blips {
+            let chosen = c.chosen == .Some(b.plane.icao)
+            let priority: u64 = if chosen { 2 } else if b.plane.alarm { 1 } else { 0 }
+            if tier != priority { continue }
+            let .Some(at) = sky_location(b) else { continue }
+            let range = morcego.sky.km(c.home, at) * r.to_f64() / rim
+            let (sn, cs) = (morcego.sky.bearing(c.home, at) * std.f64.PI / 180.0).sin_cos()
+            let x = (mid.to_f64() + 2.0 * sn * range).round().to_u64()
+            let y = (cy.to_f64() - cs * range).round().to_u64()
+            let symbol = if chosen { "*" } else if b.plane.alarm { "!" } else if b.plane.placed + b.age >= 10.0 { "?" } else if sky_estimate(b) { "~" } else { "o" }
+            let fg = if b.plane.alarm { k.danger } else { k.ink }
+            word(mut g, x, y, symbol, if chosen { ink(k.ground, fg) } else { grounded(k, fg) })
+        }
+    }
+    let legend = "o fix   ~ est   ? stale   * selected"
+    word(mut g, mid - legend.len() / 2, g.rows - 3, legend, label)
+}
+
+priv fn sky_table(mut l: Scope, app: morcego.app.App, mut g: terminal.Grid, depth: terminal.ColorDepth) {
+    if g.cols < 60 || g.rows < 20 { l.sky_ids.clear(); return }
+    let c = app.chart
+    let k = app.look
+    let radar = g.cols >= 100 && g.rows >= 24
+    let wide = if radar { std.num.min(60 + (g.cols - 100) / 2, 94) } else { g.cols }
+    l.x0 = 0
+    l.y0 = 2
+    l.width = wide
+    l.rf_rows = 0
+    // Mirror Chart.next, including its order for ties and missing positions.
+    let order: Vec<(f64, u64)> = []
+    for i in 0..c.blips.len() { order.push((c.far(c.blips[i]) ?? 1.0e9, i)) }
+    order.sort_by { a, b => if a.0 < b.0 { .Less } else if a.0 > b.0 { .Greater } else { .Equal } }
+    let n = order.len()
+    let count = std.num.min(g.rows - 6, n)
+    let focus: u64 = 0
+    let alarm: Option<u64> = .None
+    for i in 0..n {
+        let p = c.blips[order[i].1].plane
+        if c.chosen == .Some(p.icao) { focus = i }
+        if p.alarm && alarm.is_none() { alarm = .Some(order[i].1) }
+    }
+    let start = std.num.min(n - count, focus - std.num.min(focus, count / 2))
+    l.height = count + 2
+    l.sky_ids = Vec.filled(4 + count, SKY_BLANK)
+    let label = grounded(k, k.dim)
+    if alarm is .Some(idx) {
+        let p = c.blips[idx].plane
+        word(mut g, 1, 2, " ! ${sky_alarm(p)} ", ink(k.ground, k.danger))
+        word(mut g, 20, 2, morcego.fleet.name(p), grounded(k, k.ink))
+        l.sky_ids[2] = p.icao
+    } else { word(mut g, 3, 2, "$n aircraft", grounded(k, k.ink)) }
+    let page = if n > count { "${start + 1}-${start + count} of $n" } else { "nearest first" }
+    sky_right(mut g, wide - 2, 2, 26, page, label)
+    sky_columns(mut g, wide, k)
+    for i in 0..count {
+        let b = c.blips[order[start + i].1]
+        l.sky_ids[4 + i] = b.plane.icao
+        sky_row(mut g, wide, 4 + i, k, c, b)
+    }
+    if n == 0 {
+        word(mut g, 3, 6, "Listening for aircraft on 1090 MHz.", label)
+        return
+    }
+    // Detail lives below the list, never over an aircraft or a range ring.
+    let y = 5 + count
+    if y < g.rows - 2 {
+        let b = c.blips[order[focus].1]
+        let p = b.plane
+        let tag = if c.chosen == .Some(p.icao) { "SELECTED" } else if p.at().is_none() { "FIRST" } else { "NEAREST" }
+        let code = if p.squawk.is_empty() { "----" } else { p.squawk.clone() }
+        word(mut g, 3, y, "$tag  ${morcego.fleet.name(p)}  ICAO ${morcego.fleet.hex(p.icao)}  SQUAWK $code", grounded(k, k.ink))
+        if y + 1 < g.rows - 2 {
+            let speed = if p.knots is .Some(s) { "${std.text.fmt_f64_fixed(s, 0)} kt" } else { "-- kt" }
+            let where = if sky_location(b) is .Some(at) { "${morcego.chart.distance(morcego.sky.km(c.home, at))} ${morcego.fleet.wind(morcego.sky.bearing(c.home, at))}" } else { "no position" }
+            let quality = if sky_estimate(b) { "est" } else if p.at().is_some() && p.placed + b.age >= 10.0 { "STALE" } else { "" }
+            word(mut g, 3, y + 1, "$speed  Track ${sky_track(p)} deg  $where  $quality", label)
+        }
+        if y + 2 < g.rows - 2 && p.at() is .Some(fix) {
+            let lat = std.text.fmt_f64_fixed(fix.0, 4)
+            let lon = std.text.fmt_f64_fixed(fix.1, 4)
+            word(mut g, 3, y + 2, "Last fix  $lat, $lon   ${sky_age(p.placed + b.age)} ago", label)
+        }
+    }
+    if radar { sky_radar(mut g, wide, c, k, plain(depth) || (g.glyphs is .Ascii)) }
+}

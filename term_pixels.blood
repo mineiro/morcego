@@ -1,0 +1,175 @@
+namespace morcego.term
+
+// One ordinary KGP placement. Only Lens needs a dense moving bitmap.
+// Keep labels, RF, inspector and input in cells. Use a second projection of
+// the same samples so a single 16 ms observation survives resampling.
+@derive(Eq)
+priv struct Stamp {
+    capture: u64
+    clock: u64
+    lo: f64
+    span: f64
+    x: u64
+    y: u64
+    cols: u64
+    rows: u64
+    w: u64
+    h: u64
+    look: u32
+    age: u64
+    light: bool
+    indexed: bool
+}
+
+priv struct Pixels {
+    id: u32
+    earliest: u64 = 0
+    until: u64 = 0
+    ok: bool = false
+    indexed: bool = false
+    transient: bool = false
+    invalidate: bool = false
+    last: Option<Stamp> = .None
+    projection: LensCache = LensCache {}
+    image: std.bytes.Bytes = std.bytes.Bytes.new()
+    compressed: Vec<u8> = []
+    scratch: std.compress.deflate.CompressScratch = std.compress.deflate.CompressScratch.new()
+    out: std.bytes.Bytes = std.bytes.Bytes.new()
+}
+
+priv fn can_probe(c: terminal.Caps) -> bool {
+    !c.graphics_disabled && !c.remote && !c.in_screen && c.mux is .None &&
+        (c.image_protocol is .Auto | .Kitty) && !plain(c.color)
+}
+
+priv fn pixels_probe(mut p: Pixels, now: u64) {
+    p.earliest = 0
+    p.until = now + 1_000_000_000
+    p.out.push_str("\x1b_Ga=q,i=${p.id},t=d,f=24,s=1,v=1;AAAA\x1b\\")
+    p.out.push_str("\x1b_Ga=q,i=${p.id + 1},e=T,f=8,C=1,N=1\x1b\\\x1b[c")
+}
+
+// The locked terminal parser recognises only i/I/p in normal answers.
+// Feature replies may permute keys and omit unsupported ones. Require an
+// exact echo of every feature we use, distinct from the base RGB probe.
+priv fn Pixels.features(mut p: Pixels, frame: [u8]) {
+    if frame.len() < 10 || frame.len() > 96 || !std.bytes.starts_with(frame, b"\x1b_G") || !std.bytes.ends_with(frame, b";OK\x1b\\") { return }
+    let ctrl = std.text.from_utf8_slice(frame[3..frame.len() - 5]) ?? ""
+    let mask: u32 = 0
+    for field in ctrl.split(",") {
+        let bit: u32 = if field == "i=${p.id + 1}" { 1 } else if field == "e=T" { 2 }
+            else if field == "f=8" { 4 } else if field == "C=1" { 8 } else if field == "N=1" { 16 } else { return }
+        if mask & bit != 0 { return }
+        mask = mask | bit
+    }
+    if mask & 11 != 11 { return }
+    p.indexed = mask & 4 != 0
+    p.transient = mask & 16 != 0
+}
+
+priv fn pixels_hear(mut p: Pixels, s: terminal.Screen, ev: terminal.Event, now: u64) {
+    if ev is .Resize { .. } { p.invalidate = true }
+    if ev is .DeviceAttrs || now >= p.until { p.until = 0 }
+    let .Unknown { span } = ev else { return }
+    if s.keys.last_overflow || !(s.keys.last_raw_protocol is .Some(.Apc)) { return }
+    let a = span.off.to_u64()
+    let b = a + span.len.to_u64()
+    if b > s.rx.len() { return }
+    let frame = s.rx.view_of()[a..b]
+    if terminal.parse_kitty_apc_reply(frame) is .Some(answer) {
+        if p.until != 0 && answer.image_id == p.id && answer.placement_id.is_none() && answer.image_number.is_none() {
+            p.ok = answer.status is .Ok
+        } else if p.last.is_some() && answer.image_id == p.id + 2 && answer.status is .Error {
+            p.ok = false
+            p.until = 0
+        }
+    } else if p.until != 0 { p.features(frame) }
+}
+
+priv fn pixels_remove(mut p: Pixels) {
+    if p.last.is_some() { p.out.push_str("\x1b_Ga=d,d=I,i=${p.id + 2},q=2\x1b\\") }
+    p.last = .None
+}
+
+// 'q=1' on every chunk: leave errors observable. Never use a file path,
+// the clipboard, or a delete-all. Save the cursor outside the transaction.
+priv fn Pixels.transfer(mut p: Pixels, d: Stamp) {
+    p.compressed.clear()
+    let _ = std.compress.deflate.deflate_zlib_level_with_scratch_into(p.image.view_of(), 1, mut p.scratch, mut p.compressed)
+    let fmt = if d.indexed { "8" } else { "24" }
+    let hint = if p.transient { "N=1," } else { "" }
+    p.out.push_str("\x1b7\x1b[${d.y + 1};${d.x + 1}H")
+    p.out.push_str("\x1b_Ga=T,t=d,i=${p.id + 2},p=1,f=$fmt,s=${d.w},v=${d.h},c=${d.cols},r=${d.rows},C=1,${hint}z=1,o=z,")
+    let i = 0u64
+    let n = p.compressed.len()
+    while i < n {
+        let stop = std.num.min(i + 3072, n)
+        if i > 0 { p.out.push_str("\x1b_G") }
+        p.out.push_str(if stop == n { "q=1,m=0;" } else { "q=1,m=1;" })
+        let pos = p.out.len()
+        let end = pos + std.enc.base64_encoded_len(stop - i, .Standard)
+        p.out.resize(end, 0)
+        let dst = p.out.slice_mut(pos, end)
+        let _ = std.enc.base64_encode_into(p.compressed.view_of()[i..stop], .Standard, mut dst)
+        p.out.push_str("\x1b\\")
+        i = stop
+    }
+    p.out.push_str("\x1b8")
+}
+
+// 0..8 ordered heat, 9 crosshair, 10 gap, 11 grid. Use only the standard
+// colour cube and grayscale. Keep gaps hatched even without colour.
+// Fixed xterm indices. Leave at least six CIE L* units between levels
+// on the standard palette; text retains the numeric dB.
+priv const PIXEL_NIGHT: [u8; 12] = [234, 236, 238, 24, 31, 38, 80, 123, 231, 217, 245, 237]
+priv const PIXEL_DAY: [u8; 12] = [231, 254, 152, 110, 67, 25, 238, 236, 234, 125, 244, 189]
+
+priv fn Pixels.raster(mut p: Pixels, d: Stamp, app: morcego.app.App, history: morcego.band.Heard, v: morcego.band.View) {
+    let k = app.look
+    lens_update(mut p.projection, history, v, d.w, d.h, d.clock, 0, 0)
+    let f = v.across(d.look.to_f64())
+    let cx = if f < 0.0 || f >= 1.0 { d.w + 20 } else { (f * d.w.to_f64()).to_u64() }
+    let cy = if d.age >= 500 { d.h + 20 } else { d.age * d.h / 500 }
+    let colors: Vec<u32> = []
+    for i in 0..9u64 { colors.push(lens_heat(k, i)) }
+    colors.push(if k.day { 0xA01C45 } else { 0xFF9BB1 })
+    colors.push(k.dim)
+    colors.push(if k.day { 0xDDE4E9 } else { 0x29333B })
+    p.image.clear()
+    for y in 0..d.h {
+        let dy = std.num.max(y, cy) - std.num.min(y, cy)
+        for x in 0..d.w {
+            let dx = std.num.max(x, cx) - std.num.min(x, cx)
+            let peak = p.projection.field[y * d.w + x]
+            let n = std.num.min(8, (peak.level.to_u64() + 16) / 32)
+            if peak.level == 0 { n = if (x + y) % 5 == 0 { 10 } else { 11 } }
+            else if peak.gap < 500 && (x + y) % 5 == 0 && n < 3 { n = 10 }
+            else if n == 0 && y % (d.h / 8) == 0 && x % 3 == 0 { n = 11 }
+            // The centre remains open: never paint over the selected sample.
+            if (dy == 0 && dx > 2 && (dx < 8 || x % 5 == 0)) ||
+                (dx == 0 && dy > 2 && (dy < 8 || y % 5 == 0)) { n = 9 }
+            if d.indexed { p.image.push_byte(if d.light { PIXEL_DAY[n] } else { PIXEL_NIGHT[n] }) }
+            else { p.image.push_u24_be(colors[n]) }
+        }
+    }
+}
+
+priv fn pixels_frame(mut p: Pixels, l: Scope, app: morcego.app.App, history: morcego.band.Heard, form: terminal.InputForm) {
+    if p.invalidate { pixels_remove(mut p); p.invalidate = false }
+    if !l.pixels {
+        pixels_remove(mut p)
+        return
+    }
+    let cw = if form.w == 0 { 4u64 } else { std.num.min(4, form.w.to_u64()) }
+    let ch = if form.h == 0 { 8u64 } else { std.num.min(8, form.h.to_u64()) }
+    let d = Stamp {
+        capture: app.capture, clock: l.end, lo: l.view.lo, span: l.view.span, x: l.x0, y: l.y0, cols: l.width, rows: l.height,
+        w: std.num.min(640, l.width * cw), h: std.num.clamp(l.height * ch, 8, 280),
+        look: l.look_hz, age: if l.expired { 500 } else { l.age }, light: app.look.day, indexed: p.indexed,
+    }
+    if p.last is .Some(old) && old == d { return }
+    if p.last.is_none() || (p.last is .Some(old) && old.capture != d.capture) { p.projection = LensCache {} }
+    p.raster(d, app, history, l.view)
+    p.transfer(d)
+    p.last = .Some(move d)
+}

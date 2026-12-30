@@ -148,6 +148,7 @@ the same choices as the **Band** menu, with each frequency shown below its name.
 | Type `88.9` or `889`, then Return | Go there |
 | F | Find stations, or hunt for voices; Escape ends it early |
 | B | Go to the next band; with Shift, back |
+| ⌘1 through ⌘7 | Switch directly to a band in the Band menu |
 | Click the band map | Go to the nearest station found there |
 | Shift with left or right | Go to the next station found or knotted |
 | S | Record, from 8 seconds ago; again to save |
@@ -419,19 +420,51 @@ shows it as `ppm`.
 
 ## The terminal
 
-`./morcego tui` has the same bat, waterfall, mouse and keys, and Q quits. It needs
-at least 60 by 20 characters, and looks best at 100 by 36 or more, in a terminal
-with 24-bit colour. Both can be open at once, and they share the sound.
+Run `morcego tui` or start on a station with `morcego tui --tune 93.5`.
+The terminal and the Mac window can share the receiver. Browsing is local.
+Tuning, muting and replay change what everyone hears.
 
-Its theme follows the terminal's background rather than the system. A terminal
-that doesn't say what its background is gets the dark one.
+**Lens** opens with the spectrum above eight seconds of history. Click a signal
+or move with the arrows. **Look** follows your selection while **Tune** shows
+the station on the radio. In a wide terminal, click a channel's **max** value
+to jump to its strongest moment.
 
-Few terminals report when a key is released. In the others, a replay ends a moment
-after R stops repeating.
+Press `v` for **Roost** to compare up to six channels side by side in time. The
+marker sweeps across the display every eight seconds. `/` in a trace means
+there was no measurement. A dot means the channel was quiet. Press `v` again
+to see the same frequency and instant in Lens.
 
-If you press P while recording, Enter saves the recording and opens Sky. Esc
-keeps recording. If the terminal is too small to show both choices, enlarge
+| Key | Action |
+|---|---|
+| ← → in Lens, ↑ ↓ in Roost | Browse frequencies or channels. Hold Shift to tune the next known station |
+| ↑ ↓ in Lens, ← → in Roost | Move about half a second in time, or 16 ms with Shift |
+| `[` and `]` | Find the previous or next complete burst at least 20 dB above the noise |
+| Enter | Tune the selection, or type a frequency and press Enter |
+| `r` | Replay from the selection (four seconds back when following live). Press again to stop |
+| `l` | Loop up to a second from that point on live air |
+| `w` | Freeze or resume the display. The eight-second replay buffer keeps moving |
+| Esc | Leave replay, release the hold and follow the tuner |
+| `+` and `-` | Zoom Lens around the selected frequency |
+| `s`, Shift-S, `o` | Record audio, record raw samples, open recordings |
+| `g`, `b`, `f`, Space | Adjust knobs, change band, find stations or hunt voices, mute or listen |
+| `p` | Open Sky or return to radio. Use the arrows to select an aircraft and `!` to find an emergency |
+| `d` | Switch to the original dial or the full Sky map. Press again to return |
+| `/` or `?` | Search commands, shortcuts and stations |
+| `q` | Quit |
+
+On the original dial, arrows and clicks tune directly. Hold `r` to replay under
+the pointer. In terminals that don't report releases, replay ends a moment
+after the key stops repeating.
+
+When a tune, scan, hunt or switch to Sky could end a recording, Enter confirms
+and Esc cancels. If the terminal is too small to show both choices, enlarge
 it or press Esc.
+
+The plots need 60 × 20 characters. Try 100 × 36 or larger for the inspector
+and Sky radar. The theme follows the terminal background when available;
+`t` changes it. Lens uses text cells everywhere and can draw a finer waterfall
+when a local terminal answers the Kitty graphics probe. Press `c` to switch
+between pixels and cells there. `NO_COLOR=1 morcego tui` uses plain text.
 
 ## Agents
 
@@ -503,7 +536,9 @@ dongle itself, so it can't run while something is playing.
 - `panel.blood`: the menu bar panel's contents and input, testable without a menu bar.
 - `bar.blood`, `native/bar_macos.m`: the bat in the menu bar, and its panel.
 - `dock.blood`, `native/dock_macos.m`, `native/about_macos.m`, `app.sh`: the Mac app, its Dock icons and the menu bar switch.
-- `term.blood`: the terminal interface.
+- `term.blood`, `term_controls.blood`: the terminal, original dial and command search.
+- `term_scope.blood`, `term_lens.blood`, `term_roost.blood`: browsing and replay on the sample clock.
+- `term_pixels.blood`, `term_sky.blood`: pixel waterfall and terminal aircraft display.
 - `window.blood`: the window itself.
 - `keys.blood`, `native/keys_macos.m`: the media keys, and what the Mac says is playing.
 - `login.blood`, `native/login_macos.m`: opening at login.
@@ -531,6 +566,7 @@ dongle itself, so it can't run while something is playing.
 16. Media keys, opening at login, and a first launch without a dongle.
 17. Demo Air, the recordings library, spatial listening, 8.33 kHz channels and PMR446.
 18. The Anomaly receiver, station sidebar, scrubbable history, compact player and six Dock bats.
+19. Lens, Roost and Sky in the terminal, with burst search and replay.
 
 macOS comes first, then Linux.
 
