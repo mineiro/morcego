@@ -161,6 +161,8 @@ pub enum Command {
         muted: bool
         @cli.Command(help: "Report each complete sweep on standard error")
         progress: bool
+        @cli.Command(help: "Hunt only saved pins on this band's current channel grid")
+        pinned: bool
     }
     /// Turn the gain, the squelch or the channel's width for the band that is playing, and keep it there.
     /// Without a name, show them all.
@@ -465,7 +467,7 @@ pub fn planes(seconds: Option<u32>, json: bool, home: Option<str>) needs { Local
 }
 
 /// Prints a line for each channel that opens squelch, including on mute.
-priv fn hunt(name: str, seconds: Option<u32>, muted: bool, progress: bool) needs { Local } fails { Invalid, morcego.client.Error, std.sys.IoError } {
+priv fn hunt(name: str, seconds: Option<u32>, muted: bool, progress: bool, pinned: bool) needs { Local } fails { Invalid, morcego.client.Error, std.sys.IoError } {
     let .Some(band) = morcego.dial.named(name) else { fail Invalid { why: "there is no band called $name; try aircraft, ham, marine, ham-uhf, pmr446 or walkies" } }
     let interrupt = std.sys.Signals.open([.Int, .Term])?
     defer std.sys.Signals.close(move interrupt)?
@@ -473,15 +475,18 @@ priv fn hunt(name: str, seconds: Option<u32>, muted: bool, progress: bool) needs
     defer morcego.client.Line.close(move line)
     let was = line.ask(.Status)?
     if was.showing.is_some() { fail Invalid { why: "return to live air before hunting" } }
+    let fine_air = morcego.seat.prefs_read(place()?).fine_air
+    let book = if was.demo { morcego.demo.stations() } else { morcego.book.load(place()?) }
+    let pinned_hz: Option<Vec<u32>> = if pinned { .Some(morcego.client.saved_pins(was, book, band, fine_air)?) } else { .None }
     // Play also subscribes to changes when a window already has the radio open.
     let station_hz = if was.playing && morcego.dial.of(was.station_hz) == band { was.station_hz } else { band.home() }
     let _ = line.ask(.Play { station_hz, gain_tenths: .None, deemphasis_us: .None, device: .None, muted: .Some(muted) })?
-    let fine_air = morcego.seat.prefs_read(place()?).fine_air
-    let started = line.ask(.Hunt { on: true, fine_air, until_disconnect: true })?
+    let started = line.ask(.Hunt { on: true, fine_air, until_disconnect: true, pinned_hz })?
     if was.demo { std.sys.Stdio.eprintln("Demo Air · simulated voices") }
     let low = band.snap_air(band.reach().0.to_f64(), fine_air)
     let high = band.snap_air(band.reach().1.to_f64(), fine_air)
-    std.sys.Stdio.eprintln("Hunting from ${morcego.dial.mhz(low)} to ${morcego.dial.mhz(high)} MHz. Press Ctrl-C to stop.")
+    if pinned { std.sys.Stdio.eprintln("Hunting ${started.pin_count()} on ${band.name()}. Press Ctrl-C to stop.") }
+    else { std.sys.Stdio.eprintln("Hunting from ${morcego.dial.mhz(low)} to ${morcego.dial.mhz(high)} MHz. Press Ctrl-C to stop.") }
     if started.hunting && started.scanning && started.hunt_progress.is_none() {
         std.sys.Stdio.eprintln("Older helper: no sweep counts. If others are listening, the hunt will continue when this command exits.")
     }
@@ -490,13 +495,12 @@ priv fn hunt(name: str, seconds: Option<u32>, muted: bool, progress: bool) needs
     let until = match seconds { .Some(n) => now + n.to_u64() * 1_000_000_000, .None => std.u64.MAX }
     let speaking = false
     let reported: u64 = 0
-    let book = if was.demo { morcego.demo.stations() } else { morcego.book.load(place()?) }
     while now < until {
         if std.sys.Signals.try_recv(interrupt)? is .Some(_) { return }
         let wait = std.num.min(until - now, 60_000_000_000)
         if line.next(wait, std.sys.Signals.poll_fd(interrupt))? is .Some(.State { state }) {
             if state.trouble is .Some(why) && !state.playing { fail morcego.client.Error.Refused { why } }
-            if !state.hunting {
+            if !state.hunting || state.hunt_id != started.hunt_id {
                 std.sys.Stdio.eprintln(if state.playing { "${state.tuned_by} ended the hunt." } else { "Stopped." })
                 return
             }
@@ -633,9 +637,14 @@ pub fn status(json: bool) needs { Local } fails { Invalid, morcego.client.Error,
     if json {
         std.sys.Stdio.write_out(morcego.wire.encode(s))?
     } else if s.playing {
-        let what = if s.sky { "Watching the sky, on 1090 MHz" } else if s.showing is .Some(x) { "Playing ${x.reel.name()}, ${describe(s)}" } else if s.hunting && s.scanning { "Hunting for voices" } else { "Playing ${describe(s)}" }
+        let what = if s.sky { "Watching the sky, on 1090 MHz" }
+            else if s.showing is .Some(x) { "Playing ${x.reel.name()}, ${describe(s)}" }
+            else if s.scanning && s.pinned_hunt() { "Hunting ${s.pin_count()}" }
+            else if s.hunting && s.scanning { "Hunting for voices" }
+            else { "Playing ${describe(s)}" }
         let source = if s.demo { "Demo Air · " } else { "" }
         std.sys.Stdio.write_out("$source$what, chosen by ${s.tuned_by}. ${s.listeners} listening.\n")?
+        if s.pinned_hunt() && !s.scanning { std.sys.Stdio.write_out("Hunting ${s.pin_count()}.\n")? }
         if s.reception is .Some(r) { std.sys.Stdio.write_out("${r.summary()}\n")? }
         if s.hunt_progress is .Some(p) { std.sys.Stdio.write_out("${p.position()} · ${p.range()}\n${p.summary()}\n")? }
         if s.voice is .Some(v) { std.sys.Stdio.write_out("${v.summary()}\n")? }
@@ -703,7 +712,7 @@ priv fn run(c: Command) needs { morcego.radio.RtlSys, morcego.radio.Radio, morce
         .Open { file, freq, seconds } => open_raw(file, freq, seconds)?,
         .Save { seconds } => save(seconds)?,
         .Planes { seconds, json, home } => planes(seconds, json, home)?,
-        .Hunt { band, seconds, muted, progress } => hunt(band, seconds, muted, progress)?,
+        .Hunt { band, seconds, muted, progress, pinned } => hunt(band, seconds, muted, progress, pinned)?,
         .Knob { name, to } => knob(name, to)?,
         .Name { station, to, forget } => name_station(if station.is_empty() { 0 } else { find(station)? }, to, forget)?,
         .Scan { json } => scan(json)?,

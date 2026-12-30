@@ -75,6 +75,12 @@ priv fn work(place: morcego.helper.Place) -> u64 needs { Local } fails { mcp.Err
     let _ = use_tool(place, "play", r#"{"mhz":123.4}"#)?
     let air = use_tool(place, "status", "{}")?
     if air.contains(r#""voice":{"#) && air.contains("above_noise_db") && air.contains("audio_dbfs") { good += 1 }
+    let empty = use_tool(place, "hunt", r#"{"on":true,"band":"ham","pinned":true}"#)?
+    if empty.contains("Pin a channel") && use_tool(place, "status", "{}")?.contains(r#""mhz":123.4"#) { good += 1 }
+    morcego.book.save(place, morcego.book.Book { knots: [118_700_000, 119_100_000, 88_900_000] })?
+    let hunt = use_tool(place, "hunt", r#"{"on":true,"pinned":true}"#)?
+    if hunt.contains(r#""hunt_pins":2"#) && hunt.contains(r#""steps":1"#) && hunt.contains(r#""from_hz":118700000"#) { good += 1 }
+    if use_tool(place, "hunt", r#"{"on":false}"#)?.contains(r#""hunting":false"#) { good += 1 }
     if use_tool(place, "stop", "{}")?.contains(r#""playing":false"#) { good += 1 }
     good
 }
@@ -102,7 +108,7 @@ test "an agent tunes, replays, scans and stops a radio someone else listens to" 
             }
             good = std.tasks.Task.join_ok(move guest)
         }
-        assert good == 9 && ended.is_some()
+        assert good == 12 && ended.is_some()
     }
 }
 

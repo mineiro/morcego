@@ -22,6 +22,16 @@ pub fn Error.message(e: Error) -> str {
     }
 }
 
+/// Check before a CLI or MCP client tunes or unmutes a shared receiver.
+/// Demo pins live only in the window or terminal where they were made.
+pub fn saved_pins(s: morcego.wire.State, book: morcego.book.Book, band: morcego.dial.Band, fine_air: bool) -> Vec<u32> fails { Error } {
+    if s.demo { fail .Refused { why: "Start the pinned hunt where you pinned the Demo Air channels." } }
+    let pins = morcego.hunt.pins(band, fine_air, book.knots)
+    let why = s.pin_problem(pins)
+    if !why.is_empty() { fail .Refused { why } }
+    pins
+}
+
 /// How long to wait for the helper to start, and to answer.
 priv const START_NS: u64 = 5_000_000_000
 /// Opening the dongle takes most of this.

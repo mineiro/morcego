@@ -145,6 +145,8 @@ pub struct Report {
     /// Hunting for voices in the band of the station. While `scanning` too, there is none yet.
     pub hunting: bool = false
     @std.Json(omit_empty: true)
+    pub hunt_pins: Option<u64> = .None
+    @std.Json(omit_empty: true)
     pub hunt_progress: Option<morcego.hunt.Progress> = .None
     /// No signal has opened the squelch for half a second.
     pub quiet: bool = false
@@ -206,7 +208,7 @@ priv struct PlanesArgs { seconds: Option<f64> = .None }
 
 @derive(std.Json)
 @std.Json(deny_unknown_fields)
-priv struct HuntArgs { on: bool, band: Option<str> = .None }
+priv struct HuntArgs { on: bool, band: Option<str> = .None, pinned: bool = false }
 
 @derive(std.Json)
 @std.Json(deny_unknown_fields)
@@ -235,7 +237,7 @@ pub fn catalog() -> mcp.Catalog fails { mcp.Error } {
         tool(Sign { name: "play", title: "Play a station", about: "Tune to a station. If the radio is off, this opens Morcego's window, which plays it until the user closes it. The answer says how well the station comes in.", properties: "\"mhz\":$MHZ", required: "\"mhz\"" })?,
         tool(Sign { name: "replay", title: "Hear again", about: "Play again what was on the air up to 8 seconds ago, for the user to hear, then return to live. `mhz` can be another station within about 1 MHz of the one playing. Answers when the replay is over.", properties: "\"seconds_ago\":{\"type\":\"number\",\"exclusiveMinimum\":0,\"maximum\":8},\"seconds\":{\"type\":\"number\",\"exclusiveMinimum\":0,\"maximum\":30,\"description\":\"How long to replay; as long as seconds_ago if left out\"},\"mhz\":$MHZ", required: "\"seconds_ago\"" })?,
         tool(Sign { name: "mute", title: "Mute", about: "Silence the radio, or bring the sound back, without changing the station.", properties: "\"on\":{\"type\":\"boolean\",\"description\":\"true for silence\"}", required: "\"on\"" })?,
-        tool(Sign { name: "hunt", title: "Hunt for voices", about: "Sweep a band, `aircraft` unless you name another, stop on a new signal, wait for a reply, and go on. Ask `status` for hunt_progress during a sweep and voice once tuned. Counts refer to channels, not speech. Playing a station also ends the hunt.", properties: "\"on\":{\"type\":\"boolean\",\"description\":\"false to stop hunting\"},\"band\":{\"type\":\"string\",\"enum\":[\"aircraft\",\"ham\",\"marine\",\"ham UHF\",\"walkies\",\"pmr446\"]}", required: "\"on\"" })?,
+        tool(Sign { name: "hunt", title: "Hunt for voices", about: "Sweep a band, `aircraft` unless you name another, stop on a new signal, wait for a reply, and go on. Ask `status` for hunt_progress during a sweep and voice once tuned. Counts refer to channels, not speech. Playing a station also ends the hunt.", properties: "\"on\":{\"type\":\"boolean\",\"description\":\"false to stop hunting\"},\"band\":{\"type\":\"string\",\"enum\":[\"aircraft\",\"ham\",\"marine\",\"ham UHF\",\"walkies\",\"pmr446\"]},\"pinned\":{\"type\":\"boolean\",\"description\":\"Only saved pins on this band's current channel grid\"}", required: "\"on\"" })?,
         tool(Sign { name: "adjust", title: "Turn a knob", about: "Change how the band of the current station is received, from now on. `gain`: \"auto\", or 0 to 60 dB; more hears farther, but too much smears strong stations. `squelch`, for voices only: how many dB above the noise a voice must be, up to 30, or \"open\". `width` of the channel in kHz: 6 to 25 for voices, 100 to 200 for FM stations. \"usual\" undoes it.", properties: "\"knob\":{\"type\":\"string\",\"enum\":[\"gain\",\"squelch\",\"width\"]},\"to\":{\"type\":\"string\",\"description\":\"A number, like \\\"12.5\\\", or \\\"usual\\\"\"}", required: "\"knob\",\"to\"" })?,
         tool(Sign { name: "also", title: "Hear another station too", about: "Add or remove a station alongside the main one, up to 8 in all within 1.8 MHz. The main station stays in the centre and each secondary station keeps its stereo position. `play` changes the main station and keeps the others in reach.", properties: "\"mhz\":$MHZ,\"on\":{\"type\":\"boolean\",\"description\":\"false to stop hearing it\"}", required: "\"mhz\",\"on\"" })?,
         tool(Sign { name: "planes", title: "See the aircraft around", about: "Listen to what aircraft say about themselves, and list them: flight, airline, position, altitude, speed, and how far and in which direction from the user. The dongle can't play at the same time, so the sound pauses for as long as this takes, and then comes back. Longer finds more: in a quiet sky the first one can take a minute.", properties: "\"seconds\":{\"type\":\"number\",\"minimum\":1,\"maximum\":60,\"description\":\"How long to listen; 20 if left out\"}" })?,
@@ -288,6 +290,7 @@ priv fn report(place: morcego.helper.Place, name: str) -> Report needs { Local }
     out.muted = s.muted
     out.scanning = s.scanning
     out.hunting = s.hunting
+    out.hunt_pins = s.hunt_pins
     out.hunt_progress = s.hunt_progress.clone()
     out.watching_planes = s.sky
     out.reception = s.reception
@@ -471,13 +474,19 @@ pub fn answer(place: morcego.helper.Place, client: str, call: mcp.Tool.Call) -> 
             },
             "hunt" => {
                 let a = call.decode<HuntArgs>()?
-                let band = morcego.dial.named(a.band ?? "aircraft")
+                let .Some(band) = morcego.dial.named(a.band ?? "aircraft") else { return mcp.Tool.Result.error("Choose a voice band to hunt.") }
                 {
                     let line = reach(place, name)?
                     defer morcego.client.Line.close(move line)
                     let now = line.ask(.Status)?
-                    if a.on && band is .Some(b) && morcego.dial.of(now.station_hz) != b && now.playing { let _ = line.ask(.Tune { station_hz: b.home() })? }
-                    let s = line.ask(.Hunt { on: a.on, fine_air: morcego.seat.prefs_read(place).fine_air })?
+                    if a.on && now.showing.is_some() { return mcp.Tool.Result.error("Return to live air before hunting.") }
+                    let fine_air = morcego.seat.prefs_read(place).fine_air
+                    let pinned_hz: Option<Vec<u32>> = if a.on && a.pinned {
+                        let book = if now.demo { morcego.demo.stations() } else { morcego.book.load(place) }
+                        .Some(morcego.client.saved_pins(now, book, band, fine_air)?)
+                    } else { .None }
+                    if a.on && morcego.dial.of(now.station_hz) != band && now.playing { let _ = line.ask(.Tune { station_hz: band.home() })? }
+                    let s = line.ask(.Hunt { on: a.on, fine_air, pinned_hz })?
                     if a.on && s.muted { let _ = line.ask(.Mute { on: false })? }
                 }
                 mcp.Tool.Result.structured(report(place, name)?)?
