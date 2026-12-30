@@ -1,4 +1,4 @@
-/// Hunting for voices: sweep a band over and over, and stop where someone starts to speak. Pure code:
+/// Hunting for voices: sweep a band over and over, and stop on a new signal. Pure code:
 /// `play` moves the dongle to `Hunt.centre_hz` and hands over the samples.
 namespace morcego.hunt
 
@@ -107,7 +107,7 @@ pub fn Hunt.push(mut h: Hunt, re: [f32], im: [f32]) -> Step fails { morcego.spec
     h.stop = if last { 0 } else { h.stop + 1 }
     if last { h.sweeps += 1 }
 
-    let best: Option<u64> = .None
+    let best: Option<u32> = .None
     let started: u64 = 0
     let top: f32 = CATCH_DB
     for i in 0..n {
@@ -121,15 +121,20 @@ pub fn Hunt.push(mut h: Hunt, re: [f32], im: [f32]) -> Step fails { morcego.spec
             for k in 1..side + 1 { if heights[at - k] >= up || heights[at + k] > up { highest = false } }
             if highest { started += 1 }
             if highest && up >= top && up > heights[at - side] + APART_DB && up > heights[at + side] + APART_DB {
-                best = .Some(c)
-                top = up
+                let channel = h.channel_hz(c.to_i64())
+                let hz = if side == 1 { channel.round().to_u32() } else { h.band.snap_air(middle_of(seen, floor, channel, centre), h.fine_air) }
+                // On a fine grid a neighbour's bins can lead straight back to
+                // a skipped carrier. Check the actual destination before ranking it.
+                if !h.locked(hz.to_f64()) {
+                    best = .Some(hz)
+                    top = up
+                }
             }
         }
         h.silent[c] = if up >= TRACE_DB { 0 } else { std.num.min(h.silent[c] + 1, h.patience) }
     }
-    let .Some(c) = best else { return .Next }
+    let .Some(hz) = best else { return .Next }
     if started > MOST_AT_ONCE { return .Next }
-    let hz = if side == 1 { h.channel_hz(c.to_i64()).round().to_u32() } else { h.band.snap_air(middle_of(seen, floor, h.channel_hz(c.to_i64()), centre), h.fine_air) }
     h.caught = ((hz.to_f64() - h.first_hz) / h.step_hz).round().to_u64()
     .Caught { hz }
 }

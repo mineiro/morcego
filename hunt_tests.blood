@@ -106,3 +106,16 @@ test "an avoided frequency is never caught, and the rest of the band still is" {
     if got.is_empty() { got = sweep(mut h, mut seed, [hum, (121_500_000, 0.02)])? }
     assert got == [121_500_000u32]
 }
+
+test "a signal on an avoided ham channel cannot be rediscovered through a neighbouring bin" {
+    let h = Hunt.new(.Ham)?
+    let seed: u64 = 3
+    h.avoid([146_520_000])
+    let quiet: [(u32, f64); 0] = []
+    assert sweep(mut h, mut seed, quiet)?.is_empty()
+    assert sweep(mut h, mut seed, [(146_520_000, 0.04)])?.is_empty()
+    h = Hunt.new(.Ham)?
+    h.avoid([146_520_000])
+    assert sweep(mut h, mut seed, quiet)?.is_empty()
+    assert sweep(mut h, mut seed, [(146_520_000, 0.04), (146_550_000, 0.01)])? == [146_550_000u32]
+}
