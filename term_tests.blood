@@ -513,6 +513,23 @@ test "both plots handle small screens and long channel names on all bands" {
     }
 }
 
+test "Lens and Roost show hunt coverage and keep the stop key in reach" {
+    for w in [60u16, 120] {
+        let r = rig(w, 20, false)
+        let p = morcego.hunt.Progress { sweep: 3, step: 5, steps: 12, from_hz: 124_400_000, to_hz: 125_975_000, threshold_db: 8,
+            previous: .Some(morcego.hunt.Tally { checked: 760, above_threshold: 12 }) }
+        r.t.app.hear(.State { state: morcego.wire.State { playing: true, station_hz: 121_500_000, centre_hz: 121_200_000,
+            hunting: true, scanning: true, hunt_progress: .Some(p), tuned_by: NAME } })
+        for _ in 0..2 {
+            assert r.send("v") && r.row(0).contains("Sweep 3") && r.row(0).contains("5/12")
+            assert r.row(1).contains("124.4–125.975 MHz")
+            assert r.row(18).contains("760 checked") && r.row(18).contains("0 after quiet")
+            assert r.row(19).contains("f stop hunt") && r.row(19).contains("q quit")
+        }
+        assert r.send("f") && r.asked() == [.Hunt { on: false }]
+    }
+}
+
 test "muted voice channels show the gate and measured audio without displacing terminal hints" {
     for w in [60u16, 120] {
         let r = rig(w, 20, false)

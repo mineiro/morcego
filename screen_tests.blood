@@ -337,6 +337,46 @@ test "t goes through the themes, starting with the one that isn't on" {
     }
 }
 
+test "the inspector follows a hunt without moving the receiver or taking focus" {
+    for (w, h) in [(640.0f32, 480.0f32), (1180.0, 760.0)] {
+        let r = receiver(w, h, true)
+        let progress = morcego.hunt.Progress { sweep: 3, step: 5, steps: 12, from_hz: 124_400_000, to_hz: 125_975_000, threshold_db: 8,
+            previous: .Some(morcego.hunt.Tally { checked: 760, above_threshold: 12 }) }
+        let s = morcego.wire.State { playing: true, demo: true, muted: true, station_hz: 121_500_000, centre_hz: 121_200_000,
+            scanning: true, hunting: true, hunt_progress: .Some(progress.clone()), tuned_by: NAME }
+        r.pane.app.hear(.State { state: s.clone() })
+        r.settle()
+        let side = ui.key("frame").child("side").child("inspector")
+        let body = side.child("scroll").child("body")
+        let signal = body.child("signal")
+        let .Some(before) = r.scene.rect_of(body.child("pause")) else { assert false; return }
+        assert r.scene.rect_of(signal.child("threshold")).is_some() && r.scene.rect_of(signal.child("voice")).is_none()
+        assert r.pane.app.number() == "121.5" && r.pane.app.reached_hz == .Some(progress.to_hz)
+        assert r.pane.app.identity().contains("Sweep 3") && r.pane.app.state_line() == "124.4–125.975 MHz"
+        let words = morcego.a11y.status_speech(r.pane.app)
+        assert words.contains("Demo Air") && words.contains("Muted") && words.contains("step 5 of 12") && words.contains("760 checked") && !words.contains("mono")
+        click_node(mut r, side.child("tabs").child("log"))
+        let field = side.child("filter").child("query")
+        click_node(mut r, field)
+        r.type_in("tower")
+        r.pane.app.calm = true
+        s.hunt_progress = .Some(morcego.hunt.Progress { step: 6, from_hz: 126_000_000, to_hz: 127_575_000, ..progress })
+        r.pane.app.hear(.State { state: s.clone() })
+        r.settle()
+        assert r.scene.focused() == field && r.pane.app.log_query == "tower"
+        assert r.pane.app.reached_hz.is_none() && r.pane.app.identity().contains("6/12")
+        click_node(mut r, side.child("tabs").child("radio"))
+        s.scanning = false
+        s.hunt_progress = .None
+        r.pane.app.hear(.State { state: s })
+        r.settle()
+        assert r.scene.rect_of(signal.child("threshold")).is_none() && r.scene.rect_of(signal.child("voice")).is_some()
+        assert r.scene.rect_of(body.child("pause")) is .Some(after) && after.y == before.y
+        r.type_in("f")
+        assert r.pane.app.outbox == [.Hunt { on: false }]
+    }
+}
+
 test "b goes to the aircraft and back, hunting the first time" {
     let r = playing()
     r.type_in("b")

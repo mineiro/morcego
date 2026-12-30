@@ -57,6 +57,7 @@ blood build
 ./morcego scan                                     # find FM stations
 ./morcego hunt                                     # listen for aircraft
 ./morcego hunt walkies                             # or ham, marine, ham-uhf, pmr446
+./morcego hunt aircraft --muted --progress -s 60   # check a minute of sweeps silently
 ./morcego planes                                   # the aircraft around; see The sky
 ./morcego knob squelch 9                           # or gain, width; see Knobs
 ./morcego name 462.5625 "Ana's walkie"             # without a name, lists them
@@ -426,6 +427,35 @@ Settings. Both tuning and hunting use the selected spacing.
 Aircraft are far away and quiet. An antenna by a window, about 60 cm long and
 upright, hears much more than one indoors. For walkie-talkies, 16 cm is best.
 
+### Following a hunt
+
+**Sweep 3 · 5/12** means the fifth part of the third pass across the band.
+The range below it shows which channels Hunt is checking. The big number
+stays on the station you'll hear if you stop the hunt. Open the receiver
+inspector with ⌥⌘I or run `morcego status` to see the last complete pass.
+
+Hunt measures 64 ms at each step. It looks for channels at least 8 dB above
+the noise across that part of the band. **After quiet** counts those that
+were quiet long enough for a new signal to stand out. If many reach 8 dB
+but none follow quiet, Hunt keeps moving. **Selected** counts the times it
+stopped to listen after checking neighbouring channels and rejecting bursts
+of interference. One signal can cover several channels. Once tuned, the
+squelch measures noise near that channel and decides whether to let sound
+through. Short calls can fall between sweeps.
+
+`morcego hunt --progress` writes sweep counts to standard error. Standard
+output lists frequencies as squelch opens. `--muted` silences the shared
+receiver and leaves it muted. Ctrl-C or `--seconds` ends the command's own
+hunt. Other listeners stay on the last station.
+
+During a sweep, `status --json` and MCP `status` include `hunt_progress`:
+`sweep`, `step` and `steps`, the first and last channel (`from_hz` and
+`to_hz`), and `threshold_db`. From the second sweep, `previous` reports
+`checked`, `avoided`, `hidden`, `above_threshold`, `after_quiet` and
+`selected`. The first three add up to the channel count. `hidden` counts
+channels obscured by the dongle's own centre signal. On closely spaced
+grids the tuner shifts on alternate sweeps to check those channels too.
+
 ### Reading the squelch
 
 Open the receiver inspector with ⌥⌘I or run `morcego status`. **Signal** is
@@ -550,7 +580,7 @@ dongle itself, so it can't run while something is playing.
 - `iq.blood`, `spectrum.blood`, `fm.blood`: signal processing, with no device or file access.
 - `voice.blood`: voices in AM and narrow FM, with the squelch. `tuner.blood` picks between it and FM stations.
 - `dial.blood`: the bands, their limits and channels.
-- `hunt.blood`: sweeping the airband for voices.
+- `hunt.blood`: sweeping the voice bands for new signals and reporting coverage.
 - `knobs.blood`: gain, squelch and width, and where they can stand.
 - `rds.blood`: station names and messages.
 - `radio.blood`: the `Radio` service, and recording through it.

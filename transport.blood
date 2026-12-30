@@ -121,7 +121,7 @@ priv fn transport(a: morcego.app.App, art: Art, mut v: ui.View<morcego.app.Msg>)
                 if replaying { v.on_click(.Live); v.describe(0, "Return to live") }
                 let color = if replaying { a.look.accent } else if a.look.day { 0x087844 } else { 0x64D698 }
                 v.rect("dot", ui.Box { w: .Fixed(6.0), h: .Fixed(6.0), style: v.style(ui.Style { bg: .Some(ui.Color.from_rgb(color, 1.0)), radius: 3.0 }) })
-                v.text("text", if replaying { "Go live" } else if a.state.showing.is_some() { "File" } else if a.state.scanning { "Scan" } else if a.state.demo { "Demo" } else { "Live" }, live)
+                v.text("text", if replaying { "Go live" } else if a.state.showing.is_some() { "File" } else if a.state.scanning { if a.state.hunting { "Hunt" } else { "Scan" } } else if a.state.demo { "Demo" } else { "Live" }, live)
             }
             tool(a, mut v, "record", g.record, if recording { "Save WAV" } else { "Record −8s" }, if recording { "Stop and save WAV, S" } else { "Record including the previous eight seconds, S" }, 122.0, selected, .Tape)
         }

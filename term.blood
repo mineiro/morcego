@@ -235,7 +235,8 @@ priv fn Term.status(t: Term, mut g: terminal.Grid) {
     let extra = if sky {
         let total = a.chart.reception.total()
         if aside != total && std.text.str_width(aside) + 3 + total.len() <= room { "$total · $aside" } else { total }
-    } else if rec || (a.state.echo.is_none() && !aside.starts_with("live") && aside != "demo air") { aside } else { "" }
+    } else if a.state.hunt_progress.is_some() && !rec && room < std.text.str_width(aside) + 33 { "" }
+        else if rec || (a.state.echo.is_none() && !aside.starts_with("live") && aside != "demo air") { aside } else { "" }
     let right = std.num.min(room, std.text.str_width(extra))
     if right > 0 {
         let _ = terminal.put_str_clipped(mut g, w - right - 1, 1, right, extra, if rec { ink(k.ground, k.accent_text) } else { rail })
@@ -243,7 +244,8 @@ priv fn Term.status(t: Term, mut g: terminal.Grid) {
     let audio = if sky { "" } else if a.state.echo is .Some(e) {
         let action = if l.looping { "LOOP" } else { "REPLAY" }
         "$action ${mh(e.station_hz)}"
-    } else if a.state.scanning { "SCANNING" } else if !a.state.playing { "" } else if a.state.muted { "MUTED" }
+    } else if a.state.scanning { if !a.state.hunting { "SCANNING" } else if a.state.muted { "MUTED" } else { "HUNT" } }
+        else if !a.state.playing { "" } else if a.state.muted { "MUTED" }
         else if a.state.showing.is_some() { "FILE" } else if a.state.voice.is_some() { if morcego.dial.of(a.state.station_hz) is .Air { "AM" } else { "NFM" } }
         else if a.state.quiet { "QUIET" } else if a.state.card.stereo { "STEREO" } else { "MONO" }
     if room > right + 2 {
@@ -270,6 +272,12 @@ priv fn Term.status(t: Term, mut g: terminal.Grid) {
     let line = if a.naming is .Some(n) { "${n.name}_" } else if !a.trouble.is_empty() { a.trouble.clone() }
         else if !a.typed.is_empty() { "Enter tune   Esc cancel" }
         else if !a.notice.is_empty() { a.notice.clone() }
+        else if a.state.hunt_progress is .Some(p) {
+            let last = if p.previous is .Some(prev) { "Last: ${prev.checked} checked · ${prev.above_threshold} ≥ ${p.threshold_db} dB · ${prev.after_quiet} after quiet · ${prev.selected} selected" } else { "Checking for steady signals" }
+            if std.text.str_width(last) + 2 <= w { last }
+            else if p.previous is .Some(prev) { "Last: ${prev.checked} checked · ${prev.above_threshold} ≥ ${p.threshold_db} dB · ${prev.selected} selected" }
+            else { a.caption() }
+        }
         else if a.radio is .Off || a.radio is .Waking || a.state.scanning { a.caption() }
         else if sky { "Arrows select aircraft   ! emergency   d map" }
         else if l.expired { "Moment expired   Esc returns to now" }
@@ -284,6 +292,7 @@ priv fn Term.status(t: Term, mut g: terminal.Grid) {
     let play_key = if a.state.echo.is_some() { "live" } else { "replay" }
     let save_key = if a.state.taping.is_some() { "stop" } else { "rec" }
     let keys = if sky { "p radio   / find   ? keys   q quit" }
+        else if a.state.hunting && a.state.scanning && w >= 60 { "f stop hunt   Space ${if a.state.muted { "listen" } else { "mute" }}   p sky   ? keys   q quit" }
         else if w < 60 { "? keys   q quit" }
         else if w < 84 { "r $play_key  l loop  s $save_key  w $hold_key  / find  p sky  q quit" }
         else { "r $play_key   l loop   s $save_key   w $hold_key   Space mute   p sky   / find   ? keys   q quit" }

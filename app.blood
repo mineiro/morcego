@@ -610,6 +610,10 @@ pub fn App.lose(mut a: App, why: str) {
     a.radio = .Off
     a.state.playing = false
     a.state.voice = .None
+    a.state.hunt_progress = .None
+    a.state.scanning = false
+    a.state.hunting = false
+    a.reached_hz = .None
     a.journal.expire_replays()
     a.state.missing = false
     a.muted_since = 0.0
@@ -750,6 +754,7 @@ priv fn App.receive(mut a: App, r: morcego.wire.Reply) {
             // Silence that someone chose stays.
             if was && !state.playing && (state.trouble.is_none() || (a.state.muted && !a.shy)) { a.eager = false }
             let called = a.state.scanning
+            let was_hunting = a.state.hunting
             let taping = a.state.taping.is_some()
             let keeping = a.state.keeping.is_some()
             // Another listener may save or start a recording while the question
@@ -888,8 +893,12 @@ priv fn App.receive(mut a: App, r: morcego.wire.Reply) {
                 a.outbox.push(.Join { station_hz: state.station_hz, muted: state.muted })
             }
             if state.scanning != called { a.calling = 0.0 }
-            let sweeping = state.scanning && !state.hunting
-            if sweeping != a.reached_hz.is_some() { a.reached_hz = if sweeping { .Some(morcego.find.LOW_HZ) } else { .None } }
+            if !state.scanning { a.reached_hz = .None }
+            else if state.hunting {
+                // Leave the tuner, its name and the spectrum in place. Only the
+                // band map follows the sweep, unless Reduce Motion is on.
+                a.reached_hz = if !a.calm && state.hunt_progress is .Some(p) && morcego.dial.of(p.to_hz) == morcego.dial.of(state.station_hz) { .Some(p.to_hz) } else { .None }
+            } else if !called || was_hunting { a.reached_hz = .Some(morcego.find.LOW_HZ) }
             // Someone else already chose what to hear.
             if !state.muted {
                 a.shy = false
@@ -2386,6 +2395,10 @@ pub fn App.question(_a: App, n: Naming) -> str { "what do you call ${mhz(n.hz)}?
 pub fn App.caption(a: App) -> str {
     if !a.typed.is_empty() { return if a.trouble.is_empty() { "return to fly there. esc to stay." } else { a.trouble.clone() } }
     if a.naming is .Some(n) { return a.question(n) }
+    if a.state.hunt_progress is .Some(p) {
+        let source = if a.state.demo { "Demo Air · " } else { "" }
+        return "$source${p.position()} · ${p.range()}"
+    }
     if a.state.demo {
         return if a.dongle_ready() { "demo air. RTL-SDR detected; switch to live air when ready." } else { "demo air. simulated signal, not live radio." }
     }
@@ -2433,6 +2446,7 @@ pub fn App.clipped(a: App) -> bool { a.state.overloaded || a.state.clipped > CLI
 pub fn App.identity(a: App) -> str {
     if a.state.sky { return "1090 MHz ADS-B Sky" }
     if a.state.showing is .Some(s) { return s.reel.name() }
+    if a.state.hunt_progress is .Some(p) { return "Hunt · ${p.position()}" }
     let name = a.here_name()
     let text = if a.state.echo.is_none() { a.state.card.message.clone() } else { "" }
     if !name.is_empty() && !text.is_empty() { return "$name · $text" }
@@ -2453,6 +2467,7 @@ pub fn App.state_line(a: App) -> str {
     if a.state.echo is .Some(e) { return "Replay · ${ago(e)}" }
     if a.state.sky { return a.chart.reception.summary() }
     if a.state.showing is .Some(s) { return "${morcego.tape.clock(a.reel_at)} / ${morcego.tape.clock(s.reel.seconds())} · raw recording" }
+    if a.state.hunt_progress is .Some(p) { return p.range() }
     if a.state.scanning { return a.caption() }
     let db = std.text.fmt_f32_fixed(std.f32.max(a.strength, 0.0), 0)
     let band = morcego.dial.of(a.here_hz())

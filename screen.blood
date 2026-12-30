@@ -760,7 +760,12 @@ priv fn inspector(a: morcego.app.App, mut v: ui.View<morcego.app.Msg>, plain: ui
                         v.button_box("home", if a.chart.placing_home { "Cancel Placement" } else { "Set Antenna Home" }, .Fill, .Fixed(32.0), button, .Perch)
                         v.button_box("fit", "Fit All Aircraft", .Fill, .Fixed(32.0), button, .Find)
                     } else {
-                        v.text("station", "${morcego.app.mhz(a.here_hz())} MHz · ${morcego.dial.of(a.here_hz()).name()}", heading)
+                        if a.state.hunt_progress is .Some(p) {
+                            v.text("station", "${p.position()} · ${p.range()}", heading)
+                            v.describe(0, "Hunt. Sweep ${p.sweep}, step ${p.step} of ${p.steps}. ${p.range()}")
+                        } else {
+                            v.text("station", "${morcego.app.mhz(a.here_hz())} MHz · ${morcego.dial.of(a.here_hz()).name()}", heading)
+                        }
                         let source = if a.state.demo { "Demo Air" } else if a.state.showing.is_some() { "Raw recording" } else { "RTL-SDR" }
                         v.text("source", if a.state.echo is .Some(e) { "$source · replay ${morcego.app.ago(e)}" } else if a.state.demo { "Demo Air · simulated" } else if a.state.showing.is_some() { source } else if a.state.playing { "RTL-SDR · live" } else { "Receiver offline" }, quiet)
                         if a.state.playing {
@@ -773,12 +778,7 @@ priv fn inspector(a: morcego.app.App, mut v: ui.View<morcego.app.Msg>, plain: ui
                                     v.describe(0, "Increase ${morcego.a11y.knob_label(a, k)}")
                                 }
                             }
-                            if a.state.voice is .Some(m) {
-                                v.text("voice", "Signal ${m.signal()} · Squelch ${m.gate()} · Audio ${m.audio()}", meta)
-                                v.describe(0, morcego.a11y.voice_speech(m))
-                            } else if a.has_squelch() && !a.state.scanning && a.state.echo.is_none() {
-                                v.text("voice", "Signal — · Squelch — · Audio —", meta)
-                            }
+                            signal(a, mut v, plain, quiet, meta)
                             v.text("stats", "${a.state.gaps} gaps · ${a.state.lost_samples} lost samples", meta)
                             let correction = a.state.calibration()
                             if a.has_squelch() && a.state.calibrated == .Some(false) {
@@ -799,6 +799,35 @@ priv fn inspector(a: morcego.app.App, mut v: ui.View<morcego.app.Msg>, plain: ui
                     v.button_box("settings", "Settings…", .Fill, .Fixed(32.0), button, .Settings)
                 }
             }
+        }
+    }
+}
+
+/// Keep the controls below still when Hunt stops to listen.
+priv fn signal(a: morcego.app.App, mut v: ui.View<morcego.app.Msg>, plain: ui.StyleId, quiet: ui.StyleId, meta: ui.StyleId) {
+    let s = a.state
+    if !s.hunting && (!a.has_squelch() || s.scanning || s.echo.is_some()) { return }
+    v.col("signal", ui.Box { w: .Fill, h: if s.hunting { .Fixed(56.0) } else { .Hug }, gap: 6.0, justify: .Center }) { mut v =>
+        if s.hunt_progress is .Some(p) {
+            if p.previous is .Some(t) {
+                v.text("last", "Last sweep · ${t.checked} channels checked", plain)
+                v.text("threshold", "${t.above_threshold} reached ${p.threshold_db} dB · ${t.after_quiet} after quiet · ${t.selected} selected", meta)
+                v.describe(0, "${t.above_threshold} channels at least ${p.threshold_db} decibels above noise, ${t.after_quiet} after quiet, ${t.selected} selected.")
+                v.text("excluded", "${t.avoided} skipped · ${t.hidden} hidden by the tuner", meta)
+            } else {
+                v.text("last", "Checking for steady signals…", plain)
+                v.text("first", "Hunt skips channels already active.", quiet)
+            }
+        } else if s.scanning { v.text("hunt", "Hunting for voices…", plain) }
+        else {
+            if s.hunting {
+                let activity = if s.voice.is_none() { "Checking the channel…" } else if s.quiet { "Waiting for a reply…" } else { "Listening on ${morcego.app.mhz(a.here_hz())} MHz" }
+                v.text("hunt", activity, plain)
+            }
+            if s.voice is .Some(m) {
+                v.text("voice", "Signal ${m.signal()} · Squelch ${m.gate()} · Audio ${m.audio()}", meta)
+                v.describe(0, morcego.a11y.voice_speech(m))
+            } else { v.text("voice", "Signal — · Squelch — · Audio —", meta) }
         }
     }
 }

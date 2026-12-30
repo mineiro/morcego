@@ -211,6 +211,11 @@ pub fn status_speech(a: morcego.app.App) -> str {
         if n == 0 { return "${intro}watching the sky. no aircraft yet.$tail" }
         return "${intro}watching the sky. $n aircraft.$tail"
     }
+    if a.state.hunt_progress is .Some(p) {
+        let mute = if a.state.muted { "Muted. " } else { "" }
+        let band = morcego.dial.of(p.from_hz).name()
+        return "$intro${mute}Hunting ${band}. Sweep ${p.sweep}, step ${p.step} of ${p.steps}. ${morcego.app.mhz(p.from_hz)} to ${morcego.app.mhz(p.to_hz)} megahertz. ${p.summary()}$tail"
+    }
     let hz = a.here_hz()
     let band = morcego.dial.of(hz)
     let name = a.here_name()

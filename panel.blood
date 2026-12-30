@@ -269,6 +269,7 @@ pub fn Panel.caption(p: Panel) -> (str, str) {
         return (if s.sky { "Sky" } else if name.is_empty() { band.name() } else { move name }, "Demo Air")
     }
     if s.sky { return ("aircraft around", a.caption()) }
+    if s.hunt_progress is .Some(sweep) { return (if s.demo { "Demo Air · Hunt" } else { "Hunt · ${band.prey().name()}" }, sweep.position()) }
     if s.scanning && s.hunting { return (band.name(), "listening, nobody yet") }
     if s.scanning {
         let n: u64 = 0
