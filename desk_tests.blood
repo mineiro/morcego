@@ -386,6 +386,41 @@ test "a hunt goes on until someone chooses a station, and picks its own gain" {
     assert heard(mut d, a).contains("aircraft from 118 to 136.975")
 }
 
+test "closing a CLI hunt ends only its own sweep and leaves other listeners in place" {
+    let d = Desk.new()
+    let window = visitor(mut d, "window")
+    tell(mut d, window, listen(121_500_000))
+    obey(mut d)
+    d.hear(false, morcego.wire.Card {})
+    let cli = visitor(mut d, "morcego hunt")
+    tell(mut d, cli, .Join { station_hz: 121_500_000, muted: false })
+    tell(mut d, cli, .Hunt { on: true, until_disconnect: true })
+    let hunt = morcego.hunt.Hunt.new(.Air)?
+    d.now.hunt_progress = .Some(hunt.progress())
+    obey(mut d)
+    assert heard(mut d, cli).contains("hunt_progress")
+    d.caught(121_500_000)
+    obey(mut d)
+    assert d.now.quiet && d.now.hunt_progress.is_none()
+    let _ = heard(mut d, cli)
+    d.hear(false, morcego.wire.Card {})
+    assert heard(mut d, cli).contains(r#""quiet":false"#)
+    d.leave(cli)
+    assert d.changed
+    obey(mut d)
+    assert !d.now.hunting && d.now.playing && d.state().listeners == 1 && !d.now.quiet
+    let next = visitor(mut d, "morcego hunt")
+    tell(mut d, next, .Hunt { on: true, until_disconnect: true })
+    obey(mut d)
+    tell(mut d, window, .Hunt { on: true })
+    obey(mut d)
+    d.leave(next)
+    assert d.hunt && d.prowling && !d.changed
+    d.now.hunt_progress = .Some(hunt.progress())
+    d.stopped(.None)
+    assert d.state().hunt_progress.is_none()
+}
+
 test "joining changes nothing for the others" {
     let d = Desk.new()
     let a = visitor(mut d, "a")

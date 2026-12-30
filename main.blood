@@ -157,6 +157,10 @@ pub enum Command {
         band: str
         @cli.Command(short: "s", help: "Stop after this many seconds")
         seconds: Option<u32>
+        @cli.Command(help: "Mute the shared receiver while still reporting squelch openings")
+        muted: bool
+        @cli.Command(help: "Report each complete sweep on standard error")
+        progress: bool
     }
     /// Turn the gain, the squelch or the channel's width for the band that is playing, and keep it there.
     /// Without a name, show them all.
@@ -460,27 +464,32 @@ pub fn planes(seconds: Option<u32>, json: bool, home: Option<str>) needs { Local
     if was.playing && !was.sky { let _ = line.ask(.Sky { on: false, station_hz: was.station_hz })? }
 }
 
-/// Prints a line for every voice.
-pub fn hunt(name: str, seconds: Option<u32>) needs { Local } fails { Invalid, morcego.client.Error, std.sys.IoError } {
+/// Prints a line for each channel that opens squelch, including on mute.
+priv fn hunt(name: str, seconds: Option<u32>, muted: bool, progress: bool) needs { Local } fails { Invalid, morcego.client.Error, std.sys.IoError } {
     let .Some(band) = morcego.dial.named(name) else { fail Invalid { why: "there is no band called $name; try aircraft, ham, marine, ham-uhf, pmr446 or walkies" } }
     let interrupt = std.sys.Signals.open([.Int, .Term])?
     defer std.sys.Signals.close(move interrupt)?
     let .Some(line) = morcego.client.connect(place()?, "morcego hunt", true)? else { return }
     defer morcego.client.Line.close(move line)
     let was = line.ask(.Status)?
-    let _ = if was.playing {
-        if morcego.dial.of(was.station_hz) != band { let _ = line.ask(.Tune { station_hz: band.home() })? }
-        line.ask(.Mute { on: false })?
-    } else {
-        line.ask(.Play { station_hz: band.home(), gain_tenths: .None, deemphasis_us: .None, device: .None, muted: .Some(false) })?
-    }
-    let _ = line.ask(.Hunt { on: true, fine_air: morcego.seat.prefs_read(place()?).fine_air })?
+    if was.showing.is_some() { fail Invalid { why: "return to live air before hunting" } }
+    // Play also subscribes to changes when a window already has the radio open.
+    let station_hz = if was.playing && morcego.dial.of(was.station_hz) == band { was.station_hz } else { band.home() }
+    let _ = line.ask(.Play { station_hz, gain_tenths: .None, deemphasis_us: .None, device: .None, muted: .Some(muted) })?
+    let fine_air = morcego.seat.prefs_read(place()?).fine_air
+    let started = line.ask(.Hunt { on: true, fine_air, until_disconnect: true })?
     if was.demo { std.sys.Stdio.eprintln("Demo Air · simulated voices") }
-    std.sys.Stdio.eprintln("Hunting from ${morcego.dial.mhz(band.reach().0)} to ${morcego.dial.mhz(band.reach().1)} MHz. Press Ctrl-C to stop.")
+    let low = band.snap_air(band.reach().0.to_f64(), fine_air)
+    let high = band.snap_air(band.reach().1.to_f64(), fine_air)
+    std.sys.Stdio.eprintln("Hunting from ${morcego.dial.mhz(low)} to ${morcego.dial.mhz(high)} MHz. Press Ctrl-C to stop.")
+    if started.hunting && started.scanning && started.hunt_progress.is_none() {
+        std.sys.Stdio.eprintln("Older helper: no sweep counts. If others are listening, the hunt will continue when this command exits.")
+    }
 
     let now = std.sys.Clock.now()
     let until = match seconds { .Some(n) => now + n.to_u64() * 1_000_000_000, .None => std.u64.MAX }
     let speaking = false
+    let reported: u64 = 0
     let book = if was.demo { morcego.demo.stations() } else { morcego.book.load(place()?) }
     while now < until {
         if std.sys.Signals.try_recv(interrupt)? is .Some(_) { return }
@@ -490,6 +499,10 @@ pub fn hunt(name: str, seconds: Option<u32>) needs { Local } fails { Invalid, mo
             if !state.hunting {
                 std.sys.Stdio.eprintln(if state.playing { "${state.tuned_by} ended the hunt." } else { "Stopped." })
                 return
+            }
+            if progress && state.hunt_progress is .Some(p) && p.sweep > reported && p.previous.is_some() {
+                std.sys.Stdio.eprintln(p.summary())
+                reported = p.sweep
             }
             let voice = !state.scanning && !state.quiet
             if voice && !speaking { std.sys.Stdio.write_out("${morcego.dial.mhz(state.station_hz)} MHz  ${book.name(state.station_hz)}\n")? }
@@ -624,6 +637,7 @@ pub fn status(json: bool) needs { Local } fails { Invalid, morcego.client.Error,
         let source = if s.demo { "Demo Air · " } else { "" }
         std.sys.Stdio.write_out("$source$what, chosen by ${s.tuned_by}. ${s.listeners} listening.\n")?
         if s.reception is .Some(r) { std.sys.Stdio.write_out("${r.summary()}\n")? }
+        if s.hunt_progress is .Some(p) { std.sys.Stdio.write_out("${p.position()} · ${p.range()}\n${p.summary()}\n")? }
         if s.voice is .Some(v) { std.sys.Stdio.write_out("${v.summary()}\n")? }
         let correction = s.calibration()
         if !correction.is_empty() { std.sys.Stdio.write_out("$correction.\n")? }
@@ -689,7 +703,7 @@ priv fn run(c: Command) needs { morcego.radio.RtlSys, morcego.radio.Radio, morce
         .Open { file, freq, seconds } => open_raw(file, freq, seconds)?,
         .Save { seconds } => save(seconds)?,
         .Planes { seconds, json, home } => planes(seconds, json, home)?,
-        .Hunt { band, seconds } => hunt(band, seconds)?,
+        .Hunt { band, seconds, muted, progress } => hunt(band, seconds, muted, progress)?,
         .Knob { name, to } => knob(name, to)?,
         .Name { station, to, forget } => name_station(if station.is_empty() { 0 } else { find(station)? }, to, forget)?,
         .Scan { json } => scan(json)?,

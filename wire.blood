@@ -57,10 +57,9 @@ pub enum Request {
     /// Look for stations across the whole band. The sound pauses for about 4 seconds, and `Finds`
     /// arrive as it goes. Choosing a station ends it early.
     Scan
-    /// Sweep the station's band until someone speaks, listen until they are done, and go on. Among FM
-    /// stations that means the aircraft. Choosing a
-    /// station ends it, and so does `on: false`.
-    Hunt { on: bool, fine_air: bool = false }
+    /// Stop on new signals in the station's band (aircraft when on FM).
+    /// The CLI ties its hunt to the connection. Other hunts stay shared.
+    Hunt { on: bool, fine_air: bool = false, until_disconnect: bool = false }
     /// Never stop the hunt on `station_hz`, such as a noisy carrier or an ATIS channel, or let it stop
     /// there again. Session-scoped: it lasts until `ClearAvoid` or the helper ends.
     Avoid { station_hz: u32, on: bool }
@@ -188,6 +187,9 @@ pub struct State {
     pub reception: Option<morcego.sky.Reception> = .None
     /// Hunting for voices in the station's band. While `scanning` too, there is none yet.
     pub hunting: bool = false
+    /// Only while sweeping. The station remains the one to return to on Stop.
+    @std.Json(omit_empty: true)
+    pub hunt_progress: Option<morcego.hunt.Progress> = .None
     /// The squelch has been closed for half a second. FM stations are never quiet.
     pub quiet: bool = false
     /// Most recent measurement of the main AM or narrow FM channel.

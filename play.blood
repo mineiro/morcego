@@ -502,6 +502,7 @@ fails { morcego.fm.Error, morcego.spectrum.Error, morcego.radio.Error, morcego.s
             rx.set_squelch(squelch(want, hunting))
             for e in mut ears { e.rx.set_squelch(want.squelch_db) }
             on = want
+            if prowling { desk.now.hunt_progress = .Some(hunt.progress()) }
             desk.applied(on.station_hz, centre, gain, on.muted)
         }
         let n = morcego.radio.take(stream, mut bytes.items.slice_mut(0, BLOCK_BYTES), mut idle)?

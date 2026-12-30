@@ -112,6 +112,8 @@ pub struct Desk {
     pub scan: bool = false
     /// The radio should be hunting for voices, and is between two of them.
     pub hunt: bool = false
+    /// The CLI ends its own hunt on Ctrl-C or timeout, even with other listeners.
+    priv hunt_for: u64 = 0
     pub fine_air: bool = false
     pub prowling: bool = false
     /// Where someone left the knobs of each band.
@@ -358,6 +360,11 @@ pub fn Desk.leave(mut d: Desk, id: u64) {
     }
     if d.echo.is_some() && d.echo_for == id {
         d.end_echo()
+        d.changed = true
+    }
+    if d.hunt && d.hunt_for == id {
+        d.hunt = false
+        d.prowling = false
         d.changed = true
     }
     d.settle()
@@ -698,7 +705,7 @@ priv fn Desk.apply(mut d: Desk, i: u64, r: morcego.wire.Request) {
             d.avoided.clear()
             d.avoid_changed(i)
         },
-        .Hunt { on, fine_air } => match d.want {
+        .Hunt { on, fine_air, until_disconnect } => match d.want {
             .None => d.say(i, .Refused { why: "nothing is playing" }),
             .Some(w) => {
                 if on && d.reel.is_some() {
@@ -713,6 +720,7 @@ priv fn Desk.apply(mut d: Desk, i: u64, r: morcego.wire.Request) {
                 if is_agent(d.clients[i].name) { d.note(d.clients[i].name.clone(), "hunt", if on { morcego.dial.of(w.station_hz).prey().name() } else { "off" }) }
                 if on { d.drop_all_ears() }
                 d.hunt = on
+                d.hunt_for = if on && until_disconnect { d.clients[i].id } else { 0 }
                 d.fine_air = fine_air
                 d.prowling = on
                 d.scan = false
@@ -1140,7 +1148,7 @@ pub fn Desk.report(mut d: Desk, reached_hz: u32, stations: Vec<morcego.find.Foun
     }
 }
 
-/// The hunt found someone speaking.
+/// A new signal passed the sweep filters. The receiver still has to check squelch.
 pub fn Desk.caught(mut d: Desk, station_hz: u32) {
     let .Some(w) = d.want else { return }
     d.want = .Some(d.fitted(Want { station_hz, ..w }))
@@ -1267,7 +1275,8 @@ pub fn Desk.applied(mut d: Desk, station_hz: u32, centre_hz: u32, gain: morcego.
     let known = d.now.ears.clone()
     if d.now.playing { known.push(morcego.wire.Ear { station_hz: d.now.station_hz, quiet: d.now.quiet, card: d.now.card.clone() }) }
     let here = recall(known, station_hz)
-    d.now.quiet = here.quiet
+    // Even on the same channel, wait for a fresh gate decision after a sweep.
+    d.now.quiet = here.quiet || (d.now.scanning && d.now.hunting && d.hunt && !d.prowling)
     d.now.card = here.card.clone()
     d.now.ears = []
     for hz in d.ears {
@@ -1289,6 +1298,7 @@ pub fn Desk.applied(mut d: Desk, station_hz: u32, centre_hz: u32, gain: morcego.
     d.now.lead_muted = !d.sky && d.quiet_lead == .Some(station_hz)
     d.now.scanning = d.scan || d.prowling
     d.now.hunting = d.hunt
+    if !d.prowling { d.now.hunt_progress = .None }
     d.now.echo = d.echo
     d.now.gain_tenths = match gain { .Tenths(t) => .Some(t), .Auto => .None }
     d.now.deemphasis_us = d.deemphasis_us
@@ -1352,6 +1362,7 @@ pub fn Desk.stopped(mut d: Desk, trouble: Option<str>, missing: bool = false) {
     d.hunt = false
     d.prowling = false
     d.now.hunting = false
+    d.now.hunt_progress = .None
     d.now.quiet = false
     d.now.card = morcego.wire.Card {}
     d.echo = .None

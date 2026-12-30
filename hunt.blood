@@ -33,6 +33,42 @@ pub enum Step {
     Caught { hz: u32 }
 }
 
+/// A full pass, counting channels, not people or transmissions. A wide signal
+/// can occupy several channels. Only one destination can be selected per step.
+@derive(Copy, Eq, Show, std.Json)
+pub struct Tally {
+    pub checked: u64 = 0
+    pub avoided: u64 = 0
+    pub hidden: u64 = 0
+    pub above_threshold: u64 = 0
+    pub after_quiet: u64 = 0
+    pub selected: u64 = 0
+}
+
+/// The channel range being measured, inclusive. Both counters start at one.
+@derive(Eq, Show, std.Json)
+pub struct Progress {
+    pub sweep: u64
+    pub step: u64
+    pub steps: u64
+    pub from_hz: u32
+    pub to_hz: u32
+    pub threshold_db: i32
+    @std.Json(omit_empty: true)
+    pub previous: Option<Tally> = .None
+}
+
+pub fn Progress.position(p: Progress) -> str { "Sweep ${p.sweep} · ${p.step}/${p.steps}" }
+
+pub fn Progress.range(p: Progress) -> str { "${morcego.dial.mhz(p.from_hz)}–${morcego.dial.mhz(p.to_hz)} MHz" }
+
+/// Numbers refer to the last complete sweep, even if the radio paused to listen.
+pub fn Progress.summary(p: Progress) -> str {
+    let .Some(t) = p.previous else { return "First sweep: checking which channels are already active." }
+    let last = if p.sweep > 1 { "Sweep ${p.sweep - 1}" } else { "Last sweep" }
+    "$last: ${t.checked} checked, ${t.avoided} skipped, ${t.hidden} hidden. ${t.above_threshold} reached ${p.threshold_db} dB above noise, ${t.after_quiet} after quiet, ${t.selected} selected."
+}
+
 pub struct Hunt {
     pub band: morcego.dial.Band
     pub fine_air: bool
@@ -42,6 +78,8 @@ pub struct Hunt {
     priv flow: morcego.spectrum.Flow
     priv stop: u64 = 0
     priv sweeps: u64 = 0
+    priv tally: Tally = Tally {}
+    priv previous: Option<Tally> = .None
     /// Sweeps in a row that each channel has been silent, and how many it takes.
     priv silent: Vec<u8>
     priv patience: u8
@@ -78,6 +116,17 @@ priv fn Hunt.locked(h: Hunt, hz: f64) -> bool {
 /// The frequency of a channel, which may be just outside the band.
 priv fn Hunt.channel_hz(h: Hunt, i: i64) -> f64 { h.first_hz + i.to_f64() * h.step_hz }
 
+pub fn Hunt.progress(h: Hunt) -> Progress {
+    let first = h.stop * h.each
+    let last = std.num.min(first + h.each, h.silent.len()) - 1
+    Progress {
+        sweep: h.sweeps + 1, step: h.stop + 1, steps: (h.silent.len() + h.each - 1) / h.each
+        from_hz: h.channel_hz(first.to_i64()).round().to_u32()
+        to_hz: h.channel_hz(last.to_i64()).round().to_u32()
+        threshold_db: CATCH_DB.to_i32(), previous: h.previous
+    }
+}
+
 /// Where the dongle should be now: between two channels, because of its false signal.
 pub fn Hunt.centre_hz(h: Hunt) -> u32 {
     let middle = h.channel_hz((h.stop * h.each + h.each / 2).to_i64()) - h.step_hz / 2.0
@@ -86,26 +135,29 @@ pub fn Hunt.centre_hz(h: Hunt) -> u32 {
 
 /// Takes samples heard at `centre_hz`.
 pub fn Hunt.push(mut h: Hunt, re: [f32], im: [f32]) -> Step fails { morcego.spectrum.Error } {
+    let seen: Vec<f32> = []
+    h.flow.push(re, im) { db => if seen.is_empty() { seen = db.to_vec() } }?
+    if seen.is_empty() { return .Wait }
+    h.flow = morcego.spectrum.Flow.new(morcego.play.BINS, STOP_FFTS)?
     let centre = h.centre_hz().to_f64()
     let first = h.stop * h.each
     let n = std.num.min(h.each, h.silent.len() - first)
     // As many more at each side, to compare.
     let side = (APART_HZ / h.step_hz).ceil().to_u64()
     let lowest = first.to_i64() - side.to_i64()
-    let seen: Vec<f32> = []
-    h.flow.push(re, im) { db => if seen.is_empty() { seen = db.to_vec() } }?
-    if seen.is_empty() { return .Wait }
     let floor = morcego.spectrum.noise_floor(seen)
     let heights: Vec<f32> = []
     for i in 0..n + 2 * side {
         let hz = h.channel_hz(lowest + i.to_i64())
+        let avoided = h.locked(hz)
+        if i >= side && i < n + side {
+            if avoided { h.tally.avoided += 1 }
+            else if (hz - centre).abs() < HIDDEN_HZ { h.tally.hidden += 1 }
+            else { h.tally.checked += 1 }
+        }
         // An avoided channel is as if nothing were there, even to its neighbours.
-        heights.push(if h.locked(hz) { 0.0 } else { morcego.find.height(seen, floor, hz, centre, morcego.play.RATE.to_f64()) ?? 0.0 })
+        heights.push(if avoided { 0.0 } else { morcego.find.height(seen, floor, hz, centre, morcego.play.RATE.to_f64()) ?? 0.0 })
     }
-    h.flow = morcego.spectrum.Flow.new(morcego.play.BINS, STOP_FFTS)?
-    let last = first + n >= h.silent.len()
-    h.stop = if last { 0 } else { h.stop + 1 }
-    if last { h.sweeps += 1 }
 
     let best: Option<u32> = .None
     let started: u64 = 0
@@ -115,7 +167,9 @@ pub fn Hunt.push(mut h: Hunt, re: [f32], im: [f32]) -> Step fails { morcego.spec
         if (h.channel_hz(c.to_i64()) - centre).abs() < HIDDEN_HZ { continue }
         let at = i + side
         let up = heights[at]
+        if up >= CATCH_DB { h.tally.above_threshold += 1 }
         if up >= CATCH_DB && h.silent[c] >= h.patience {
+            h.tally.after_quiet += 1
             // Where channels are close together, a voice fills several.
             let highest = true
             for k in 1..side + 1 { if heights[at - k] >= up || heights[at + k] > up { highest = false } }
@@ -133,8 +187,16 @@ pub fn Hunt.push(mut h: Hunt, re: [f32], im: [f32]) -> Step fails { morcego.spec
         }
         h.silent[c] = if up >= TRACE_DB { 0 } else { std.num.min(h.silent[c] + 1, h.patience) }
     }
+    if started > MOST_AT_ONCE { best = .None }
+    if best.is_some() { h.tally.selected += 1 }
+    h.stop += 1
+    if first + n >= h.silent.len() {
+        h.stop = 0
+        h.sweeps += 1
+        h.previous = .Some(h.tally)
+        h.tally = Tally {}
+    }
     let .Some(hz) = best else { return .Next }
-    if started > MOST_AT_ONCE { return .Next }
     h.caught = ((hz.to_f64() - h.first_hz) / h.step_hz).round().to_u64()
     .Caught { hz }
 }

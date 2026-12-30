@@ -537,6 +537,13 @@ test "a hunt lands on a voice, is heard, waits for the answer and goes on" {
                 d.changed = true
             }
             let there = s.station_hz == 127_850_000 && s.hunting && !s.scanning
+            assert s.hunt_progress.is_some() == (s.hunting && s.scanning)
+            if s.hunt_progress is .Some(progress) {
+                assert progress.steps == 12 && progress.from_hz == 118_000_000 + (progress.step.to_u32() - 1) * 1_600_000
+                assert progress.previous.is_some() == (progress.sweep > 1)
+                if progress.previous is .Some(prev) { assert prev.checked == 760 && prev.above_threshold >= 1 }
+                assert s.voice.is_none()
+            }
             // The hum was there from the start, and is never caught.
             if s.station_hz == 127_500_000 || (t < 7.0 && p != 0) { wrong.set(wrong.get() + 1) }
             if t > 1.0 && t < 7.0 && s.scanning && p == 0 { swept.set(swept.get() + 1) }

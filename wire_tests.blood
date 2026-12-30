@@ -1,5 +1,15 @@
 namespace morcego.wire
 
+test "older hunts are shared and lack progress; sweep statistics travel only when present" {
+    let req = std.json.decode<Request>(r#"{"do":"hunt","on":true}"#)?
+    assert req == .Hunt { on: true, until_disconnect: false }
+    let s = std.json.decode<State>(r#"{"playing":true,"hunting":true,"scanning":true}"#)?
+    assert s.hunt_progress.is_none() && !std.json.encode(s).contains("hunt_progress")
+    let p = morcego.hunt.Progress { sweep: 2, step: 1, steps: 12, from_hz: 118_000_000, to_hz: 119_575_000, threshold_db: 8, previous: .Some(morcego.hunt.Tally { checked: 760 }) }
+    s.hunt_progress = .Some(p.clone())
+    assert std.json.decode<State>(std.json.encode(s))?.hunt_progress == .Some(p)
+}
+
 test "older helpers only know the confirmed message count" {
     let old = std.json.decode<Reply>(r#"{"is":"planes","planes":[],"seconds":3.0,"messages":7}"#)?
     assert old is .Planes { messages, received, .. } && received.is_none() && messages == 7

@@ -1,5 +1,11 @@
 namespace morcego
 
+test "hunt can report sweep progress and squelch openings silently" {
+    assert cli.parse<Command>(["hunt"])? is .Hunt { band, muted: false, progress: false, .. } && band == "aircraft"
+    let c = cli.parse<Command>(["hunt", "ham", "--muted", "--progress", "-s", "5"])?
+    assert c is .Hunt { band, muted: true, progress: true, seconds: .Some(5) } && band == "ham"
+}
+
 test "record needs a frequency and has defaults for the rest" {
     let c = cli.parse<Command>(["record", "--freq", "98000000", "out.cu8"])?
     assert c is .Record { rate: 2_048_000, samples: 2_048_000, gain: .None, device: 0, .. }

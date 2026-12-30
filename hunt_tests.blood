@@ -1,5 +1,60 @@
 namespace morcego.hunt
 
+test "every sweep reports the exact grid, including short final steps and alternating blind spots" {
+    let quiet: Vec<f32> = Vec.filled(morcego.play.BINS * 32, 0.0)
+    for (band, fine, channels) in [(morcego.dial.Band.Air, false, 760u64), (.Air, true, 2278), (.Sea, false, 281),
+        (.Pmr, false, 16), (.Walkie, false, 415), (.Ham, false, 801), (.HamHigh, false, 2001)] {
+        let h = Hunt.new(band, fine)?
+        let first = band.snap_air(band.reach().0.to_f64(), fine)
+        let last = band.snap_air(band.reach().1.to_f64(), fine)
+        let covered: Vec<bool> = Vec.filled(channels, false)
+        assert h.progress().previous.is_none() && h.progress().from_hz == first
+        for pass in 1..=2u64 {
+            let index: u64 = 0
+            let hidden: u64 = 0
+            for step in 1..=h.progress().steps {
+                let p = h.progress()
+                assert p.sweep == pass && p.step == step && p.threshold_db == 8
+                assert p.from_hz == (first.to_f64() + index.to_f64() * band.spacing(fine)).round().to_u32()
+                if step == p.steps { assert p.to_hz == last }
+                while index < channels {
+                    let hz = first.to_f64() + index.to_f64() * band.spacing(fine)
+                    if hz.round().to_u32() > p.to_hz { break }
+                    let gap = (hz - h.centre_hz().to_f64()).abs()
+                    assert gap < 900_000.0
+                    if gap < HIDDEN_HZ { hidden += 1 } else { covered[index] = true }
+                    index += 1
+                }
+                assert h.push(quiet, quiet)? == .Next
+            }
+            assert index == channels
+            assert h.progress().previous == .Some(Tally { checked: channels - hidden, hidden })
+        }
+        assert covered.all({ x => x })
+    }
+}
+
+test "a partial stop never advances progress and completed sweeps separate steady signals from new ones" {
+    let h = Hunt.new(.Pmr)?
+    h.avoid([446_018_750])
+    let quiet: Vec<f32> = Vec.filled(32_768, 0.0)
+    let p = h.progress()
+    for _ in 0..3 { assert h.push(quiet, quiet)? == .Wait && h.progress() == p }
+    assert h.push(quiet, quiet)? == .Next
+    let baseline = Tally { checked: 15, avoided: 1 }
+    assert h.progress().previous == .Some(baseline)
+    let seed: u64 = 1
+    let carrier = (446_006_250u32, 0.04f64)
+    assert sweep(mut h, mut seed, [carrier])? == [446_006_250u32]
+    assert h.progress().previous == .Some(Tally { above_threshold: 1, after_quiet: 1, selected: 1, ..baseline })
+    h.resume(false)
+    assert sweep(mut h, mut seed, [carrier])?.is_empty()
+    assert h.progress().previous == .Some(Tally { above_threshold: 1, ..baseline })
+    h.avoid([])
+    assert sweep(mut h, mut seed, [carrier])?.is_empty()
+    assert h.progress().previous == .Some(Tally { checked: 16, above_threshold: 1 })
+}
+
 test "the hunt measures the same offset PMR and fine airband channels as the dial" {
     let pmr = Hunt.new(.Pmr)?
     assert pmr.silent.len() == 16
