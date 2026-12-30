@@ -13,6 +13,7 @@ Read `README.md` for the goal and roadmap. Load the `blood` skill before writing
 
 ### Mac interface
 
+- Keep local interface tests headless. Use the fake shell and a private terminal. Run checks that open windows, including `--screenshot` and `tools/check-icons.sh --dialogs`, on an isolated Mac such as GitHub’s Check runner. Leave the user’s keyboard, pointer and focus alone.
 - Follow macOS conventions for dialogs, sheets, inspectors, Settings, menus and panels. Prefer standard AppKit controls and window behaviour. Keep Anomaly's custom drawing for the radio and map.
 - Match each control's behaviour to its appearance. A pop-up opens a menu; a segmented control selects the clicked value. Keep inspectors usable alongside the content they inspect.
 - Use action names on buttons. Put shortcuts in the menu’s key equivalents and Keyboard Shortcuts, never in button titles, beside actions or in dialog footers. Keep the terminal’s keyboard hints.

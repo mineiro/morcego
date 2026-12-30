@@ -27,3 +27,5 @@ jobs:
       - run: echo "$RUNNER_TEMP/blood" >> "$GITHUB_PATH"
       - run: tools/check.sh
       - run: ./app.sh --universal
+      - name: Check Dock icons, menus, shortcuts and sheets on the runner
+        run: tools/check-icons.sh --dialogs

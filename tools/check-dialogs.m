@@ -227,7 +227,9 @@ void check_dialogs(void) {
     [NSApp activateIgnoringOtherApps:YES];
     eventsUntil(^BOOL { return receiver.keyWindow && receiver.mainWindow; });
     checkWindowLog();
-    for (int theme = 1; theme <= 2; ++theme) {
+    for (int pass = 0; pass < 4; ++pass) {
+        int theme = 1 + pass % 2;
+        [receiver setContentSize:pass < 2 ? NSMakeSize(640, 480) : NSMakeSize(1180, 760)];
         checkSettings(theme);
         checkBands(theme == 1);
         checkPinnedHunt();
@@ -239,8 +241,7 @@ void check_dialogs(void) {
         morcego_dock_scope(1, 1, 1);
         [file update];
         CHECK([file itemWithTitle:@"Play Demo Air"].enabled);
-        [receiver setContentSize:NSMakeSize(1180, 760)];
     }
     [receiver close];
-    puts("ok: native Settings, checkboxes, segments, Band popup, menu validation, recording sheet, buttons, Escape, Return and Command-W");
+    puts("ok: native Settings, Band popup, pinned Hunt shortcut, recording sheet and focus at both sizes in light and dark");
 }

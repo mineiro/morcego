@@ -58,6 +58,7 @@ blood build
 ./morcego hunt                                     # listen for aircraft
 ./morcego hunt walkies                             # or ham, marine, ham-uhf, pmr446
 ./morcego hunt aircraft --muted --progress -s 60   # check a minute of sweeps silently
+./morcego hunt aircraft --pinned                   # listen just on saved aircraft channels
 ./morcego planes                                   # the aircraft around; see The sky
 ./morcego knob squelch 9                           # or gain, width; see Knobs
 ./morcego name 462.5625 "Ana's walkie"             # without a name, lists them
@@ -148,6 +149,7 @@ the same choices as the **Band** menu, with each frequency shown below its name.
 | Scroll sideways | Move the view |
 | Type `88.9` or `889`, then Return | Go there |
 | F | Find stations, or hunt for voices; Escape ends it early |
+| ⇧⌘F | Hunt pinned channels in the current voice band |
 | B | Go to the next band; with Shift, back |
 | ⌘1 through ⌘7 | Switch directly to a band in the Band menu |
 | Click the band map | Go to the nearest station found there |
@@ -427,6 +429,34 @@ Settings. Both tuning and hunting use the selected spacing.
 Aircraft are far away and quiet. An antenna by a window, about 60 cm long and
 upright, hears much more than one indoors. For walkie-talkies, 16 cm is best.
 
+### Hunting pinned channels
+
+Short calls can end before a sweep gets back to the tower. Tune to the channels
+you want and pin each with the star or K. Choose **Radio → Hunt Pinned Channels**
+(⇧⌘F), or press Shift-F in the terminal. You can do this while a full-band hunt
+is running. F stops either hunt. Press F again to sweep the whole band.
+
+Hunt takes the pins on the current band and channel spacing when it starts.
+Stop and start it again to pick up changes. X still skips a channel and Shift-X
+clears the skips. Skipped pins stay in the count. If you skip them all, the
+hunt waits for you to clear the list.
+
+Nearby pins share a measurement. When one group fits without moving the
+tuner, Hunt checks it every 64 ms while sweeping. It still pauses to listen
+and wait for a reply. The range shows the first and last pin in the group.
+Only pins count towards the sweep totals.
+
+```sh
+morcego name 118.7 "Tower"
+morcego name 119.1 "Approach"
+morcego hunt aircraft --pinned --muted --progress -s 60
+```
+
+The MCP `hunt` tool takes `{"on":true,"band":"aircraft","pinned":true}`.
+The command line and MCP use saved pins. In Demo Air, start a pinned hunt
+in the window or terminal where you made the temporary pins. With no matching
+pins, or with an older helper, the pinned hunt won't start.
+
 ### Following a hunt
 
 **Sweep 3 · 5/12** means the fifth part of the third pass across the band.
@@ -441,12 +471,13 @@ but none follow quiet, Hunt keeps moving. **Selected** counts the times it
 stopped to listen after checking neighbouring channels and rejecting bursts
 of interference. One signal can cover several channels. Once tuned, the
 squelch measures noise near that channel and decides whether to let sound
-through. Short calls can fall between sweeps.
+through.
 
 `morcego hunt --progress` writes sweep counts to standard error. Standard
 output lists frequencies as squelch opens. `--muted` silences the shared
 receiver and leaves it muted. Ctrl-C or `--seconds` ends the command's own
-hunt. Other listeners stay on the last station.
+hunt. Other listeners stay on the last station. If someone starts another
+hunt, the command exits and leaves the new hunt running.
 
 During a sweep, `status --json` and MCP `status` include `hunt_progress`:
 `sweep`, `step` and `steps`, the first and last channel (`from_hz` and
@@ -455,6 +486,8 @@ During a sweep, `status --json` and MCP `status` include `hunt_progress`:
 `selected`. The first three add up to the channel count. `hidden` counts
 channels obscured by the dongle's own centre signal. On closely spaced
 grids the tuner shifts on alternate sweeps to check those channels too.
+`hunt_pins` gives the number of pins in a pinned hunt, even while listening
+to a call. It is zero for a full-band hunt.
 
 ### Reading the squelch
 
@@ -523,6 +556,7 @@ to see the same frequency and instant in Lens.
 | `+` and `-` | Zoom Lens around the selected frequency |
 | `s`, Shift-S, `o` | Record audio, record raw samples, open recordings |
 | `g`, `b`, `f`, Space | Adjust knobs, change band, find stations or hunt voices, mute or listen |
+| Shift-F | Hunt pinned channels in this voice band |
 | `p` | Open Sky or return to radio. Use the arrows to select an aircraft and `!` to find an emergency |
 | `d` | Switch to the original dial or the full Sky map. Press again to return |
 | `/` or `?` | Search commands, shortcuts and stations |
@@ -665,7 +699,7 @@ git config core.hooksPath .githooks
 | `tools/audit.sh` | looks for secrets and workflow mistakes; runs before each push |
 | `app.sh` | builds the app; with `--universal`, for Intel too |
 | `tools/check-icons.sh` | checks all six Dock icons in an isolated app after building |
-| `tools/check-icons.sh --dialogs` | also brings the test app to the front to check Settings, the Band menu, recording confirmation and keyboard focus |
+| `tools/check-icons.sh --dialogs` | brings the test app to the front to check Settings, menus, recording confirmation and keyboard focus. GitHub’s Check workflow runs this on its own Mac |
 | `tools/sign.sh` | signs the app, has Apple check it, and packs it |
 | `tools/try.sh` | tries the packed app as someone new to it would |
 | `tools/release.sh VERSION [NAME]` | releases a version with an optional name |
