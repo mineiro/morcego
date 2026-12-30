@@ -1,5 +1,6 @@
 // tools/check-icons.sh --dialogs. Exercise AppKit in the disposable test app.
 #import "dialogs_macos.h"
+#import "window_log_macos.h"
 #include <stdio.h>
 #include <stdlib.h>
 
@@ -47,6 +48,45 @@ static NSView *find(NSView *view, NSString *label) {
 static void closeKey(NSWindow *window) {
     CHECK([NSApp.mainMenu performKeyEquivalent:key(window, @"w", 13, NSEventModifierFlagCommand)]);
     CHECK(!morcego_dock_cmd());
+}
+
+static void checkWindowLog(void) {
+    NSString *dir = NSTemporaryDirectory();
+    NSString *path = [dir stringByAppendingPathComponent:@"window.log"];
+    NSFileManager *fs = NSFileManager.defaultManager;
+    CHECK(![fs fileExistsAtPath:path]);
+    morcego_window_log(1, (const uint8_t *)dir.UTF8String, strlen(dir.UTF8String));
+    NSMenu *help = NSApp.helpMenu;
+    NSMenuItem *toggle = [help itemWithTitle:@"Log Window Changes"];
+    NSMenuItem *reveal = [help itemWithTitle:@"Reveal Window Log in Finder"];
+    [help update];
+    CHECK(toggle && toggle.enabled && !toggle.state && reveal && !reveal.enabled);
+    NSRect before = receiver.frame;
+    [receiver setContentSize:NSMakeSize(700, 500)];
+    [receiver setFrame:before display:YES];
+    CHECK(![fs fileExistsAtPath:path]);
+    [help performActionForItemAtIndex:[help indexOfItem:toggle]];
+    [help update];
+    CHECK(toggle.state && reveal.enabled && NSEqualRects(before, receiver.frame));
+    CHECK([NSApp.mainMenu performKeyEquivalent:key(receiver, @"2", 19, NSEventModifierFlagCommand)]);
+    CHECK(morcego_dock_cmd() == 51 && !morcego_dock_cmd());
+    CHECK(NSEqualRects(before, receiver.frame));
+    morcego_window_mode(1, NO);
+    [receiver setContentSize:NSMakeSize(700, 500)];
+    [receiver setFrame:before display:YES];
+    [help performActionForItemAtIndex:[help indexOfItem:toggle]];
+    [help update];
+    CHECK(!toggle.state && reveal.enabled);
+    NSString *text = [NSString stringWithContentsOfFile:path encoding:NSUTF8StringEncoding error:nil];
+    CHECK([text containsString:@"start frame="] && [text containsString:@"band-command=2"] &&
+          [text containsString:@"band=2"] && [text containsString:@"NSWindowDidResizeNotification"] &&
+          [text containsString:@"700"] && [text containsString:@"stop frame="]);
+    CHECK(([fs attributesOfItemAtPath:path error:nil].filePosixPermissions & 0077) == 0);
+    [receiver setContentSize:NSMakeSize(750, 525)];
+    [receiver setFrame:before display:YES];
+    CHECK([text isEqual:[NSString stringWithContentsOfFile:path encoding:NSUTF8StringEncoding error:nil]]);
+    CHECK([fs removeItemAtPath:path error:nil]);
+    puts("ok: window logging off by default, private, band command, resize and stop");
 }
 
 static void checkBands(BOOL choose) {
@@ -128,6 +168,8 @@ static void checkSheet(int theme, int action) {
     NSMenu *app = NSApp.mainMenu.itemArray.firstObject.submenu;
     [app update];
     CHECK([app itemWithTitle:@"Settings…"] && ![app itemWithTitle:@"Settings…"].enabled);
+    [NSApp.helpMenu update];
+    CHECK(![NSApp.helpMenu itemWithTitle:@"Log Window Changes"].enabled);
     NSButton *keep = (id)find(sheet.contentView, @"Keep Recording");
     NSButton *save = (id)find(sheet.contentView, @"Save and Open Sky");
     CHECK(keep && save && [keep.keyEquivalent isEqual:@"\e"] && [save.keyEquivalent isEqual:@"\r"]);
@@ -161,6 +203,7 @@ void check_dialogs(void) {
     [receiver makeKeyAndOrderFront:nil];
     [NSApp activateIgnoringOtherApps:YES];
     eventsUntil(^BOOL { return receiver.keyWindow && receiver.mainWindow; });
+    checkWindowLog();
     for (int theme = 1; theme <= 2; ++theme) {
         checkSettings(theme);
         checkBands(theme == 1);

@@ -299,6 +299,7 @@ pub fn run(place: morcego.helper.Place, o: Options) needs { Local, morcego.speak
     if !sh.is_open() { fail .NoWindow }
     defer sh.close()
     morcego.dock.DockSys.open()
+    morcego.dock.DockSys.window_log(sh.host_handle(), std.bytes.of_str(place.dir))
     if o.screenshot.is_none() && morcego.dock.in_bar(place) { to_bar(mut p.app, o.resting || o.demo || o.sky || o.station_hz.is_some()) }
     let w = ui.Scene.open<morcego.app.Msg>(256, wide, tall)
     let easel = Easel.new(p.app.look)

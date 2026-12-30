@@ -6,6 +6,7 @@
 #include "about_macos.h"
 #include "dialogs_macos.h"
 #include "login_macos.h"
+#include "window_log_macos.h"
 
 // The command IDs shared with dock.blood. Keep them in step.
 enum {
@@ -138,6 +139,7 @@ static void attachMenu(NSMenu *bar, NSString *title, NSMenu *submenu) {
 // A small, lock-safe queue of menu choices for Blood to drain.
 - (void)enqueue:(int32_t)cmd {
     if (cmd <= 0) return;
+    if (cmd >= MorcegoCmdBandFm && cmd <= MorcegoCmdBandPmr) morcego_window_band(cmd - MorcegoCmdBandFm);
     @synchronized(self) {
         if (_count == MorcegoCmdSlots) {
             _head = (_head + 1u) % MorcegoCmdSlots;
@@ -568,6 +570,7 @@ void morcego_dock_sync(int32_t band, int32_t sky, int32_t muted, int32_t asleep,
         MorcegoDock *d = dock;
         if (!d) return;
         // The window calls this only when MenuState changes.
+        if (d.band != band || d.sky != (sky != 0)) morcego_window_mode(band, sky != 0);
         d.band = band;
         d.theme = theme;
         d.sky = sky != 0;
