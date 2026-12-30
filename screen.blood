@@ -332,7 +332,7 @@ priv fn header(a: morcego.app.App, art: Art, mut v: ui.View<morcego.app.Msg>, mo
                 }
             }
             let line = a.state_line()
-            let op = fitted(mut v, if a.state.sky && a.notice.is_empty() && a.trouble.is_empty() && text_w(mut v, line, font_state) > state_room { "${a.chart.messages} messages" } else { line }, font_state, state_room)
+            let op = fitted(mut v, if a.state.sky && a.notice.is_empty() && a.trouble.is_empty() && text_w(mut v, line, font_state) > state_room { a.chart.reception.total() } else { line }, font_state, state_room)
             v.row("op", ui.Box { w: .Fill, gap: 6.0, align: .Center }) { mut v =>
                 if !op.is_empty() { v.text("state", op, state_style) }
                 if a.state.demo {
@@ -745,13 +745,18 @@ priv fn inspector(a: morcego.app.App, mut v: ui.View<morcego.app.Msg>, plain: ui
                         return
                     }
                     if a.state.sky {
-                        v.text("sky", "${a.chart.blips.len()} aircraft · ${a.chart.messages} messages", meta)
+                        let rx = a.chart.reception
+                        v.text("sky", "${rx.aircraft} aircraft · ${rx.positioned} with position", heading)
+                        v.text("messages", if rx.received is .Some(n) { "$n received · ${rx.confirmed_messages} confirmed" } else { rx.total() }, meta)
+                        v.describe(0, "ADS-B messages. ${rx.total()}. ${rx.confirmed_messages} from confirmed aircraft.")
+                        let correction = a.state.calibration()
+                        if !correction.is_empty() { v.text("calibration", correction, quiet) }
                         if a.chart.emergency() is .Some(b) {
                             v.button_box("alarm", morcego.chart.alarm_line(b), .Fill, .Fixed(32.0), alarm_button, .Focus)
                             v.describe(0, morcego.chart.alarm_banner(b))
                         }
                         if a.chart.followed().is_some() { aircraft_card(a, mut v, accent, plain, quiet) }
-                        else { v.text("pick", "Select an aircraft on the map.", quiet) }
+                        else if rx.positioned > 0 { v.text("pick", "Select an aircraft on the map.", quiet) }
                         v.button_box("home", if a.chart.placing_home { "Cancel Placement" } else { "Set Antenna Home" }, .Fill, .Fixed(32.0), button, .Perch)
                         v.button_box("fit", "Fit All Aircraft", .Fill, .Fixed(32.0), button, .Find)
                     } else {
@@ -1041,7 +1046,7 @@ priv fn sky(a: morcego.app.App, art: Art, mut v: ui.View<morcego.app.Msg>, quiet
                 let speed = if b.plane.knots is .Some(k) { " · ${std.text.fmt_f64_fixed(k, 0)} kt" } else { "" }
                 "${morcego.fleet.name(b.plane)}$alt$speed"
             } else if alarm is .Some(b) { "${morcego.fleet.name(b.plane)} · ${morcego.chart.squawk_meaning(b.plane.squawk)}" }
-            else if a.chart.blips.is_empty() { "Listening for aircraft" }
+            else if a.chart.reception.positioned == 0 { a.chart.reception.waiting() }
             else { "Select an aircraft to follow" }
             let room = vp.w - 240.0 - (if alarm.is_some() { 90.0 } else { 0.0 })
             v.text_box("summary", fitted(mut v, info, face, room), .Fill, .Fixed(18.0), label)

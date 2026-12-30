@@ -47,7 +47,7 @@ pub struct Chart {
     priv drawn: f64 = 0.0
     /// How long the radio has listened, and the messages it got.
     pub seconds: f64 = 0.0
-    pub messages: u64 = 0
+    pub reception: morcego.sky.Reception = morcego.sky.Reception {}
     pub calm: bool = false
 }
 
@@ -89,7 +89,7 @@ pub fn Chart.rise(mut c: Chart) {
     c.clock = 0.0
     c.drawn = 0.0
     c.seconds = 0.0
-    c.messages = 0
+    c.reception = morcego.sky.Reception {}
     c.at = c.home
     c.km = 500.0
     c.goal = (c.home, 500.0)
@@ -102,9 +102,9 @@ pub fn Chart.settle(mut c: Chart, at: (f64, f64), sure: bool) {
     if !c.moved { c.goal = (at, c.goal.1) }
 }
 
-pub fn Chart.hear(mut c: Chart, planes: Vec<morcego.sky.Plane>, seconds: f64, messages: u64) {
+pub fn Chart.hear(mut c: Chart, planes: Vec<morcego.sky.Plane>, seconds: f64, messages: u64, received: Option<u64> = .None) {
     c.seconds = seconds
-    c.messages = messages
+    c.reception = morcego.sky.Reception.from(planes, messages, received)
     let old = std.mem.take(mut c.blips)
     for p in planes {
         let trail: Vec<(f64, f64)> = []

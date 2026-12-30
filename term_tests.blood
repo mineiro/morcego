@@ -505,6 +505,19 @@ test "Lens and Roost report learned and pending frequency correction" {
     assert r.row(1).contains("Correction: 69 ppm")
 }
 
+test "Sky reports reception before a track or position at minimum width" {
+    let r = rig(60, 20, false)
+    r.t.app.hear(.State { state: morcego.wire.State { playing: true, sky: true, station_hz: 98_300_000 } })
+    r.t.app.hear(.Planes { planes: [], seconds: 1.0, messages: 0, received: .Some(1) })
+    r.t.paint(mut r.s.grid)
+    assert r.row(1).contains("1 received") && r.row(2).contains("0 aircraft") && r.row(6).contains("second message")
+    r.t.app.hear(.Planes { planes: [morcego.sky.Plane { icao: 1 }], seconds: 2.0, messages: 1, received: .Some(2) })
+    r.t.paint(mut r.s.grid)
+    assert r.row(1).contains("2 received") && r.row(2).contains("1 aircraft   0 with position")
+    r.t.app.chart.rise()
+    assert r.t.app.chart.reception == morcego.sky.Reception {}
+}
+
 test "Sky list keeps aircraft without positions and selects the displayed address" {
     let r = rig(120, 44, false)
     r.t.app.chart.settle((-19.59, -43.94), true)

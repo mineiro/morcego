@@ -190,7 +190,7 @@ priv fn sky_table(mut l: Scope, app: morcego.app.App, mut g: terminal.Grid, dept
         word(mut g, 1, 2, " ! ${sky_alarm(p)} ", ink(k.ground, k.danger))
         word(mut g, 20, 2, morcego.fleet.name(p), grounded(k, k.ink))
         l.sky_ids[2] = p.icao
-    } else { word(mut g, 3, 2, "$n aircraft", grounded(k, k.ink)) }
+    } else { word(mut g, 3, 2, "$n aircraft   ${c.reception.positioned} with position", grounded(k, k.ink)) }
     let page = if n > count { "${start + 1}-${start + count} of $n" } else { "nearest first" }
     sky_right(mut g, wide - 2, 2, 26, page, label)
     sky_columns(mut g, wide, k)
@@ -200,7 +200,7 @@ priv fn sky_table(mut l: Scope, app: morcego.app.App, mut g: terminal.Grid, dept
         sky_row(mut g, wide, 4 + i, k, c, b)
     }
     if n == 0 {
-        word(mut g, 3, 6, "Listening for aircraft on 1090 MHz.", label)
+        word(mut g, 3, 6, "${c.reception.waiting()}.", label)
         return
     }
     // Detail lives below the list, never over an aircraft or a range ring.

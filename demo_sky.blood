@@ -218,7 +218,8 @@ pub fn watch_sky(mut desk: morcego.desk.Desk, home: (f64, f64), pump: (mut morce
         if now >= next {
             let dt = if sent { std.f64.min((now - last).to_f64() / 1.0e9, LONGEST_STEP_S) } else { 0.0 }
             flock.advance(dt)
-            desk.fly(flock.report(), flock.seconds, flock.messages)
+            let planes = flock.report()
+            desk.fly(planes, flock.seconds, flock.messages, flock.messages)
             last = now
             next = now + REPORT_NS
             sent = true

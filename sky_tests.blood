@@ -24,6 +24,22 @@ priv fn met(home: Option<(f64, f64)>) -> Sky {
     s
 }
 
+test "reception distinguishes decoded messages, active aircraft and positions" {
+    let s = met(.None)
+    let first = Reception.from(s.planes(0.0), s.messages, .Some(s.received))
+    assert first.received == .Some(1) && first.confirmed_messages == 0 && first.aircraft == 0
+    assert first.waiting().contains("second message")
+    send(mut s, 1, (-19.0, -46.0), false, 1.0)
+    let confirmed = Reception.from(s.planes(1.0), s.messages, .Some(s.received))
+    assert confirmed.received == .Some(2) && confirmed.confirmed_messages == 1 && confirmed.aircraft == 1 && confirmed.positioned == 0
+    assert confirmed.waiting().contains("position")
+    send(mut s, 1, (-19.0, -46.0), true, 2.0)
+    let fix = Reception.from(s.planes(2.0), s.messages, .Some(s.received))
+    assert fix.positioned == 1 && fix.received == .Some(3)
+    let gone = Reception.from(s.planes(2.0 + GONE_S), s.messages, .Some(s.received))
+    assert gone.aircraft == 0 && gone.positioned == 0 && gone.confirmed_messages == 2 && gone.received == .Some(3)
+}
+
 test "two halves make a position" {
     // From "The 1090 Megahertz Riddle" by Junzi Sun.
     let s = Sky {}

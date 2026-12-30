@@ -184,6 +184,8 @@ pub struct State {
     pub scanning: bool = false
     /// Watching aircraft instead of playing. The station is the one to go back to.
     pub sky: bool = false
+    @std.Json(omit_empty: true)
+    pub reception: Option<morcego.sky.Reception> = .None
     /// Hunting for voices in the station's band. While `scanning` too, there is none yet.
     pub hunting: bool = false
     /// Nobody speaks on this channel. FM stations are never quiet.
@@ -261,9 +263,9 @@ pub enum Reply {
     State { state: State }
     Refused { why: str }
     Row { row: Row }
-    /// The aircraft around, twice a second while watching the sky. It has listened for `seconds`, and got so
-    /// many messages.
-    Planes { planes: Vec<morcego.sky.Plane>, seconds: f64, messages: u64 }
+    /// `messages` counts reports from confirmed tracks. Older helpers omit
+    /// `received`, the total decoded before filtering first sightings.
+    Planes { planes: Vec<morcego.sky.Plane>, seconds: f64, messages: u64, received: Option<u64> = .None }
     /// Every station a scan has found below `reached_hz`, lowest first.
     Finds { reached_hz: u32, stations: Vec<morcego.find.Found>, done: bool }
     /// A slice of the past was saved, or why it wasn't. The client can `Request.Reveal` its path.

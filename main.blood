@@ -422,13 +422,15 @@ pub fn planes(seconds: Option<u32>, json: bool, home: Option<str>) needs { Local
     let now = std.sys.Clock.now()
     let until = match seconds { .Some(n) => now + n.to_u64() * 1_000_000_000, .None => if json { now + 30_000_000_000 } else { std.u64.MAX } }
     let last: Vec<morcego.sky.Plane> = []
+    let reception: Option<morcego.sky.Reception> = .None
     // The line printed for each, so that news about it gets another.
     let said: Vec<(u32, str)> = []
     while now < until {
         if std.sys.Signals.try_recv(interrupt)? is .Some(_) { break }
         match line.next(std.num.min(until - now, 60_000_000_000), std.sys.Signals.poll_fd(interrupt))? {
-            .Some(.Planes { planes, .. }) => {
+            .Some(.Planes { planes, messages, received, .. }) => {
                 last = planes.clone()
+                reception = .Some(morcego.sky.Reception.from(planes, messages, received))
                 for p in planes {
                     let text = morcego.agent.Aircraft.of(p, from).line()
                     // Once when it shows up, and once when all is known.
@@ -453,7 +455,7 @@ pub fn planes(seconds: Option<u32>, json: bool, home: Option<str>) needs { Local
         let out: Vec<morcego.agent.Aircraft> = []
         for p in last { out.push(morcego.agent.Aircraft.of(p, from)) }
         std.sys.Stdio.write_out(morcego.wire.encode(out))?
-    }
+    } else if reception is .Some(r) { std.sys.Stdio.eprintln(r.summary()) }
     // Whoever was listening gets the radio back.
     if was.playing && !was.sky { let _ = line.ask(.Sky { on: false, station_hz: was.station_hz })? }
 }
@@ -621,6 +623,7 @@ pub fn status(json: bool) needs { Local } fails { Invalid, morcego.client.Error,
         let what = if s.sky { "Watching the sky, on 1090 MHz" } else if s.showing is .Some(x) { "Playing ${x.reel.name()}, ${describe(s)}" } else if s.hunting && s.scanning { "Hunting for voices" } else { "Playing ${describe(s)}" }
         let source = if s.demo { "Demo Air · " } else { "" }
         std.sys.Stdio.write_out("$source$what, chosen by ${s.tuned_by}. ${s.listeners} listening.\n")?
+        if s.reception is .Some(r) { std.sys.Stdio.write_out("${r.summary()}\n")? }
         let correction = s.calibration()
         if !correction.is_empty() { std.sys.Stdio.write_out("$correction.\n")? }
     } else {

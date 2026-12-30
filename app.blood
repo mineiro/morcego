@@ -690,8 +690,8 @@ priv fn App.receive(mut a: App, r: morcego.wire.Reply) {
             // Demo Air is never a real station for the book.
             if a.state.hunting && !a.state.scanning && !row.muted && a.book.voice(row.station_hz, a.heard.strength) && !a.state.demo { a.unsaved = true }
         },
-        .Planes { planes, seconds, messages } => {
-            a.chart.hear(planes, seconds, messages)
+        .Planes { planes, seconds, messages, received } => {
+            a.chart.hear(planes, seconds, messages, received)
             if a.chart.emergency() is .Some(b) {
                 if a.alarm != .Some(b.plane.icao) {
                     let _ = a.journal.emergency(a.clock, a.station_hz, morcego.chart.alarm_line(b), b.plane.flight, b.plane.icao)
@@ -2417,7 +2417,7 @@ pub fn App.state_line(a: App) -> str {
     if a.radio is .Off { return "Receiver asleep" }
     if !a.notice.is_empty() { return a.notice.clone() }
     if a.state.echo is .Some(e) { return "Replay · ${ago(e)}" }
-    if a.state.sky { return "${a.chart.blips.len()} aircraft · ${a.chart.messages} messages" }
+    if a.state.sky { return a.chart.reception.summary() }
     if a.state.showing is .Some(s) { return "${morcego.tape.clock(a.reel_at)} / ${morcego.tape.clock(s.reel.seconds())} · raw recording" }
     if a.state.scanning { return a.caption() }
     let db = std.text.fmt_f32_fixed(std.f32.max(a.strength, 0.0), 0)
@@ -2473,7 +2473,7 @@ pub fn App.ownership(a: App) -> str {
 
 pub fn App.aside(a: App) -> str {
     if !a.state.playing { return "" }
-    if a.state.sky { return if !a.state.tuned_by.is_empty() && a.state.tuned_by != a.name { "by ${a.state.tuned_by}" } else { "${a.chart.messages} messages" } }
+    if a.state.sky { return if !a.state.tuned_by.is_empty() && a.state.tuned_by != a.name { "by ${a.state.tuned_by}" } else { a.chart.reception.total() } }
     if a.state.taping.is_some() || a.state.keeping.is_some() {
         let tape = if a.state.taping.is_some() { "recording ${morcego.tape.clock(a.taped)}" } else { "" }
         let can = if a.state.keeping.is_some() { "raw ${morcego.raw.size(a.kept.to_u64())}" } else { "" }

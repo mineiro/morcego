@@ -1124,8 +1124,9 @@ pub fn Desk.show(mut d: Desk, at: u64, db: [f32], audio_level: Option<u8> = .Non
 }
 
 /// Passes on what is in the sky.
-pub fn Desk.fly(mut d: Desk, planes: Vec<morcego.sky.Plane>, seconds: f64, messages: u64) {
-    let line = morcego.wire.encode(morcego.wire.Reply.Planes { planes: planes.clone(), seconds, messages })
+pub fn Desk.fly(mut d: Desk, planes: Vec<morcego.sky.Plane>, seconds: f64, messages: u64, received: u64) {
+    d.now.reception = .Some(morcego.sky.Reception.from(planes, messages, .Some(received)))
+    let line = morcego.wire.encode(morcego.wire.Reply.Planes { planes: planes.clone(), seconds, messages, received: .Some(received) })
     for c in mut d.clients { if c.watching && c.output.len() < MAX_ROWS_UNREAD { c.output.push_str(line) } }
 }
 
@@ -1330,6 +1331,7 @@ pub fn Desk.stopped(mut d: Desk, trouble: Option<str>, missing: bool = false) {
     d.reveal = .None
     d.sky = false
     d.now.sky = false
+    d.now.reception = .None
     d.seek = .None
     d.swap = false
     d.now.showing = .None

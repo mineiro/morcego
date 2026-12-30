@@ -1,5 +1,10 @@
 namespace morcego.wire
 
+test "older helpers only know the confirmed message count" {
+    let old = std.json.decode<Reply>(r#"{"is":"planes","planes":[],"seconds":3.0,"messages":7}"#)?
+    assert old is .Planes { messages, received, .. } && received.is_none() && messages == 7
+}
+
 test "legacy status has no evidence of whether a correction was applied" {
     let old = std.json.decode<State>(r#"{"playing":true,"ppm":69}"#)?
     assert old.calibration().is_empty() && old.applied_ppm.is_none()

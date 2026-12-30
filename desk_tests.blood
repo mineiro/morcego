@@ -705,7 +705,8 @@ test "the sky takes the dongle, and any station takes it back" {
     assert d.sky && !d.scan && heard(mut d, b).contains("watching the sky")
     tell(mut d, b, .Watch { on: true })
     let _ = heard(mut d, b)
-    d.fly([morcego.sky.Plane { icao: 1, flight: "AZU9293" }], 1.0, 5)
+    d.fly([morcego.sky.Plane { icao: 1, flight: "AZU9293" }], 1.0, 5, 7)
+    assert d.state().reception is .Some(r) && r.received == .Some(7) && r.aircraft == 1 && r.positioned == 0
     assert heard(mut d, b).contains("AZU9293") && heard(mut d, a).is_empty()
     tell(mut d, b, .Sky { on: false, station_hz: 0 })
     assert !d.sky && d.swap && (d.want is .Some(w) && w.station_hz == 98_000_000)

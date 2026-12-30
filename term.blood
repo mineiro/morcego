@@ -232,7 +232,10 @@ priv fn Term.status(t: Term, mut g: terminal.Grid) {
     word(mut g, 1, 1, left, rail)
     let start = left.len() + 3
     let room = w - std.num.min(w, start + 1)
-    let extra = if rec || sky || (a.state.echo.is_none() && !aside.starts_with("live") && aside != "demo air") { aside } else { "" }
+    let extra = if sky {
+        let total = a.chart.reception.total()
+        if aside != total && std.text.str_width(aside) + 3 + total.len() <= room { "$total · $aside" } else { total }
+    } else if rec || (a.state.echo.is_none() && !aside.starts_with("live") && aside != "demo air") { aside } else { "" }
     let right = std.num.min(room, std.text.str_width(extra))
     if right > 0 {
         let _ = terminal.put_str_clipped(mut g, w - right - 1, 1, right, extra, if rec { ink(k.ground, k.accent_text) } else { rail })

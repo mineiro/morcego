@@ -106,7 +106,13 @@ pub fn Aircraft.line(a: Aircraft) -> str {
 
 /// What the sky holds after watching it for a while.
 @derive(Eq, Show, std.Json)
-pub struct Traffic { pub demo: bool, pub watched_s: f64, pub aircraft: Vec<Aircraft> }
+pub struct Traffic {
+    pub demo: bool
+    pub watched_s: f64
+    pub aircraft: Vec<Aircraft>
+    @std.Json(omit_empty: true)
+    pub reception: Option<morcego.sky.Reception> = .None
+}
 
 @derive(Eq, Show, std.Json)
 pub struct Report {
@@ -132,6 +138,8 @@ pub struct Report {
     pub scanning: bool = false
     /// The radio watches aircraft instead, so nothing is heard. `play` goes back.
     pub watching_planes: bool = false
+    @std.Json(omit_empty: true)
+    pub reception: Option<morcego.sky.Reception> = .None
     @std.Json(omit_empty: true)
     pub calibration: Option<str> = .None
     /// Hunting for voices in the band of the station. While `scanning` too, there is none yet.
@@ -277,6 +285,7 @@ priv fn report(place: morcego.helper.Place, name: str) -> Report needs { Local }
     out.scanning = s.scanning
     out.hunting = s.hunting
     out.watching_planes = s.sky
+    out.reception = s.reception
     out.calibration = some(s.calibration())
     out.quiet = s.quiet
     out.name = some(if s.card.name.is_empty() || !book.nickname(s.station_hz).is_empty() { book.name(s.station_hz) } else { s.card.name })
@@ -369,10 +378,11 @@ priv fn traffic(place: morcego.helper.Place, name: str, seconds: f64) -> Traffic
     let taken = false
     while std.sys.Clock.now() < until {
         match line.next(1_000_000_000)? {
-            .Some(.Planes { planes, seconds: so_far, .. }) => {
+            .Some(.Planes { planes, seconds: so_far, messages, received }) => {
                 // Someone else may have watched for longer.
                 if out.watched_s == 0.0 && was.sky { least = so_far + (if so_far > seconds { 0.0 } else { seconds - so_far }) }
                 out.watched_s = (so_far * 10.0).round() / 10.0
+                out.reception = .Some(morcego.sky.Reception.from(planes, messages, received))
                 out.aircraft = []
                 for p in planes { out.aircraft.push(Aircraft.of(p, home)) }
                 if so_far >= least { break }

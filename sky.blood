@@ -29,6 +29,35 @@ pub struct Plane {
 /// Where it was when it last said so: latitude and longitude.
 pub fn Plane.at(p: Plane) -> Option<(f64, f64)> { if p.lat is .Some(lat) && p.lon is .Some(lon) { .Some((lat, lon)) } else { .None } }
 
+/// Message totals cover this Sky session. Aircraft counts cover only active tracks.
+@derive(Copy, Eq, Show, std.Json)
+pub struct Reception {
+    pub received: Option<u64> = .None
+    pub confirmed_messages: u64 = 0
+    pub aircraft: u64 = 0
+    pub positioned: u64 = 0
+}
+
+pub fn Reception.from(planes: Vec<Plane>, messages: u64, received: Option<u64>) -> Reception {
+    let positioned: u64 = 0
+    for p in planes { if p.at().is_some() { positioned += 1 } }
+    Reception { received, confirmed_messages: messages, aircraft: planes.len(), positioned }
+}
+
+pub fn Reception.total(r: Reception) -> str {
+    if r.received is .Some(n) { "$n received" } else { "${r.confirmed_messages} confirmed messages" }
+}
+
+pub fn Reception.summary(r: Reception) -> str {
+    "${r.total()} · ${r.aircraft} aircraft · ${r.positioned} with position"
+}
+
+pub fn Reception.waiting(r: Reception) -> str {
+    if r.aircraft > 0 { return "Waiting for a position" }
+    if r.received is .Some(n) && n > 0 && r.confirmed_messages == 0 { return "Waiting for a second message from the same aircraft" }
+    "Listening for aircraft"
+}
+
 /// Forget an aircraft after this long without a word, in seconds.
 pub const GONE_S: f64 = 120.0
 /// A stranger must send a second message within this time to be believed.
@@ -64,11 +93,14 @@ pub struct Sky {
     maybe: Vec<(u32, f64)> = []
     /// Where the radio is, if anyone said.
     pub home: Option<(f64, f64)> = .None
+    /// Includes first sightings, even if no second message follows.
+    pub received: u64 = 0
     pub messages: u64 = 0
 }
 
 /// Takes a message that came `now` seconds after the radio started.
 pub fn Sky.hear(mut s: Sky, m: morcego.adsb.Message, now: f64) {
+    s.received += 1
     let i = s.tracks.len()
     for k in 0..s.tracks.len() { if s.tracks[k].plane.icao == m.icao { i = k } }
     if i == s.tracks.len() {
@@ -256,7 +288,7 @@ needs { morcego.radio.Radio } fails { morcego.radio.Error, E } {
         desk.now.lost_samples = morcego.radio.Radio.dropped(stream) / morcego.iq.CU8_BYTES
         if now - told >= NEWS_S {
             told = now
-            desk.fly(sky.planes(now), now, sky.messages)
+            desk.fly(sky.planes(now), now, sky.messages, sky.received)
         }
     }
 }
