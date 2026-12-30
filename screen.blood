@@ -773,9 +773,19 @@ priv fn inspector(a: morcego.app.App, mut v: ui.View<morcego.app.Msg>, plain: ui
                                     v.describe(0, "Increase ${morcego.a11y.knob_label(a, k)}")
                                 }
                             }
+                            if a.state.voice is .Some(m) {
+                                v.text("voice", "Signal ${m.signal()} · Squelch ${m.gate()} · Audio ${m.audio()}", meta)
+                                v.describe(0, morcego.a11y.voice_speech(m))
+                            } else if a.has_squelch() && !a.state.scanning && a.state.echo.is_none() {
+                                v.text("voice", "Signal — · Squelch — · Audio —", meta)
+                            }
                             v.text("stats", "${a.state.gaps} gaps · ${a.state.lost_samples} lost samples", meta)
                             let correction = a.state.calibration()
-                            if !correction.is_empty() {
+                            if a.has_squelch() && a.state.calibrated == .Some(false) {
+                                let hint = "Calibrate with 8 seconds of clear stereo FM."
+                                v.text("calibration", hint, plain)
+                                v.describe(0, "Frequency calibration. $hint")
+                            } else if !correction.is_empty() {
                                 v.text("calibration", correction, plain)
                                 v.describe(0, "Frequency calibration. $correction")
                                 if a.state.calibrated == .Some(false) { v.text("learn", "Use clear stereo FM for 8 seconds.", label_style) }
@@ -907,7 +917,7 @@ pub fn cursor(a: morcego.app.App) -> ui.PointerCursor {
 /// What the squelch tag says.
 pub fn squelch_text(db: i32) -> str { if db == 0 { "SQL OPEN" } else { "SQL $db dB" } }
 
-/// The squelch line's tag, at the right edge of the spectrum. It brightens when a voice crosses it.
+/// The squelch line's tag brightens while the gate is open.
 priv fn sql_tag(a: morcego.app.App, mut v: ui.View<morcego.app.Msg>, w: f32) {
     let db = a.stands(.Squelch)
     let loud = a.squelch_loud()

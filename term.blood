@@ -244,12 +244,17 @@ priv fn Term.status(t: Term, mut g: terminal.Grid) {
         let action = if l.looping { "LOOP" } else { "REPLAY" }
         "$action ${mh(e.station_hz)}"
     } else if a.state.scanning { "SCANNING" } else if !a.state.playing { "" } else if a.state.muted { "MUTED" }
-        else if a.state.quiet { "QUIET" } else if a.state.showing.is_some() { "FILE" } else if a.state.card.stereo { "STEREO" } else { "MONO" }
+        else if a.state.showing.is_some() { "FILE" } else if a.state.voice.is_some() { if morcego.dial.of(a.state.station_hz) is .Air { "AM" } else { "NFM" } }
+        else if a.state.quiet { "QUIET" } else if a.state.card.stereo { "STEREO" } else { "MONO" }
     if room > right + 2 {
         let end = terminal.put_str_clipped(mut g, start, 1, room - right - 1, audio, rail)
         if end + 15 + right < w && a.state.playing && !sky {
             let space = w - right - end - 4
             let line = a.state_line()
+            if a.state.voice is .Some(m) && a.typed.is_empty() && a.naming.is_none() && a.notice.is_empty() && a.trouble.is_empty() && a.state.showing.is_none() {
+                let details = "$line ${m.gate()} · Audio ${m.audio()}"
+                line = if std.text.str_width(details) <= space { details } else { "SQL ${m.gate()} · Audio ${m.audio()}" }
+            }
             let correction = a.state.calibration()
             if !correction.is_empty() && std.text.str_width(line) + 3 + correction.len() <= space { line.push(" · $correction") }
             let _ = terminal.put_str_fit(mut g, end + 2, 1, space, line, ink(k.dim, k.surface), .Right)

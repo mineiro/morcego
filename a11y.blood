@@ -187,6 +187,12 @@ pub fn ear_count(a: morcego.app.App) -> u64 {
     a.others().len() + 1
 }
 
+pub fn voice_speech(v: morcego.voice.Reading) -> str {
+    let threshold = if v.squelch_db == 0 { "" } else { ", threshold ${v.squelch_db} decibels" }
+    let audio = if v.silent() { "silent" } else { "${-v.audio_dbfs.to_i64()} decibels below full scale" }
+    "Squelch ${v.gate()}$threshold. Signal ${v.signal()} above local noise. Audio $audio."
+}
+
 /// The full status spoken on request, including calibration and Sky reception
 /// without interrupting the listener on every incoming message.
 pub fn status_speech(a: morcego.app.App) -> str {
@@ -225,6 +231,7 @@ pub fn status_speech(a: morcego.app.App) -> str {
         else if a.state.scanning { if a.state.hunting { "hunting" } else { "scanning" } }
         else if a.state.echo is .Some(e) { "replaying ${morcego.app.ago(e)}" }
         else { "playing" }
+    if a.state.voice is .Some(v) { return "$head. $activity, $ear_word. ${voice_speech(v)}$tail" }
     "$head. $activity, $db dB above the noise, $stereo, $ear_word.$tail"
 }
 

@@ -513,6 +513,22 @@ test "both plots handle small screens and long channel names on all bands" {
     }
 }
 
+test "muted voice channels show the gate and measured audio without displacing terminal hints" {
+    for w in [60u16, 120] {
+        let r = rig(w, 20, false)
+        let meter = morcego.voice.Reading { start: 0, above_noise_db: 12.3, squelch_db: 6, open: true, audio_dbfs: -17 }
+        let s = morcego.wire.State { playing: true, station_hz: 123_400_000, centre_hz: 123_100_000, muted: true, voice: .Some(meter), squelch_db: 6, tuned_by: NAME }
+        r.t.app.hear(.State { state: s.clone() })
+        r.t.paint(mut r.s.grid)
+        assert r.row(1).contains("MUTED") && r.row(1).contains("open") && r.row(1).contains("-17 dBFS")
+        assert r.row(19).contains("q quit")
+        s.voice = .Some(morcego.voice.Reading { open: false, audio_dbfs: -96, ..meter })
+        r.t.app.hear(.State { state: s })
+        assert r.send("v") && r.row(1).contains("closed") && r.row(1).contains("silent")
+        assert r.row(19).contains("p sky")
+    }
+}
+
 test "Lens and Roost report learned and pending frequency correction" {
     let r = rig(110, 36, false)
     r.t.app.state.calibrated = .Some(false)

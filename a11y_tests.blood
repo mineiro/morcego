@@ -87,6 +87,16 @@ test "status speech distinguishes calibration, decoded messages and mapped aircr
     assert report.contains("Correction: 69 parts per million.")
 }
 
+test "voice status announces the actual gate, local signal and audio before mute" {
+    let a = playing()
+    let v = morcego.voice.Reading { start: 102_400, above_noise_db: 8.7, squelch_db: 6, open: true, audio_dbfs: -17 }
+    a.hear(.State { state: morcego.wire.State { playing: true, station_hz: 123_400_000, centre_hz: 123_100_000, muted: true, voice: .Some(v) } })
+    let report = status_speech(a)
+    assert report.contains("muted") && report.contains("Squelch open, threshold 6 decibels")
+    assert report.contains("8.7 dB above local noise") && report.contains("17 decibels below full scale")
+    assert voice_speech(morcego.voice.Reading { audio_dbfs: -96, open: false, ..v }).contains("Audio silent.")
+}
+
 test "knob labels and ranges cover gain, squelch and width on FM and voices" {
     let a = playing()
     // Gain auto reads 0 with a label that says auto.
