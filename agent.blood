@@ -132,6 +132,8 @@ pub struct Report {
     pub scanning: bool = false
     /// The radio watches aircraft instead, so nothing is heard. `play` goes back.
     pub watching_planes: bool = false
+    @std.Json(omit_empty: true)
+    pub calibration: Option<str> = .None
     /// Hunting for voices in the band of the station. While `scanning` too, there is none yet.
     pub hunting: bool = false
     /// Nobody speaks on this channel now.
@@ -275,6 +277,7 @@ priv fn report(place: morcego.helper.Place, name: str) -> Report needs { Local }
     out.scanning = s.scanning
     out.hunting = s.hunting
     out.watching_planes = s.sky
+    out.calibration = some(s.calibration())
     out.quiet = s.quiet
     out.name = some(if s.card.name.is_empty() || !book.nickname(s.station_hz).is_empty() { book.name(s.station_hz) } else { s.card.name })
     out.message = some(s.card.message)

@@ -1,6 +1,13 @@
 /// A real helper and real clients over a real socket, with a fake radio.
 namespace morcego.helper
 
+test "a stored zero is a valid correction, a missing or invalid one is unknown" {
+    assert correction("0\n") == .Some(0)
+    assert correction(" -69\n") == .Some(-69)
+    assert correction("200") == .Some(200)
+    for text in ["", "?", "201", "-201"] { assert correction(text).is_none() }
+}
+
 priv fn listen(station_hz: u32) -> morcego.wire.Request { .Play { station_hz, gain_tenths: .None, deemphasis_us: .None, device: .None, muted: .None } }
 
 /// Connects once the helper is up.

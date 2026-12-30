@@ -661,7 +661,7 @@ pub layer morcego.radio.Radio.Demo(demo: view Demo): morcego.radio.Radio needs {
         for g in RADIO_GAINS { out.push(g) }
         out
     }
-    fn correct(_dev: morcego.radio.Device, _ppm: i32) {}
+    fn correct(_dev: morcego.radio.Device, _ppm: i32) -> i32 { 0 }
     fn start(_dev: morcego.radio.Device) -> morcego.radio.Stream {
         demo.since.set(std.sys.Clock.now())
         demo.sent.set(0)

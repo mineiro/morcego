@@ -155,7 +155,7 @@ pub struct Desk {
     /// The dongle's station, for when it is back.
     priv home_hz: u32 = 0
     /// How many millionths too fast the dongle's crystal runs.
-    pub ppm: i32 = 0
+    pub ppm: Option<i32> = .None
     pub quit: bool = false
     priv tuned_by: str = ""
     priv last_id: u64 = 0
@@ -209,7 +209,9 @@ pub fn Desk.state(d: Desk) -> morcego.wire.State {
     s.demo = d.demo
     if d.demo { s.missing = !d.dongle_ready() }
     s.listeners = d.listeners()
-    s.ppm = d.ppm
+    s.ppm = d.ppm ?? 0
+    if !d.demo && s.showing.is_none() { s.calibrated = .Some(d.ppm.is_some()) }
+    if !s.playing || d.demo || s.showing.is_some() { s.applied_ppm = .None }
     s.deemphasis_us = d.deemphasis_us
     s.avoided = d.avoided.clone()
     s.agent_policy = d.agent_policy.clone()
@@ -1140,6 +1142,14 @@ pub fn Desk.caught(mut d: Desk, station_hz: u32) {
     d.want = .Some(d.fitted(Want { station_hz, ..w }))
     d.prowling = false
     d.changed = true
+}
+
+/// A measurement can finish without a station or stereo change. Tell listeners
+/// immediately, even when the first result is zero.
+pub fn Desk.calibrate(mut d: Desk, ppm: i32) {
+    if d.ppm == .Some(ppm) { return }
+    d.ppm = .Some(ppm)
+    d.tell(d.clients.len())
 }
 
 /// The smoothed share of clipped samples, and whether the dongle is overloaded now. When that

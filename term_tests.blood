@@ -489,6 +489,22 @@ test "both plots handle small screens and long channel names on all bands" {
     }
 }
 
+test "Lens and Roost report learned and pending frequency correction" {
+    let r = rig(110, 36, false)
+    r.t.app.state.calibrated = .Some(false)
+    r.t.app.state.card.stereo = true
+    r.t.paint(mut r.s.grid)
+    assert r.row(1).contains("Learning from stereo FM")
+    r.t.app.state.calibrated = .Some(true)
+    r.t.app.state.ppm = 69
+    r.t.app.state.applied_ppm = .Some(0)
+    let _ = r.send("v")
+    assert r.row(1).contains("69 ppm on next retune")
+    r.t.app.state.applied_ppm = .Some(69)
+    r.t.paint(mut r.s.grid)
+    assert r.row(1).contains("Correction: 69 ppm")
+}
+
 test "Sky list keeps aircraft without positions and selects the displayed address" {
     let r = rig(120, 44, false)
     r.t.app.chart.settle((-19.59, -43.94), true)

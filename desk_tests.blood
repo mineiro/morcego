@@ -724,6 +724,29 @@ test "the sky can be the first thing asked for" {
     assert d.want.is_none()
 }
 
+test "watchers see the first FM calibration including zero and when it is applied" {
+    let d = Desk.new()
+    let id = visitor(mut d, "window")
+    tell(mut d, id, .Watch { on: true })
+    let _ = heard(mut d, id)
+    d.now = morcego.wire.State { playing: true, applied_ppm: .Some(0) }
+    assert d.state().calibrated == .Some(false)
+    d.calibrate(0)
+    let .State { state } = std.json.decode<morcego.wire.Reply>(heard(mut d, id))? else { assert false; return }
+    assert state.calibrated == .Some(true) && state.calibration() == "Correction: 0 ppm"
+    d.calibrate(0)
+    assert heard(mut d, id).is_empty()
+    d.calibrate(69)
+    assert d.state().calibration() == "69 ppm on next retune"
+    d.now.applied_ppm = .Some(69)
+    assert d.state().calibration() == "Correction: 69 ppm"
+    d.demo = true
+    assert d.state().calibration().is_empty() && d.state().calibrated.is_none()
+    d.demo = false
+    d.now.showing = .Some(morcego.wire.Showing { reel: reel(), seconds: 1.0 })
+    assert d.state().calibration().is_empty() && d.state().applied_ppm.is_none()
+}
+
 test "overload crosses tell watchers once, while the middle of the hysteresis stays quiet" {
     let d = Desk.new()
     let a = visitor(mut d, "w")

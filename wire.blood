@@ -221,6 +221,11 @@ pub struct State {
     pub lost_samples: u64 = 0
     /// How many millionths too fast the dongle's crystal runs, going by the FM stations heard.
     pub ppm: i32 = 0
+    /// A measured zero is different from a dongle that has never heard stereo FM.
+    /// Absent on older helpers and when playing a simulation or recording.
+    pub calibrated: Option<bool> = .None
+    /// Correction in use on the current live capture. `ppm` may be newer.
+    pub applied_ppm: Option<i32> = .None
     /// The smoothed share of samples clipped now, from 0 to 1. Only live blocks at the station
     /// count, not retune-in-flight, scan or hunt blocks.
     pub clipped: f64 = 0.0
@@ -237,6 +242,16 @@ pub struct State {
 
 /// Replaying a moment is audible even when the live output was muted.
 pub fn State.silenced(s: State) -> bool { s.muted && s.echo.is_none() }
+
+pub fn State.calibration(s: State) -> str {
+    if !s.playing || s.demo || s.showing.is_some() { return "" }
+    let .Some(known) = s.calibrated else { return "" }
+    if !known {
+        return if !s.sky && !s.scanning && s.card.stereo { "Learning from stereo FM" } else { "Calibrate with stereo FM" }
+    }
+    if s.applied_ppm != .Some(s.ppm) { return "${s.ppm} ppm on next retune" }
+    "Correction: ${s.ppm} ppm"
+}
 
 @derive(Eq, Show, std.Json)
 @std.Json(tag: "is", rename_all: "snake_case")

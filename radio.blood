@@ -70,9 +70,8 @@ pub service Radio {
     fn set_gain(dev: Device, want: Gain) -> Gain fails { Error };
     /// The gains it has, in tenths of a dB.
     fn gains(_dev: Device) -> Vec<i32> { [] }
-    /// Makes up for a crystal that runs this many millionths too fast. Takes effect at the next `tune`
-    /// or `configure`.
-    fn correct(_dev: Device, _ppm: i32) {}
+    /// Return the correction accepted by the driver for the next tune or configure.
+    fn correct(_dev: Device, _ppm: i32) -> i32 { 0 }
     /// Starts receiving interleaved cu8 samples.
     fn start(dev: Device) -> Stream from {} fails { Error };
     /// Moves waiting bytes into `into`, whose length must be even, and returns how many. Waits a

@@ -66,7 +66,7 @@ priv linear struct Hub {
     place: Place
     /// Where the dongle's mistake is remembered, and what is written there.
     memory: str
-    ppm: i32
+    ppm: Option<i32>
     /// The same for the knobs.
     drawer: str
     kept: Vec<morcego.knobs.Kept>
@@ -205,11 +205,11 @@ priv fn Hub.wind(mut h: Hub, mut desk: morcego.desk.Desk) needs { morcego.radio.
             let _shown: Option<()> = try morcego.dock.reveal(show)
         }
     }
-    if !desk.demo && desk.ppm != h.ppm {
+    if !desk.demo && desk.ppm != h.ppm && desk.ppm is .Some(ppm) {
         h.ppm = desk.ppm
         let memory = h.memory.clone()
         // If this fails, it is measured again next time.
-        let _kept: Option<()> = try std.sys.write_text(memory, "${desk.ppm}\n")
+        let _kept: Option<()> = try std.sys.Fs.write_atomic(memory, std.bytes.of_str("$ppm\n"))
     }
     if !desk.demo && desk.kept != h.kept {
         h.kept = desk.kept.clone()
@@ -274,6 +274,11 @@ needs { morcego.radio.RtlSys, morcego.radio.Radio, morcego.raw.DiskSys, morcego.
     }
 }
 
+priv fn correction(text: str) -> Option<i32> {
+    let parsed: Option<i64> = try std.num.parse_i64(text.trim())
+    if parsed is .Some(n) && n >= -200 && n <= 200 { .Some(n.to_i32()) } else { .None }
+}
+
 /// Runs the helper until it is asked to quit or nobody has been connected for a while. Returns at
 /// once if another one is already running.
 pub fn run(place: Place, linger_ns: u64 = LINGER_NS)
@@ -287,12 +292,10 @@ needs { morcego.radio.RtlSys, morcego.radio.Radio, morcego.raw.DiskSys, morcego.
     defer std.sys.Fs.Lock.release(move lock)
     if std.sys.Fs.exists(place.socket())? { std.sys.Fs.remove(place.socket())? }
     let known: Option<str> = try std.sys.Fs.read_text(place.crystal())
-    let parsed: Option<i64> = try std.num.parse_i64((known ?? "").trim())
-    let ppm = std.num.clamp(parsed ?? 0, -200, 200).to_i32()
     let desk = morcego.desk.Desk.new()
     desk.agent_policy = place.policy()
     desk.deemphasis_us = morcego.seat.prefs_read(place).deemphasis_us
-    desk.ppm = ppm
+    desk.ppm = correction(known ?? "")
     let left: Option<str> = try std.sys.Fs.read_text(place.knobs())
     desk.kept = try { std.json.decode<Vec<morcego.knobs.Kept>>(left ?? "[]")? } catch { std.json.Bad { .. } => [] }
     let hub = Hub.open(place, desk)?

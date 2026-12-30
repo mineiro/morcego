@@ -228,11 +228,11 @@ needs { morcego.radio.Radio } fails { morcego.radio.Error, E } {
     desk.swap = false
     let dev = morcego.radio.Radio.open(first.device)?
     defer morcego.radio.Radio.close(move dev)
-    morcego.radio.Radio.correct(dev, desk.ppm)
+    let trim = morcego.radio.Radio.correct(dev, desk.ppm ?? 0)
     let tuned = morcego.radio.Radio.configure(dev, morcego.radio.Settings { freq_hz: morcego.adsb.FREQ_HZ, rate_hz: morcego.adsb.RATE, gain: GAIN })?
     let stream = morcego.radio.Radio.start(dev)?
     defer morcego.radio.Radio.stop(move stream)
-    desk.now = morcego.wire.State { sky: true }
+    desk.now = morcego.wire.State { sky: true, applied_ppm: .Some(trim) }
     desk.applied(first.station_hz, tuned.freq_hz, tuned.gain, first.muted)
 
     let bytes: Vec<u8> = Vec.filled(BLOCK_BYTES, 0)

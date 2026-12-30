@@ -245,7 +245,11 @@ priv fn Term.status(t: Term, mut g: terminal.Grid) {
     if room > right + 2 {
         let end = terminal.put_str_clipped(mut g, start, 1, room - right - 1, audio, rail)
         if end + 15 + right < w && a.state.playing && !sky {
-            let _ = terminal.put_str_fit(mut g, end + 2, 1, w - right - end - 4, a.state_line(), ink(k.dim, k.surface), .Right)
+            let space = w - right - end - 4
+            let line = a.state_line()
+            let correction = a.state.calibration()
+            if !correction.is_empty() && std.text.str_width(line) + 3 + correction.len() <= space { line.push(" · $correction") }
+            let _ = terminal.put_str_fit(mut g, end + 2, 1, space, line, ink(k.dim, k.surface), .Right)
         }
     }
     if h < 4 { return }

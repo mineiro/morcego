@@ -769,6 +769,12 @@ priv fn inspector(a: morcego.app.App, mut v: ui.View<morcego.app.Msg>, plain: ui
                                 }
                             }
                             v.text("stats", "${a.state.gaps} gaps · ${a.state.lost_samples} lost samples", meta)
+                            let correction = a.state.calibration()
+                            if !correction.is_empty() {
+                                v.text("calibration", correction, plain)
+                                v.describe(0, "Frequency calibration. $correction")
+                                if a.state.calibrated == .Some(false) { v.text("learn", "Use clear stereo FM for 8 seconds.", label_style) }
+                            }
                             v.button_box("pause", if a.paused_fall { "Resume Waterfall" } else { "Pause Waterfall" }, .Fill, .Fixed(32.0), button, .PauseFall)
                             toggle(mut v, a, .PauseWaterfall)
                             v.button_box("sweep", "Echo Sweep", .Fill, .Fixed(32.0), button, .Echo)

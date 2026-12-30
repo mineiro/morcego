@@ -621,6 +621,8 @@ pub fn status(json: bool) needs { Local } fails { Invalid, morcego.client.Error,
         let what = if s.sky { "Watching the sky, on 1090 MHz" } else if s.showing is .Some(x) { "Playing ${x.reel.name()}, ${describe(s)}" } else if s.hunting && s.scanning { "Hunting for voices" } else { "Playing ${describe(s)}" }
         let source = if s.demo { "Demo Air · " } else { "" }
         std.sys.Stdio.write_out("$source$what, chosen by ${s.tuned_by}. ${s.listeners} listening.\n")?
+        let correction = s.calibration()
+        if !correction.is_empty() { std.sys.Stdio.write_out("$correction.\n")? }
     } else {
         std.sys.Stdio.write_out("Nothing is playing.\n")?
     }

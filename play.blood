@@ -342,8 +342,7 @@ fails { morcego.fm.Error, morcego.spectrum.Error, morcego.radio.Error, morcego.s
     let demo = desk.demo
     let dev = morcego.radio.Radio.open(on.device)?
     defer morcego.radio.Radio.close(move dev)
-    let trim = desk.ppm
-    morcego.radio.Radio.correct(dev, trim)
+    let trim = morcego.radio.Radio.correct(dev, desk.ppm ?? 0)
     let tuned = morcego.radio.Radio.configure(dev, morcego.radio.Settings { freq_hz: on.station_hz - OFFSET_HZ, rate_hz: RATE, gain: on.gain })?
     // Where the dongle is, and where it belongs for this station. They differ during a scan.
     let at = tuned.freq_hz
@@ -356,7 +355,7 @@ fails { morcego.fm.Error, morcego.spectrum.Error, morcego.radio.Error, morcego.s
     defer morcego.speaker.Speaker.close(move out)
     let stream = morcego.radio.Radio.start(dev)?
     defer morcego.radio.Radio.stop(move stream)
-    desk.now = morcego.wire.State {}
+    desk.now = morcego.wire.State { applied_ppm: .Some(trim) }
     if desk.reel is .Some(r) { desk.now.showing = .Some(morcego.wire.Showing { reel: r.clone(), seconds: 0.0 }) }
     desk.now.gains = morcego.radio.Radio.gains(dev)
     desk.applied(on.station_hz, centre, gain, on.muted)
@@ -462,9 +461,9 @@ fails { morcego.fm.Error, morcego.spectrum.Error, morcego.radio.Error, morcego.s
             if goal != at {
                 // It is of one place.
                 desk.can.stop(past)
-                if desk.ppm != trim {
-                    trim = desk.ppm
-                    morcego.radio.Radio.correct(dev, trim)
+                if desk.ppm is .Some(ppm) && ppm != trim {
+                    trim = morcego.radio.Radio.correct(dev, ppm)
+                    desk.now.applied_ppm = .Some(trim)
                 }
                 at = morcego.radio.Radio.tune(dev, goal)?
                 stale = STALE_BYTES
@@ -579,7 +578,10 @@ fails { morcego.fm.Error, morcego.spectrum.Error, morcego.radio.Error, morcego.s
             let others: Vec<morcego.wire.Ear> = []
             for e in ears { others.push(morcego.wire.Ear { station_hz: e.station_hz, quiet: !e.rx.open(), card: e.rx.card() }) }
             desk.hear(!rx.open(), rx.card(), others)
-            if !canned && !demo && rx.astray() is .Some(off) { desk.ppm = crystal(desk.ppm, trim.to_f64() - off / on.station_hz.to_f64() * 1.0e6) }
+            if !canned && !demo && rx.astray() is .Some(off) {
+                let ppm = trim.to_f64() - off / on.station_hz.to_f64() * 1.0e6
+                if ppm.abs() <= WORST_PPM { desk.calibrate(crystal(desk.ppm ?? 0, ppm)) }
+            }
             if hunting {
                 stayed += n
                 silent = if rx.open() { 0 } else { silent + n }
