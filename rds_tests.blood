@@ -64,6 +64,7 @@ test "noise alone says nothing" {
         d.push(((seed >> 40) & 0xFFFF).to_f64() / 32_768.0 - 1.0, ((seed >> 20) & 0xFFFF).to_f64() / 32_768.0 - 1.0, (i.to_f64() * 0.07421875).fract())
     }
     assert d.words.name() == "" && d.words.message() == ""
+    assert d.progress().is_none()
 }
 
 /// Sends a piece a few times, as stations do.
@@ -74,6 +75,113 @@ priv fn text(mut w: Words, s: str, side: bool) {
     while i < s.len() {
         w.line(side, i, [s.byte(i), s.byte(i + 1), s.byte(i + 2), s.byte(i + 3)], 64)
         i += 4
+    }
+}
+
+test "static names survive missing and reordered groups, with real block checks" {
+    let d = Decoder.new()
+    let all: Vec<[u32; 4]> = []
+    for pass in 0..15u64 {
+        let groups = name_groups("CULTURA ")
+        for i in [2u64, 0, 3, 1] {
+            let g = groups[i]
+            // A different damaged D block each pass. Never a complete ordered name.
+            if pass % 4 == i { g[3] = g[3] ^ 1 }
+            all.push(g)
+        }
+    }
+    send(mut d, all, 1.2, 0.004)
+    assert d.words.name() == "CULTURA"
+    assert d.progress() is .Some(p) && p.good >= 80 && p.good < 100 && p.pairs == 4
+}
+
+test "every pair needs independent confirmation, and a short-lived slogan stays out" {
+    let w = Words.new()
+    say(mut w, "ALL HITS", 10)
+    assert w.name() == ""
+    for _ in 0..30 {
+        for i in 0..3u64 { w.piece(i, "CULTURA ".byte(2*i), "CULTURA ".byte(2*i+1)) }
+    }
+    w.piece(3, 65, 32)
+    assert w.name() == ""
+    say(mut w, "CULTURA ", 12)
+    assert w.name() == "CULTURA"
+}
+
+test "a recurring station label can take turns with a slogan" {
+    let w = Words.new()
+    say(mut w, "LOCAL FM")
+    say(mut w, "ALL HITS")
+    assert w.name() == ""
+    say(mut w, "LOCAL FM")
+    assert w.name() == "LOCAL FM" && w.message().contains("ALL HITS")
+    let song = Words.new()
+    for p in ["ON AIR  ", "ALL HITS", "ON AIR  "] { say(mut song, p) }
+    assert song.name() == ""
+}
+
+test "a name split across two fields reads in either order and leaves RadioText alone" {
+    for suffix_first in [false, true] {
+        let w = Words.new()
+        text(mut w, "BOM DIA\r", false)
+        for i in 0..3 {
+            say(mut w, if (i % 2 == 0) == suffix_first { "A FM    " } else { "MARAVILH" }, 7)
+            if i < 2 { assert w.name().is_empty() }
+        }
+        assert w.name() == "MARAVILHA FM" && w.message() == "BOM DIA"
+        say(mut w, "MARAVILH", 14)
+        assert w.name() == "MARAVILHA FM"
+    }
+    let w = Words.new()
+    for p in ["ALL HITS", "POP FM  ", "ALL HITS"] { say(mut w, p) }
+    assert w.name() == "POP FM" && w.message().contains("ALL HITS")
+}
+
+test "one contradictory identifier or a short slogan cannot displace a confirmed name" {
+    let d = Decoder.new()
+    let all: Vec<[u32; 4]> = []
+    for _ in 0..15 { for g in name_groups("LOCAL FM") { all.push(g) } }
+    let changed = group(0x0C00, 0, pair("NEWS FM ", 0))
+    changed[0] = block(0xA123, 0)
+    changed[2] = block(0xCBA5, 4)
+    all.push(changed)
+    for _ in 0..6 { for g in name_groups("ALL HITS") { all.push(g) } }
+    send(mut d, all, 0.0, 0.0)
+    assert d.words.name() == "LOCAL FM"
+}
+
+test "a new programme identifier cannot borrow pairs or text from the old one" {
+    let d = Decoder.new()
+    let all: Vec<[u32; 4]> = []
+    for _ in 0..15 { for g in name_groups("LOCAL FM") { all.push(g) } }
+    all.push(group(0x2400, pair("HI\r ", 0), pair("HI\r ", 2)))
+    for _ in 0..15 {
+        for g in name_groups("NEWS FM ") {
+            if g[1] >> 10 & 3 == 2 { continue }
+            let other = g
+            other[0] = block(0xA126, 0)
+            all.push(other)
+        }
+    }
+    send(mut d, all, 0.0, 0.0)
+    assert d.words.name() == "" && d.words.message() == ""
+    assert d.progress() is .Some(p) && p.pairs == 3
+}
+
+test "only a matching C prime can stand in for the programme identifier on 0B" {
+    for which in [2u64, 4] {
+        let d = Decoder.new()
+        let all: Vec<[u32; 4]> = []
+        for _ in 0..15 {
+            for i in 0..4u64 {
+                let g = group(0x0C00 | i.to_u32(), 0, pair("CULTURA ", i * 2))
+                g[0] = g[0] ^ 1
+                g[2] = block(0xCBA5, which)
+                all.push(g)
+            }
+        }
+        send(mut d, all, 0.0, 0.0)
+        assert d.words.name() == (if which == 4 { "CULTURA" } else { "" })
     }
 }
 

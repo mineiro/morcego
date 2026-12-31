@@ -1,5 +1,14 @@
 namespace morcego.wire
 
+test "RDS quality and a second station's name are optional for older readers and helpers" {
+    let s = std.json.decode<State>(r#"{"playing":true,"card":{"stereo":true,"name":"ONE","message":""}}"#)?
+    assert s.card.rds.is_none() && s.identifying.is_none()
+    assert !encode(s).contains("identifying") && !encode(s).contains("\"rds\"")
+    s.card.rds = .Some(morcego.rds.Progress { good: 93, pairs: 4 })
+    s.identifying = .Some(Identification { hz: 94_500_000, name: "TWO" })
+    assert std.json.decode<State>(encode(s))? == s
+}
+
 test "older hunts are shared and lack progress; sweep statistics travel only when present" {
     let req = std.json.decode<Request>(r#"{"do":"hunt","on":true}"#)?
     assert req == .Hunt { on: true, until_disconnect: false }

@@ -146,6 +146,16 @@ pub struct Card {
     pub name: str = ""
     /// Often the song.
     pub message: str = ""
+    @std.Json(omit_empty: true)
+    pub rds: Option<morcego.rds.Progress> = .None
+}
+
+/// A silent check after a scan. This station is never part of the mix.
+@derive(Eq, Show, std.Json)
+pub struct Identification {
+    pub hz: u32
+    pub name: str = ""
+    pub rds: Option<morcego.rds.Progress> = .None
 }
 
 /// A station that stays, whatever else is played.
@@ -206,6 +216,8 @@ pub struct State {
     pub card: Card = Card {}
     /// The stations that stay, in creation order. The one the radio is on can be among them.
     pub ears: Vec<Ear> = []
+    @std.Json(omit_empty: true)
+    pub identifying: Option<Identification> = .None
     /// Channels the hunt leaves alone, lowest first. Shown whenever it is not empty.
     pub avoided: Vec<u32> = []
     /// Agent access: `copilot`, `ask` per action, or read-only `observe`.

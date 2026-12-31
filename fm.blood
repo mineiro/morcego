@@ -320,6 +320,8 @@ pub fn Receiver.astray(r: Receiver) -> Option<f64> {
 /// The station's name, and what it has to say. Both are empty until they are known.
 pub fn Receiver.words(r: Receiver) -> (str, str) { (r.rds.words.name(), r.rds.words.message()) }
 
+pub fn Receiver.progress(r: Receiver) -> Option<morcego.rds.Progress> { r.rds.progress() }
+
 /// Takes the next samples, in blocks of any size, and appends the audio they complete to `out`, left
 /// and right by turns.
 pub fn Receiver.push(mut r: Receiver, re: [f32], im: [f32], mut out: Vec<f32>) {

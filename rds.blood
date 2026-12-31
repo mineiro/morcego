@@ -38,7 +38,24 @@ pub struct Decoder {
     priv next: u64 = 0
     priv misses: u64 = 0
     priv blocks: Vec<Option<u32>>
+    priv repeated_pi: bool = false
+    priv programme: Option<u32> = .None
+    priv checked: u32 = 0
+    priv good: u32 = 0
+    priv quality: u32 = 0
     pub words: Words = Words.new()
+}
+
+/// Fraction of blocks that passed their check in the last 32, and how
+/// many of the four pairs of letters have been heard at least twice.
+@derive(Copy, Eq, Show, std.Json)
+pub struct Progress { pub good: u32, pub pairs: u32 }
+
+pub fn Decoder.progress(d: Decoder) -> Option<Progress> {
+    if !d.synced || d.quality == 0 || d.programme.is_none() { return .None }
+    let pairs: u32 = 0
+    for count in d.words.counts { if count >= 2 { pairs += 1 } }
+    .Some(Progress { good: d.quality, pairs })
 }
 
 pub fn Decoder.new() -> Decoder {
@@ -122,6 +139,14 @@ priv fn Decoder.bit(mut d: Decoder, bit: bool) {
     d.left = 26
     let left = check(d.word)
     let good = left == MARKS[d.next] || (d.next == 2 && left == MARKS[4])
+    d.checked += 1
+    if good { d.good += 1 }
+    if d.checked == 32 {
+        d.quality = d.good * 100 / d.checked
+        d.checked = 0
+        d.good = 0
+    }
+    if d.next == 2 { d.repeated_pi = left == MARKS[4] }
     d.blocks[d.next] = if good { .Some(d.word >> 10) } else { .None }
     d.misses = if good { d.misses - std.num.min(d.misses, 1) } else { d.misses + 1 }
     if d.next == 3 {
@@ -132,15 +157,28 @@ priv fn Decoder.bit(mut d: Decoder, bit: bool) {
     if d.misses > PATIENCE {
         d.synced = false
         d.spotted_at = 0
+        d.checked = 0
+        d.good = 0
+        d.quality = 0
     }
 }
 
 priv fn Decoder.group(mut d: Decoder) {
     let .Some(b) = d.blocks[1] else { return }
     let kind = b >> 11
+    // Programme identification is repeated in C' on version B groups.
+    // Never assemble a name from two stations on the same frequency.
+    let second: Option<u32> = if kind & 1 == 1 && d.repeated_pi { d.blocks[2] } else { .None }
+    if second.is_some() && d.blocks[0].is_some() && second != d.blocks[0] { return }
+    let pi = if d.blocks[0].is_none() { second } else { d.blocks[0] }
+    if pi.is_none() { return }
+    if d.programme != pi {
+        d.programme = pi
+        d.words = Words.new()
+    }
     // 0A and 0B carry the name, 2A and 2B the text.
     if kind == 0 || kind == 1 {
-        if d.blocks[3] is .Some(w) { d.words.piece((b & 3).to_u64(), (w >> 8).to_u8(), (w & 0xFF).to_u8()) }
+        if d.blocks[3] is .Some(w) { d.words.piece((b & 3).to_u64(), (w >> 8).to_u8(), (w & 0xFF).to_u8(), d.bits) }
     } else if kind == 4 {
         if d.blocks[2] is .Some(v) && d.blocks[3] is .Some(w) {
             d.words.line((b >> 4) & 1 == 1, (b & 15).to_u64() * 4, [(v >> 8).to_u8(), (v & 0xFF).to_u8(), (w >> 8).to_u8(), (w & 0xFF).to_u8()], 64)
@@ -152,22 +190,23 @@ priv fn Decoder.group(mut d: Decoder) {
 
 /// Pieces to remember while waiting for a message to come round again.
 priv const MOST_PIECES: u64 = 16
-/// Times the same name has to arrive before it is believed to be the only one, about 10 seconds. A
-/// piece of a message can stay for 4.
-priv const SURE: u64 = 24
+/// A scrolling message can sit still for four seconds. Count time on
+/// the air, including other groups and the ones that failed their checks.
+priv const STILL_BITS: u64 = 4_750
 
 /// Makes sense of what arrives. There are 8 letters for a name, but many stations run a message
 /// through them, a piece at a time, and put the name elsewhere.
 pub struct Words {
     priv draft: Vec<u8>
-    /// How many quarters of the draft are in, or 0 to wait for the first.
-    priv quarters: u64 = 0
-    priv last: str = ""
-    priv times: u64 = 0
+    priv counts: [u32; 4] = [0, 0, 0, 0]
+    priv since: u64 = 0
+    priv stable: str = ""
     /// The pieces of the message, in order.
     priv pieces: Vec<str> = []
     /// They have come round, so there are no more.
     priv round: bool = false
+    /// The two alternating fields form a single long station name.
+    priv joined: bool = false
     /// The first piece is known to be the first. It isn't after joining in the middle.
     priv whole: bool = false
     priv text_draft: Vec<u8>
@@ -178,20 +217,40 @@ pub struct Words {
 
 pub fn Words.new() -> Words { Words { draft: Vec.filled(8, 32), text_draft: Vec.filled(64, 32), text_in: Vec.filled(64, false) } }
 
-/// Two of the eight letters.
-pub fn Words.piece(mut w: Words, at: u64, a: u8, b: u8) {
-    if at == 0 { w.quarters = 0 }
-    if at != w.quarters { w.quarters = 0; return }
+/// A lost pair can arrive on a later pass, in any order. A changed pair
+/// starts a new draft: all four have to be confirmed again.
+pub fn Words.piece(mut w: Words, at: u64, a: u8, b: u8, bits: u64 = 0) {
+    if at >= 4 { return }
+    if w.counts[at] != 0 && (w.draft[at * 2] != a || w.draft[at * 2 + 1] != b) {
+        w.counts = [0, 0, 0, 0]
+    }
+    if w.counts == [0, 0, 0, 0] { w.since = bits }
     w.draft[at * 2] = a
     w.draft[at * 2 + 1] = b
-    w.quarters += 1
-    if w.quarters < 4 { return }
-    w.quarters = 0
-    let now = spell(w.draft)
-    w.times = if now == w.last { w.times + 1 } else { 1 }
-    w.last = now.clone()
-    // The first of its kind may be half of one and half of the next.
-    if w.times == 2 && !now.is_empty() { w.arrive(now) }
+    w.counts[at] = std.num.min(w.counts[at] + 1, 12)
+    let least = w.counts[at]
+    for n in w.counts { least = std.num.min(least, n) }
+    if least == 2 && w.counts[at] == 2 {
+        let now = spell(w.draft)
+        if !now.is_empty() {
+            w.arrive(now)
+            if w.round && !w.joined && w.pieces.len() == 2 {
+                for i in 0..2u64 {
+                    let first = w.pieces[i]
+                    let last = w.pieces[1 - i]
+                    if split_label(first, last) {
+                        w.stable = "$first$last"
+                        w.joined = true
+                    }
+                }
+            }
+        }
+    }
+    // Twelve copies take over four seconds even with no other traffic.
+    if !w.joined && least >= 4 && (least >= 12 || bits >= w.since + STILL_BITS) {
+        let now = spell(w.draft)
+        if !now.is_empty() && !dial(now) { w.stable = now }
+    }
 }
 
 priv fn Words.arrive(mut w: Words, now: str) {
@@ -201,6 +260,7 @@ priv fn Words.arrive(mut w: Words, now: str) {
         // Something new after a message that kept going round is the start of the next.
         w.pieces = [now.clone()]
         w.round = false
+        w.joined = false
         w.whole = true
         return
     }
@@ -248,15 +308,48 @@ priv fn dial(s: str) -> bool {
 }
 
 /// Whether the pieces are a message, and not a name that may take turns with the frequency.
-priv fn Words.running(w: Words) -> bool { w.pieces.len() > 1 && !(w.pieces.len() <= 3 && w.pieces.any({ p => dial(p) })) }
+priv fn Words.running(w: Words) -> bool { !w.joined && w.pieces.len() > 1 && !(w.pieces.len() <= 3 && w.pieces.any({ p => dial(p) })) }
+
+priv fn letters(s: str) -> u64 {
+    let n: u64 = 0
+    for c in s.chars() {
+        if !((c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c >= 192) { return 0 }
+        n += 1
+    }
+    n
+}
+
+/// Some broadcasters run out of space mid-word. Join only a full field
+/// of letters followed by a short continuation ending in " FM". A
+/// complete label alternating with a slogan should stand on its own.
+priv fn split_label(first: str, last: str) -> bool {
+    if !last.upper().ends_with(" FM") || letters(first) != 8 { return false }
+    let tail = letters(last[..last.len() - 3])
+    tail > 0 && tail <= 3
+}
+
+priv fn station_label(s: str) -> bool {
+    let up = s.upper()
+    up.starts_with("RADIO ") || up.starts_with("RÁDIO ") || up.starts_with("FM ") || up.ends_with(" FM")
+}
 
 /// The station's name, or nothing until it is clear.
 pub fn Words.name(w: Words) -> str {
+    if !w.stable.is_empty() { return w.stable.clone() }
     if w.running() {
-        let up = w.text.upper()
-        return if w.text.len() <= 20 && (up.contains("FM") || up.contains("RADIO") || up.contains("RÁDIO")) { w.text.clone() } else { "" }
+        if w.text.len() <= 20 && station_label(w.text) { return w.text.clone() }
+        // A repeated label among slogans, with no competing station name.
+        if w.round {
+            let label = ""
+            for p in w.pieces {
+                if !station_label(p) || dial(p) { continue }
+                if !label.is_empty() && label != p { return "" }
+                label = p.clone()
+            }
+            return label
+        }
+        return ""
     }
-    if w.pieces.len() == 1 { return if w.times >= SURE { w.pieces[0].clone() } else { "" } }
     if !w.round { return "" }
     let out = ""
     for p in w.pieces {

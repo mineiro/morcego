@@ -42,7 +42,7 @@ pub fn Receiver.push(mut r: Receiver, re: [f32], im: [f32], mut out: Vec<f32>) {
 pub fn Receiver.card(r: Receiver) -> morcego.wire.Card {
     if r.fm.is_empty() { return morcego.wire.Card {} }
     let (name, message) = r.fm[0].words()
-    morcego.wire.Card { stereo: r.fm[0].stereo(), name, message }
+    morcego.wire.Card { stereo: r.fm[0].stereo(), name, message, rds: r.fm[0].progress() }
 }
 
 /// Takes over from `old`. Voices come 50 ms at a time, and without this every change of
