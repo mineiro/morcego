@@ -7,6 +7,7 @@ pub extern service DockSys {
     priv fn undo(text: [u8]) = "morcego_dock_undo";
     /// Once a window is open.
     pub fn open() = "morcego_dock_open";
+    pub fn restore_frame(host: u64) = "morcego_dock_restore_frame";
     pub fn window_log(host: u64, directory: [u8]) = "morcego_window_log";
     pub fn gestures(host: u64) = "morcego_gestures";
     pub fn grabbing(host: u64, down: i32) = "morcego_grabbing";

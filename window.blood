@@ -301,6 +301,7 @@ pub fn run(place: morcego.helper.Place, o: Options) needs { Local, morcego.speak
     if !sh.is_open() { fail .NoWindow }
     defer sh.close()
     morcego.dock.DockSys.open()
+    if !o.compact && o.screenshot.is_none() { morcego.dock.DockSys.restore_frame(sh.host_handle()) }
     morcego.dock.DockSys.window_log(sh.host_handle(), std.bytes.of_str(place.dir))
     morcego.dock.DockSys.gestures(sh.host_handle())
     defer morcego.dock.DockSys.gestures(0)

@@ -8,6 +8,17 @@
 #include "login_macos.h"
 #include "window_log_macos.h"
 
+extern void *blood_mac_nswindow(uint64_t host);
+
+// AppKit restores the receiver once, taking the available screens into
+// account. Leave later moves and resizes to the user and window manager.
+void morcego_dock_restore_frame(uint64_t host) {
+    @autoreleasepool {
+        NSWindow *window = (__bridge NSWindow *)blood_mac_nswindow(host);
+        [window setFrameAutosaveName:@"Morcego Receiver"];
+    }
+}
+
 // The command IDs shared with dock.blood. Keep them in step.
 enum {
     MorcegoCmdNone = 0,

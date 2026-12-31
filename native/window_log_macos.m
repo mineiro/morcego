@@ -26,9 +26,10 @@ extern void *blood_mac_nswindow(uint64_t host);
     NSWindow *w = self.receiver;
     if (!self.file || !w) return;
     NSString *line = [NSString stringWithFormat:
-        @"+%.3f %@ frame=%@ visible=%@ scale=%.1f zoomed=%d fullscreen=%d live=%d key=%d\n",
+        @"+%.3f %@ frame=%@ content=%@ visible=%@ scale=%.1f zoomed=%d fullscreen=%d live=%d key=%d\n",
         NSProcessInfo.processInfo.systemUptime - self.start, event,
-        NSStringFromRect(w.frame), NSStringFromRect(w.screen.visibleFrame), w.backingScaleFactor,
+        NSStringFromRect(w.frame), NSStringFromSize(w.contentView.bounds.size),
+        NSStringFromRect(w.screen.visibleFrame), w.backingScaleFactor,
         w.zoomed, !!(w.styleMask & NSWindowStyleMaskFullScreen), w.inLiveResize, w.keyWindow];
     NSData *data = [line dataUsingEncoding:NSUTF8StringEncoding];
     if (self.size + data.length > 1024 * 1024) {
@@ -64,6 +65,8 @@ extern void *blood_mac_nswindow(uint64_t host);
     self.file = [[NSFileHandle alloc] initWithFileDescriptor:fd closeOnDealloc:YES];
     self.size = info.st_size;
     self.start = NSProcessInfo.processInfo.systemUptime;
+    [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(changed:)
+        name:NSApplicationDidChangeScreenParametersNotification object:NSApp];
     for (NSString *name in @[NSWindowDidMoveNotification, NSWindowDidResizeNotification,
             NSWindowWillStartLiveResizeNotification, NSWindowDidEndLiveResizeNotification,
             NSWindowDidChangeScreenNotification, NSWindowDidChangeBackingPropertiesNotification,

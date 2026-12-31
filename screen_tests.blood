@@ -1571,6 +1571,29 @@ test "sideways scrolling on history only scrubs an active replay and releases at
     assert !r.pane.app.echo_latched && r.pane.app.outbox[2] is .Live
 }
 
+test "band changes respect compact, tiled, restored and near-maximized window sizes" {
+    for day in [true, false] {
+        let r = playing()
+        r.pane.app.prefs.hide_sidebar = false
+        r.pane.app.inspector = true
+        r.pane.app.dress(day, .None)
+        for (w, h) in [(1438.0f32, 875.0f32), (720.0, 875.0), (640.0, 480.0), (1180.0, 760.0), (1712.0, 1080.0)] {
+            r.pane.app.layout = layout(h)
+            r.pane.art.fall_h = budget(h) - r.pane.app.layout.spec_h
+            r.input(.Resize { width: w, height: h })
+            for hz in [121_500_000u32, 462_562_500, 88_900_000] {
+                ui.dispatch_with(mut r.scene, mut r.pane, .Tune { hz: hz.to_f64() }, draw, on)
+                r.confirm(hz, hz - 300_000, true)
+                assert r.scene.slab.v.vw == w && r.scene.slab.v.vh == h
+                let .Some(stage) = r.scene.rect_of(ui.key("frame").child("root").child("stage")) else { assert false; return }
+                assert stage.x == sidebar_width(r.pane.app, w) && stage.w == stage_width(r.pane.app, w)
+                assert stage.y == HEAD_H && stage.y + stage.h <= h && r.pane.app.inspector
+                assert r.pane.app.station_hz == hz
+            }
+        }
+    }
+}
+
 test "sidebar and docked inspector leave every receiver hit in local coordinates" {
     for inspect in [false, true] {
         let r = receiver(1180.0, 760.0, inspect)

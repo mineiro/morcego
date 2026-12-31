@@ -7,6 +7,7 @@
 
 #define CHECK(c) do { if (!(c)) { fprintf(stderr, "dialog check failed at line %d: %s\n", __LINE__, #c); exit(1); } } while (0)
 extern int32_t morcego_dock_cmd(void);
+extern void morcego_dock_restore_frame(uint64_t host);
 extern void morcego_dock_scope(int32_t, int32_t, int32_t);
 extern void morcego_dock_sync(int32_t, int32_t, int32_t, int32_t, int32_t, int32_t, int32_t, int32_t, int32_t,
                               int32_t, int32_t, int32_t, int32_t, int32_t, int32_t, int32_t, int32_t, int32_t, int32_t);
@@ -95,6 +96,32 @@ static void closeKey(NSWindow *window) {
     CHECK(!morcego_dock_cmd());
 }
 
+static void checkReceiverFrame(void) {
+    NSRect before = receiver.frame;
+    NSRect visible = receiver.screen.visibleFrame;
+    NSRect inset = NSIntegralRect(NSInsetRect(visible, 8, 8));
+    [receiver setFrame:inset display:YES];
+    NSRect saved = receiver.frame;
+    [receiver saveFrameUsingName:@"Morcego Receiver"];
+    [receiver setFrame:before display:YES];
+    CHECK(!NSEqualRects(saved, receiver.frame));
+    morcego_dock_restore_frame(1);
+    CHECK(NSEqualRects(saved, receiver.frame));
+    // Simulate an external tiler and a display notification. A band
+    // shortcut should leave the latest dimensions in place.
+    for (int gap = 1; gap <= 12; gap += 11) {
+        [receiver setFrame:NSIntegralRect(NSInsetRect(visible, gap, gap)) display:YES];
+        NSRect tiled = receiver.frame;
+        [NSNotificationCenter.defaultCenter postNotificationName:NSWindowDidChangeScreenNotification object:receiver];
+        CHECK([NSApp.mainMenu performKeyEquivalent:key(receiver, @"2", 19, NSEventModifierFlagCommand)]);
+        CHECK(morcego_dock_cmd() == 51 && !morcego_dock_cmd());
+        morcego_window_mode(1, NO);
+        CHECK(NSEqualRects(tiled, receiver.frame) && receiver.keyWindow);
+    }
+    [receiver setFrame:before display:YES];
+    puts("ok: native receiver frame restoration and band shortcuts after external resizing");
+}
+
 static void checkWindowLog(void) {
     NSString *dir = NSTemporaryDirectory();
     NSString *path = [dir stringByAppendingPathComponent:@"window.log"];
@@ -117,6 +144,7 @@ static void checkWindowLog(void) {
     CHECK(morcego_dock_cmd() == 51 && !morcego_dock_cmd());
     CHECK(NSEqualRects(before, receiver.frame));
     morcego_window_mode(1, NO);
+    [NSNotificationCenter.defaultCenter postNotificationName:NSApplicationDidChangeScreenParametersNotification object:NSApp];
     [receiver setContentSize:NSMakeSize(700, 500)];
     [receiver setFrame:before display:YES];
     [help performActionForItemAtIndex:[help indexOfItem:toggle]];
@@ -125,7 +153,8 @@ static void checkWindowLog(void) {
     NSString *text = [NSString stringWithContentsOfFile:path encoding:NSUTF8StringEncoding error:nil];
     CHECK([text containsString:@"start frame="] && [text containsString:@"band-command=2"] &&
           [text containsString:@"band=2"] && [text containsString:@"NSWindowDidResizeNotification"] &&
-          [text containsString:@"700"] && [text containsString:@"stop frame="]);
+          [text containsString:NSApplicationDidChangeScreenParametersNotification] &&
+          [text containsString:@"content="] && [text containsString:@"700"] && [text containsString:@"stop frame="]);
     CHECK(([fs attributesOfItemAtPath:path error:nil].filePosixPermissions & 0077) == 0);
     [receiver setContentSize:NSMakeSize(750, 525)];
     [receiver setFrame:before display:YES];
@@ -135,6 +164,7 @@ static void checkWindowLog(void) {
 }
 
 static void checkBands(BOOL choose) {
+    NSRect before = receiver.frame;
     NSString *frequencies = @"98 MHz\n121.5 MHz\n146.52 MHz\n156.8 MHz\n433.5 MHz\n462.5625 MHz\n446.00625 MHz";
     __block BOOL tracked = NO;
     NSNotificationCenter *center = NSNotificationCenter.defaultCenter;
@@ -155,7 +185,7 @@ static void checkBands(BOOL choose) {
     morcego_dock_bands(150, 40, (const uint8_t *)frequencies.UTF8String, strlen(frequencies.UTF8String));
     [center removeObserver:observer];
     CHECK(tracked && morcego_dock_cmd() == (choose ? 51 : 0) && !morcego_dock_cmd());
-    CHECK(receiver.keyWindow);
+    CHECK(receiver.keyWindow && NSEqualRects(before, receiver.frame));
 }
 
 static void checkPinnedHunt(void) {
@@ -264,12 +294,21 @@ static void checkSheet(int theme, int action) {
 
 void check_dialogs(void) {
     receiver = [[NSWindow alloc] initWithContentRect:NSMakeRect(0, 0, 640, 480)
-        styleMask:NSWindowStyleMaskTitled | NSWindowStyleMaskClosable backing:NSBackingStoreBuffered defer:NO];
+        styleMask:NSWindowStyleMaskTitled | NSWindowStyleMaskClosable | NSWindowStyleMaskResizable |
+                  NSWindowStyleMaskMiniaturizable | NSWindowStyleMaskFullSizeContentView
+        backing:NSBackingStoreBuffered defer:NO];
     receiver.releasedWhenClosed = NO;
+    receiver.contentMinSize = NSMakeSize(640, 480);
+    receiver.titlebarAppearsTransparent = YES;
+    receiver.titleVisibility = NSWindowTitleHidden;
+    receiver.toolbarStyle = NSWindowToolbarStyleUnified;
+    receiver.toolbar = [[NSToolbar alloc] initWithIdentifier:@"MorcegoTest"];
+    [receiver setContentSize:NSMakeSize(640, 480)];
     [receiver center];
     [receiver makeKeyAndOrderFront:nil];
     [NSApp activateIgnoringOtherApps:YES];
     eventsUntil(^BOOL { return receiver.keyWindow && receiver.mainWindow; });
+    checkReceiverFrame();
     checkWindowLog();
     morcego_gestures(1);
     for (int pass = 0; pass < 4; ++pass) {
