@@ -196,12 +196,16 @@ window, including station messages, squelch openings, saved files and aircraft
 emergencies. Filter by text, click a recent opening to replay the signal from
 the start of the measured window, or click a saved file to show it in Finder.
 
+The receiver remembers its window size and position between launches. Use
+`morcego window --compact` to start at 640 × 480 without changing the saved
+frame. You can tile the window and change bands in place.
+
 If the receiver window changes size unexpectedly, turn on **Help → Log Window
 Changes** before switching bands. Choose **Help → Reveal Window Log in Finder**
-to inspect `window.log`. It records elapsed time, window and screen geometry,
-focus, zoom, full screen and band changes. It stays on your Mac and starts
-over at 1 MiB. Logging is off by default. Choose the same command again or
-close the receiver to stop it.
+to inspect `window.log`. It records elapsed time, window and content sizes,
+display changes, focus, zoom, full screen and band changes. It stays on your
+Mac and starts over at 1 MiB. Logging is off by default. Choose the same
+command again or close the receiver to stop it.
 
 Settings opens in its own window, so you can keep listening and tuning as you
 change preferences. You can turn off single-key shortcuts or trackpad haptics, show the
@@ -218,21 +222,27 @@ listening, it goes on when the dongle is back.
 The wire below the waterfall shows the whole FM band, 76 to 108 MHz, with the part in view
 brighter. Each station that answered
 the last scan stands on it, as tall as it is strong. A scan takes about 4 seconds,
-and the sound pauses meanwhile. It keeps what rises 6 dB above the noise and
-holds steady, as FM does and interference doesn't. A better antenna finds more.
+and the sound pauses meanwhile. It looks for a steady signal at least 6 dB
+above the noise and rejects narrow spikes, even several close together.
+A better antenna finds more.
 
 Many FM stations send their name, and often the song, in a signal called RDS.
 Morcego checks the name two letters at a time, so a missing pair can come in
-on a later pass. **RDS 93%** means 93% of the last batch of 32 blocks passed
-their checks. **Name 3/4** means three of the four pairs have repeated.
+on a later pass. It can also recover a song title from separate broadcasts
+of the same RadioText message. **RDS 93%** means 93% of the last batch of
+32 blocks passed their checks. **Name 3/4** means three of the four pairs
+have repeated.
 Morcego waits about four seconds for a steady name and can put together
 longer names that alternate between two fields. A message beginning with …
 was joined in the middle. Even a strong stereo station can have no readable RDS.
 
 After **Find**, Morcego checks unnamed stations within reach while you listen.
 When muted and alone it can also visit farther stations, then return to your
-frequency. The header shows which frequency it is checking. Each gets up to
-10 seconds, or about 2 seconds if no RDS comes through. Tuning, recording,
+frequency. The header shows which frequency it is checking. Morcego moves on
+after about 2 seconds without RDS or 10 seconds without repeated letters.
+When letters are coming through, it waits up to 18 seconds in all. If it
+loses RDS lock before the 10-second mark, it can spend the extra 8 seconds
+on one more visit after the other stations. Tuning, recording,
 replaying or another listener joining ends the search. To check the whole
 list from the command line, use `morcego scan --names` with the radio off.
 Morcego saves each confirmed name as it comes in. `morcego scan --names --json`
@@ -475,7 +485,8 @@ and last pin in the group. Only pins count towards the sweep totals.
 While waiting for a reply, Hunt checks each silent 50 ms of audio for
 another pinned channel it can hear without moving the tuner. The current
 conversation has priority. If two people talk at once, you may miss the
-start of the other call. Once the first channel falls silent, Hunt tries
+start of the other call. When calls on two pins start in the same measurement,
+the weaker one stays eligible. Once the first channel falls silent, Hunt tries
 the strongest eligible pin and switches if its squelch opens. These checks
 leave the sweep count alone. Pins that need a retune wait for the sweep.
 
@@ -498,11 +509,12 @@ stays on the station you'll hear if you stop the hunt. Open the receiver
 inspector with ⌥⌘I or run `morcego status` to see the last complete pass.
 
 Hunt measures 64 ms at each step. It looks for channels at least 8 dB above
-the noise across that part of the band. **After quiet** counts those that
-were quiet long enough for a new signal to stand out. If many reach 8 dB
-but none follow quiet, Hunt keeps moving. **Selected** counts the times it
-stopped to listen after checking neighbouring channels and rejecting bursts
-of interference. One signal can cover several channels. Once tuned, the
+the noise across that part of the band, or 6 dB when hunting pins.
+**After quiet** counts those that were quiet long enough for a new signal
+to stand out. If many reach the threshold but none follow quiet, Hunt keeps
+moving. **Selected** counts the times it stopped to listen after checking
+neighbouring channels and rejecting bursts of interference. One signal
+can cover several channels. Once tuned, the
 squelch measures noise near that channel and decides whether to let sound
 through.
 
@@ -537,8 +549,10 @@ before mixing or muting. A strong carrier can open the gate and carry very
 little sound. Hiss can be loud too. Listen to tell whether someone is speaking.
 
 The gate opens above the selected threshold and stays open a little below
-it to avoid cutting in and out. `status --json` and MCP `status` report the
-latest AM or narrow FM measurement in `voice` once available:
+it to avoid cutting in and out. At 6 dB or more, if a signal falls just short,
+the receiver checks both halves of the 50 ms window. A short call can open
+the gate even if the other half was quiet. `status --json` and MCP `status`
+report the latest AM or narrow FM measurement in `voice` once available:
 
 | Field | Meaning |
 |---|---|
