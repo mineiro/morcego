@@ -55,6 +55,25 @@ test "a shared scan only uses nearby samples and loses permission with its owner
     assert !d.may_identify()
 }
 
+test "FM names on mute check the neighbour before visiting a stronger signal and returning home" {
+    let d = morcego.desk.Desk.new()
+    let id = listener(mut d, "window")
+    let on = scan(mut d, id)
+    let n = Names.new(stations())
+    assert d.may_visit() && n.plan(mut d, on, 98_000_000)?.is_none()
+    d.applied(on.station_hz, 98_000_000, .Auto, true)
+    n.wait = 0
+    assert n.plan(mut d, on, 98_000_000)?.is_none() && n.hz == 97_500_000 && !n.away
+    n.samples = NO_RDS - 1
+    n.listen(mut d, [0.0], [0.0])
+    assert n.plan(mut d, on, 98_000_000)? == .Some(94_200_000) && n.hz == 94_500_000 && n.away
+    assert !d.changed && n.samples == 0 && n.rx.len() == 1
+    n.samples = NO_RDS - 1
+    n.listen(mut d, [0.0], [0.0])
+    assert n.plan(mut d, on, 98_000_000)?.is_none() && !n.away && d.changed
+    assert d.now.identifying.is_none() && d.want == .Some(on)
+}
+
 test "without a name the main receiver times out after two seconds or ten with RDS" {
     for locked in [true, false] {
         let d = morcego.desk.Desk.new()
