@@ -2,7 +2,7 @@
 namespace morcego
 
 /// The same as in package.blood. tools/release.sh changes both.
-priv const VERSION: str = "0.3.6"
+priv const VERSION: str = "0.3.7"
 
 /// A receiver for RTL-SDR dongles.
 @derive(cli.Command)
