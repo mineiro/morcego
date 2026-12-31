@@ -866,6 +866,11 @@ priv layer morcego.radio.Radio.Brief(demo: view morcego.demo.Demo, sent: view st
     fn take(_stream: morcego.radio.Stream, mut into: [u8]) -> u64 {
         let n = std.num.min(into.len(), 30_000)
         let from = sent.get()
+        if morcego.dial.of(at.get()) is .Fm {
+            morcego.demo.fill(demo, at.get(), -1, from / 2, mut into[..n])
+            sent.set(from + n)
+            return n
+        }
         let walkies = at.get() == 462_262_500
         let start = (if walkies { 0 } else { 330_000 }) + morcego.hunt.STEP_BYTES
         let active = from >= start && from < start + morcego.hunt.STEP_BYTES
@@ -885,6 +890,105 @@ priv layer morcego.radio.Radio.Brief(demo: view morcego.demo.Demo, sent: view st
     fn dropped(_stream: morcego.radio.Stream) -> u64 { 0 }
     fn stop(move s: morcego.radio.Stream) { morcego.radio.Stream.forget(move s) }
     fn close(move d: morcego.radio.Device) { morcego.radio.Device.forget(move d) }
+}
+
+test "a scan names a neighbour from live samples and only visits a distant station on mute" {
+    for muted in [false, true] {
+        let desk = morcego.desk.Desk.new()
+        let id = desk.join()
+        request(mut desk, id, .Hello { protocol: morcego.wire.PROTOCOL, name: "window" })
+        request(mut desk, id, .Join { station_hz: 89_300_000, muted })
+        let .Some(first) = desk.want else { assert false; return }
+        desk.named = [88_100_000, 88_900_000, 89_300_000, 90_500_000]
+        let sent = std.cell.Cell.new<u64>(0)
+        let at = std.cell.Cell.new<u32>(0)
+        let pitch = std.cell.Cell.new<u64>(0)
+        let least = std.cell.Cell.new<u64>(100_000)
+        let near = std.cell.Cell.new<bool>(false)
+        let far = std.cell.Cell.new<bool>(false)
+        let demo = morcego.demo.Demo.new()
+        provide { morcego.radio.Radio.Brief(demo, sent, at), morcego.speaker.Speaker.Ear(pitch, least) } {
+            play(mut desk, first) { mut d =>
+                if d.sample_clock == 0 { request(mut d, id, .Scan) }
+                assert d.now.station_hz == first.station_hz && d.now.centre_hz == 89_000_000 && d.now.ears.is_empty()
+                assert d.now.muted == muted && d.now.card.name != "LONGE FM" && d.now.card.name != "SINTESE"
+                if muted { assert pitch.get() == 0 }
+                if !d.now.scanning && !muted { assert at.get() == 89_000_000 }
+                if d.now.identifying is .Some(check) {
+                    assert !d.now.scanning
+                    if check.hz == 89_700_000 {
+                        assert at.get() == 89_000_000
+                        if !check.name.is_empty() { assert check.name == "SINTESE"; near.set(true) }
+                    } else {
+                        assert near.get() && muted && check.hz == 96_900_000 && at.get() == 96_600_000
+                        if !check.name.is_empty() { assert check.name == "LONGE FM"; far.set(true) }
+                    }
+                } else if near.get() {
+                    assert far.get() == muted && at.get() == 89_000_000
+                    let expected = d.sample_clock * 48_000 / RATE.to_u64()
+                    assert (d.now.frames.to_i64() - expected.to_i64()).abs() < 200
+                    d.want = .None
+                }
+                assert d.sample_clock < 28 * RATE.to_u64()
+                d.clients[0].output.clear()
+            }?
+        }
+        assert near.get() && far.get() == muted
+    }
+}
+
+test "a muted name visit yields to tuning, a second listener, replay and both kinds of recording" {
+    for action in ["tune", "listener", "tape", "raw", "replay"] {
+        let desk = morcego.desk.Desk.new()
+        let id = desk.join()
+        request(mut desk, id, .Hello { protocol: morcego.wire.PROTOCOL, name: "window" })
+        request(mut desk, id, .Join { station_hz: 89_300_000, muted: true })
+        let .Some(first) = desk.want else { assert false; return }
+        desk.named = [88_100_000, 88_900_000, 89_300_000, 89_700_000, 90_500_000]
+        let sent = std.cell.Cell.new<u64>(0)
+        let at = std.cell.Cell.new<u32>(0)
+        let pitch = std.cell.Cell.new<u64>(0)
+        let least = std.cell.Cell.new<u64>(100_000)
+        let stop = std.cell.Cell.new<u64>(0)
+        let demo = morcego.demo.Demo.new()
+        provide { morcego.radio.Radio.Brief(demo, sent, at), morcego.speaker.Speaker.Ear(pitch, least) } {
+            play(mut desk, first) { mut d =>
+                if d.sample_clock == 0 { request(mut d, id, .Scan) }
+                assert pitch.get() == 0 && d.sample_clock < 12 * RATE.to_u64()
+                d.clients[0].output.clear()
+                if stop.get() != 0 {
+                    assert d.now.identifying.is_none()
+                    assert at.get() == (if action == "tune" { 90_200_000 } else { 89_000_000 })
+                    if d.sample_clock > stop.get() {
+                        if action == "tape" { assert d.tape.taped > 0 }
+                        if action == "raw" {
+                            assert d.can.centre_hz == 89_000_000 && d.can.station_hz == 89_300_000
+                            assert d.can.rolling && d.can.taken > 0 && d.can.before == 0
+                        }
+                        if action == "listener" { assert d.state().listeners == 2 }
+                        if action == "replay" { assert d.now.echo.is_some() }
+                        d.want = .None
+                    }
+                } else if d.now.identifying is .Some(check) && check.rds.is_some() {
+                    assert check.hz == 96_900_000 && at.get() == 96_600_000
+                    stop.set(d.sample_clock + RATE.to_u64() / 4)
+                    match action {
+                        "listener" => {
+                            let other = d.join()
+                            request(mut d, other, .Hello { protocol: morcego.wire.PROTOCOL, name: "terminal" })
+                            request(mut d, other, .Join { station_hz: 91_500_000, muted: false })
+                        },
+                        "raw" => request(mut d, id, .Keep { on: true }),
+                        "tape" => request(mut d, id, .Record { on: true }),
+                        // The last half second consists entirely of the silent visit.
+                        "replay" => request(mut d, id, .Replay { station_hz: check.hz, behind: RATE.to_u64() / 2 }),
+                        _ => request(mut d, id, .Tune { station_hz: 90_500_000 }),
+                    }
+                }
+            }?
+        }
+        assert stop.get() > 0
+    }
 }
 
 test "a narrow FM call starts on the first fresh sample of its step after uneven USB reads" {

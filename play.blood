@@ -431,6 +431,8 @@ fails { morcego.fm.Error, morcego.spectrum.Error, morcego.radio.Error, morcego.s
     let clip = Clip {}
     let sweep = morcego.find.Sweep.new()?
     let sweeping = false
+    let names = morcego.identify.Names.new()
+    let silent_frames = Measurement {}
     let hunt = morcego.hunt.Hunt.new(.Air)?
     let hunt_id: u64 = 0
     let hunting = false
@@ -455,6 +457,13 @@ fails { morcego.fm.Error, morcego.spectrum.Error, morcego.radio.Error, morcego.s
         // Drain a selected measurement before taking new input. Clients
         // have already had a turn between each pair of USB reads.
         if opening == 0 { pump(mut desk)? }
+        // A visit is never a tune request. Check the owner and commands
+        // between USB reads, before accepting any samples for a recording.
+        let was_away = names.away
+        if names.plan(mut desk, on, centre)? is .Some(goal) && goal != at {
+            at = morcego.radio.Radio.tune(dev, goal)?
+            stale = STALE_BYTES
+        }
         // A save and a return to live audio (or Sky) can arrive in the same
         // batch. Finish the save against this stream before discarding it.
         if desk.slice is .Some(job) {
@@ -483,7 +492,9 @@ fails { morcego.fm.Error, morcego.spectrum.Error, morcego.radio.Error, morcego.s
             selected = .None
             repeat.clear()
         }
-        if desk.keep is .Some(on_now) {
+        // Wait for the original centre and fresh samples before starting
+        // a raw recording requested during a silent visit.
+        if desk.keep is .Some(on_now) && (desk.can.open() || (!was_away && stale == 0) || desk.swap || desk.want.is_none()) {
             desk.keep = .None
             // Two quick presses can ask for just the pre-roll between blocks.
             if !desk.can.open() { desk.can.start(past, at, on.station_hz) }
@@ -590,17 +601,28 @@ fails { morcego.fm.Error, morcego.spectrum.Error, morcego.radio.Error, morcego.s
         let fresh = bytes.view_of()[..n]
         // Keep measuring after the first second, but only blocks that are the station as it is now:
         // blocks still arriving from before a retune, and scan/hunt blocks, don't count.
-        if n > 0 && stale == 0 && !sweeping && !prowling {
+        if n > 0 && stale == 0 && !sweeping && !prowling && !names.away {
             let _ = clip.add(morcego.iq.clipped(fresh))
             desk.clipped(clip.share, clip.over)
         }
         if !recovering {
-            past.push(fresh, if stale > 0 || sweeping || prowling { 0 } else { at })
+            past.push(fresh, if stale > 0 || sweeping || prowling || names.away { 0 } else { at })
             desk.can.fill(past)
         }
         if desk.now.showing is .Some(s) { desk.now.showing = .Some(morcego.wire.Showing { seconds: morcego.radio.Radio.place(stream).to_f64() / morcego.raw.SECOND_BYTES.to_f64(), ..s.clone() }) }
         let count = morcego.iq.decode_cu8(fresh, mut re, mut im)
         let retuned = stale > 0
+        if names.away {
+            if retuned { stale -= std.num.min(n, stale) }
+            else { names.listen(mut desk, re.view_of()[..count], im.view_of()[..count]) }
+            // Keep the main receiver and waterfall out of these samples.
+            silent_frames.bytes = n
+            silent_frames.speed = pace.speed(morcego.speaker.Speaker.queued(out))
+            desk.now.frames += silent_frames.finish(out)
+            desk.now.gaps = morcego.speaker.Speaker.gaps(out)
+            desk.now.lost_samples = morcego.radio.Radio.dropped(stream) / morcego.iq.CU8_BYTES
+            continue
+        }
         if retuned {
             // Let the first stale block through so the ramp can fade it out; once silent, feed
             // zeros. Silence, not a gap: the speakers still need their share.
@@ -611,8 +633,12 @@ fails { morcego.fm.Error, morcego.spectrum.Error, morcego.radio.Error, morcego.s
             stale -= std.num.min(n, stale)
         } else if sweeping {
             if sweep.push(re.view_of()[..count], im.view_of()[..count])? {
-                desk.report(sweep.reached_hz(), sweep.found(), sweep.done())
-                if sweep.done() { desk.scan = false }
+                let found = sweep.found()
+                desk.report(sweep.reached_hz(), found, sweep.done())
+                if sweep.done() {
+                    desk.scan = false
+                    if desk.may_identify() { names = morcego.identify.Names.new(found, desk.named) }
+                }
                 // Moves on, or back to the station.
                 desk.changed = true
             }
@@ -717,6 +743,7 @@ fails { morcego.fm.Error, morcego.spectrum.Error, morcego.radio.Error, morcego.s
             let others: Vec<morcego.wire.Ear> = []
             for e in ears { others.push(morcego.wire.Ear { station_hz: e.station_hz, quiet: !e.rx.open(), card: e.rx.card() }) }
             desk.hear(!rx.open(), rx.card(), others)
+            if !retuned { names.listen(mut desk, re.view_of()[..count], im.view_of()[..count]) }
             if !canned && !demo && rx.astray() is .Some(off) {
                 let ppm = trim.to_f64() - off / on.station_hz.to_f64() * 1.0e6
                 if ppm.abs() <= WORST_PPM { desk.calibrate(crystal(desk.ppm ?? 0, ppm)) }

@@ -180,12 +180,16 @@ needs { std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Process, s
 priv const SCAN_NS: u64 = 5_000_000_000
 
 /// Finds the stations on the air and puts them in the book. Turns the radio on, silent, if it is off.
-pub fn scan(place: morcego.helper.Place, name: str) -> (Vec<morcego.find.Found>, bool)
+pub fn scan(place: morcego.helper.Place, name: str, names: bool = false) -> (Vec<morcego.find.Found>, bool)
 needs { std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Unix } fails { Error, std.sys.IoError } {
     let .Some(line) = connect(place, name, true)? else { fail .Gone }
     defer Line.close(move line)
     let state = line.ask(.Status)?
-    if !state.playing {
+    if names && !state.demo {
+        if state.playing { fail .Refused { why: "The radio is in use. Run Find in the radio, or stop it before scanning for names." } }
+        let joined = line.ask(.Join { station_hz: 98_000_000, muted: true })?
+        if joined.listeners != 1 || !joined.muted || joined.tuned_by != name { fail .Refused { why: "Someone else started the radio." } }
+    } else if !state.playing {
         let _ = line.ask(.Play { station_hz: 98_000_000, gain_tenths: .None, deemphasis_us: .None, device: .None, muted: .Some(true) })?
     }
     let _ = line.ask(.Scan)?
@@ -196,6 +200,7 @@ needs { std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Process, s
                     let book = morcego.book.load(place)
                     book.found = stations.clone()
                     morcego.book.save(place, book)?
+                    if names { line.learn(place)? }
                 }
                 return (stations.clone(), state.demo)
             },
@@ -203,6 +208,27 @@ needs { std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Process, s
                 let why: str = (state.trouble ?? "someone chose a station, which ended the scan").clone()
                 fail .Refused { why }
             },
+            .None => fail .Gone,
+            _ => {},
+        }
+    }
+}
+
+/// The scan is saved already. Keep each confirmed name as it comes in
+/// so stopping early still leaves the useful part in the station book.
+priv fn Line.learn(mut line: Line, place: morcego.helper.Place) needs { std.sys.Fs, std.sys.Net, std.sys.Poll } fails { Error, std.sys.IoError } {
+    loop {
+        match line.next(12_000_000_000)? {
+            .Some(.State { state }) => {
+                if state.trouble is .Some(why) { fail .Refused { why: why.clone() } }
+                let .Some(id) = state.identifying else { return }
+                if !state.playing || state.demo || state.showing.is_some() || state.scanning || !state.muted || state.listeners != 1 { return }
+                if !id.name.is_empty() {
+                    let book = morcego.book.load(place)
+                    if book.learn(id.hz, id.name) { morcego.book.save(place, book)? }
+                }
+            },
+            .Some(.Refused { why }) => fail .Refused { why },
             .None => fail .Gone,
             _ => {},
         }

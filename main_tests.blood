@@ -1,5 +1,10 @@
 namespace morcego
 
+test "waiting for station names is optional on the command line" {
+    assert cli.parse<Command>(["scan"])? is .Scan { json: false, names: false }
+    assert cli.parse<Command>(["scan", "--names", "--json"])? is .Scan { json: true, names: true }
+}
+
 test "hunt can report sweep progress and squelch openings silently" {
     assert cli.parse<Command>(["hunt"])? is .Hunt { band, muted: false, progress: false, .. } && band == "aircraft"
     let c = cli.parse<Command>(["hunt", "ham", "--muted", "--progress", "-s", "5"])?

@@ -1,0 +1,117 @@
+/// After an FM scan, try the unnamed stations once. The normal receiver
+/// keeps its dial, audio and history. Only a silent, unshared radio can
+/// leave its current band of samples.
+namespace morcego.identify
+
+/// Allow the first-run window to select the strongest signal before
+/// starting. Give a station without RDS two seconds, one with it ten.
+priv const SETTLE_NAMES: u64 = morcego.play.RATE.to_u64()
+priv const NO_RDS: u64 = 2 * morcego.play.RATE.to_u64()
+priv const NAME_LIMIT: u64 = 10 * morcego.play.RATE.to_u64()
+
+pub struct Names {
+    priv todo: Vec<morcego.find.Found> = []
+    priv wait: u64 = 0
+    priv strongest: u32 = 0
+    priv hz: u32 = 0
+    pub away: bool = false
+    priv samples: u64 = 0
+    priv locked: bool = false
+    /// Empty for the main station, which already has a receiver.
+    priv rx: Vec<morcego.fm.Receiver> = []
+}
+
+pub fn Names.new(stations: Vec<morcego.find.Found> = [], known: Vec<u32> = []) -> Names {
+    let todo = stations.clone()
+    todo.sort_by { a, b => if a.db > b.db { .Less } else if a.db < b.db { .Greater } else { .Equal } }
+    let strongest = if todo.is_empty() { 0 } else { todo[0].hz }
+    todo.retain { f => !known.contains(f.hz) }
+    Names { wait: if todo.is_empty() { 0 } else { SETTLE_NAMES }, strongest, todo }
+}
+
+priv fn Names.busy(n: Names) -> bool { n.hz != 0 || !n.todo.is_empty() }
+
+/// Check the owner between USB reads. The first-run window can still
+/// select its strongest station during the initial settling period.
+pub fn Names.plan(mut n: Names, mut desk: morcego.desk.Desk, on: morcego.desk.Want, centre: u32) -> Option<u32> fails { morcego.fm.Error } {
+    if !n.busy() && !n.away && desk.now.identifying.is_none() { return .None }
+    let away = n.away
+    let settling = n.wait > 0 && desk.now.scanning
+    let selected = desk.changed && n.wait > 0 && !settling && desk.may_visit() &&
+        desk.want is .Some(w) && w.station_hz == n.strongest
+    if !desk.may_identify() || (n.away && !desk.may_visit()) || (desk.changed && !settling && !selected) {
+        n = Names {}
+    } else if selected {
+        n.strongest = 0
+    } else if settling {
+        // Announce pending work with the end of the quick scan. The
+        // command-line scanner can then wait without polling or guessing.
+        let hz = n.pick(on, centre, desk.may_visit())
+        if hz == 0 { n.todo.clear() }
+        else { desk.now.identifying = .Some(morcego.wire.Identification { hz }) }
+    } else if n.hz == 0 && n.wait == 0 && !desk.changed {
+        let goal = n.next(on, centre, desk.may_visit())?
+        if n.hz != 0 {
+            desk.identify(.Some(morcego.wire.Identification { hz: n.hz }))
+            if n.away { return .Some(goal) }
+        }
+    }
+    if !n.busy() {
+        n = Names {}
+        if away { desk.changed = true }
+        if desk.changed || desk.swap || desk.want.is_none() { desk.now.identifying = .None }
+        else { desk.identify(.None) }
+    }
+    .None
+}
+
+/// Try the main station first, then others in reach, then the rest.
+/// If playing aloud only captured samples are available.
+priv fn Names.pick(n: Names, on: morcego.desk.Want, centre: u32, visit: bool) -> u32 {
+    let hz: u32 = 0
+    for f in n.todo {
+        if f.hz == on.station_hz { hz = f.hz; break }
+        if hz == 0 && morcego.play.centre_for(f.hz, centre) == centre { hz = f.hz }
+    }
+    if hz == 0 && visit && !n.todo.is_empty() { hz = n.todo[0].hz }
+    hz
+}
+
+priv fn Names.next(mut n: Names, on: morcego.desk.Want, centre: u32, visit: bool) -> u32 fails { morcego.fm.Error } {
+    let hz = n.pick(on, centre, visit)
+    if hz == 0 { n.todo.clear(); return centre }
+    n.todo.retain { f => f.hz != hz }
+    n.hz = hz
+    n.samples = 0
+    n.locked = false
+    let goal = if hz == on.station_hz { centre } else { morcego.play.centre_for(hz, centre) }
+    n.away = goal != centre
+    if hz != on.station_hz {
+        n.rx.push(morcego.fm.Receiver.new(morcego.play.RATE, hz.to_f64() - goal.to_f64(), on.deemphasis_us.to_f64())?)
+    }
+    goal
+}
+
+/// Never feed the side receiver into playback, a recording, or an ear.
+pub fn Names.listen(mut n: Names, mut desk: morcego.desk.Desk, re: [f32], im: [f32]) {
+    if n.wait > 0 { n.wait -= std.num.min(n.wait, re.len()); return }
+    if n.hz == 0 { return }
+    let result = morcego.wire.Identification { hz: n.hz }
+    if n.rx.is_empty() {
+        result.name = desk.now.card.name.clone()
+        result.rds = desk.now.card.rds
+    } else {
+        let discard: Vec<f32> = []
+        n.rx[0].push(re, im, mut discard)
+        result.name = n.rx[0].words().0
+        result.rds = n.rx[0].progress()
+    }
+    n.samples += re.len()
+    n.locked = n.locked || result.rds.is_some()
+    let done = !result.name.is_empty() || n.samples >= (if n.locked { NAME_LIMIT } else { NO_RDS })
+    desk.identify(.Some(move result))
+    if done {
+        n.hz = 0
+        n.rx.clear()
+    }
+}

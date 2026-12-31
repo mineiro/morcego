@@ -242,6 +242,12 @@ priv fn Hub.pump(mut h: Hub, mut desk: morcego.desk.Desk, wait_ns: u64) needs { 
         i -= 1
         if !h.read(mut desk, i) { h.drop(mut desk, i)? }
     }
+    if desk.scan && !desk.now.scanning && !desk.demo {
+        let book = morcego.book.load(h.place)
+        desk.named.clear()
+        for n in book.names { desk.named.push(n.hz) }
+        for n in book.called { desk.named.push(n.hz) }
+    }
     h.flush(mut desk)?
 }
 

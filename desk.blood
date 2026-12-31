@@ -110,6 +110,9 @@ pub struct Desk {
     pub changed: bool = false
     /// The radio should be looking for stations.
     pub scan: bool = false
+    priv scan_for: u64 = 0
+    /// Stations already named in the shared book at the start of a scan.
+    pub named: Vec<u32> = []
     /// The radio should be hunting for voices, and is between two of them.
     pub hunt: bool = false
     /// Snapshot for the current hunt. A new request discards any partial step.
@@ -680,6 +683,7 @@ priv fn Desk.apply(mut d: Desk, i: u64, r: morcego.wire.Request) {
         } else { let s = d.state(); d.say(i, .State { state: s }) },
         .Scan => if d.want.is_none() || d.reel.is_some() { d.say(i, .Refused { why: if d.want.is_none() { "nothing is playing" } else { ONLY_AIR.clone() } }) } else {
             if is_agent(d.clients[i].name) { d.note(d.clients[i].name.clone(), "scan", "the whole band") }
+            d.scan_for = d.clients[i].id
             d.scan = true
             d.hunt = false
             d.prowling = false
@@ -1163,6 +1167,29 @@ pub fn Desk.report(mut d: Desk, reached_hz: u32, stations: Vec<morcego.find.Foun
     }
 }
 
+/// Checking stations in samples already arriving is safe even on a shared radio.
+/// A separate CLI or agent cannot borrow another listener's receiver.
+pub fn Desk.may_identify(d: Desk) -> bool {
+    if d.want.is_none() || d.swap || d.demo || d.reel.is_some() || d.sky || d.scan || d.hunt ||
+        d.echo.is_some() || d.slice.is_some() || !d.ears.is_empty() || d.keep.is_some() || d.can.open() ||
+        d.now.taping.is_some() || d.now.keeping.is_some() { return false }
+    let .Some(i) = d.find(d.scan_for) else { return false }
+    d.clients[i].listening && !d.clients[i].dismissed && !is_agent(d.clients[i].name) &&
+        d.want is .Some(w) && morcego.dial.of(w.station_hz) is .Fm
+}
+
+/// Leaving the dial also requires an exclusive, muted receiver.
+pub fn Desk.may_visit(d: Desk) -> bool {
+    let .Some(i) = d.find(d.scan_for) else { return false }
+    d.may_identify() && d.listeners() == 1 && d.clients[i].name == d.tuned_by && d.want is .Some(w) && w.muted
+}
+
+pub fn Desk.identify(mut d: Desk, move result: Option<morcego.wire.Identification>) {
+    if d.now.identifying == result { return }
+    d.now.identifying = move result
+    d.tell(d.clients.len())
+}
+
 /// A new signal passed the sweep filters. The receiver still has to check squelch.
 pub fn Desk.caught(mut d: Desk, station_hz: u32) {
     let .Some(w) = d.want else { return }
@@ -1384,6 +1411,7 @@ pub fn Desk.stopped(mut d: Desk, trouble: Option<str>, missing: bool = false) {
     d.now.hunt_progress = .None
     d.now.quiet = false
     d.now.card = morcego.wire.Card {}
+    d.now.identifying = .None
     d.echo = .None
     d.now.echo = .None
     d.now.playing = false

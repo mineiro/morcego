@@ -1,0 +1,74 @@
+namespace morcego.identify
+
+priv fn ask(mut d: morcego.desk.Desk, id: u64, r: morcego.wire.Request) {
+    d.receive(id, std.bytes.of_str(morcego.wire.encode(r)))
+}
+
+priv fn listener(mut d: morcego.desk.Desk, name: str) -> u64 {
+    let id = d.join()
+    ask(mut d, id, .Hello { name: name.clone(), protocol: morcego.wire.PROTOCOL })
+    ask(mut d, id, .Join { station_hz: 98_300_000, muted: true })
+    id
+}
+
+priv fn scan(mut d: morcego.desk.Desk, id: u64) -> morcego.desk.Want {
+    ask(mut d, id, .Scan)
+    d.applied(98_300_000, 98_000_000, .Auto, true)
+    d.scan = false
+    d.changed = true
+    d.want ?? morcego.desk.Want { device: 0, station_hz: 0, gain: .Auto, deemphasis_us: 75, muted: false }
+}
+
+priv fn stations() -> Vec<morcego.find.Found> {
+    [morcego.find.Found { hz: 97_500_000, db: 23.0 }, morcego.find.Found { hz: 94_500_000, db: 36.0 }]
+}
+
+test "the first selection can settle on the strongest station but further tuning ends the check" {
+    let d = morcego.desk.Desk.new()
+    let id = listener(mut d, "window")
+    let on = scan(mut d, id)
+    let n = Names.new(stations())
+    assert n.plan(mut d, on, 98_000_000)?.is_none() && d.now.identifying is .Some(check) && check.hz == 97_500_000
+    d.applied(on.station_hz, 98_000_000, .Auto, true)
+    ask(mut d, id, .Tune { station_hz: 94_500_000 })
+    assert n.plan(mut d, on, 98_000_000)?.is_none() && d.now.identifying.is_some()
+    d.applied(94_500_000, 94_200_000, .Auto, true)
+    ask(mut d, id, .Tune { station_hz: 97_500_000 })
+    assert n.plan(mut d, on, 94_200_000)?.is_none() && d.now.identifying.is_none()
+}
+
+test "a shared scan only uses nearby samples and loses permission with its owner" {
+    let d = morcego.desk.Desk.new()
+    let _ = listener(mut d, "menu bar")
+    let id = listener(mut d, "window")
+    let on = scan(mut d, id)
+    let n = Names.new(stations())
+    assert d.may_identify() && !d.may_visit()
+    assert n.plan(mut d, on, 98_000_000)?.is_none() && d.now.identifying.is_some()
+    d.applied(on.station_hz, 98_000_000, .Auto, true)
+    n.wait = 0
+    assert n.plan(mut d, on, 98_000_000)?.is_none() && n.hz == 97_500_000 && !n.away
+    d.leave(id)
+    assert !d.may_identify() && n.plan(mut d, on, 98_000_000)?.is_none() && d.now.identifying.is_none()
+    let agent = listener(mut d, "MCP · guest")
+    let _ = scan(mut d, agent)
+    assert !d.may_identify()
+}
+
+test "without a name the main receiver times out after two seconds or ten with RDS" {
+    for locked in [true, false] {
+        let d = morcego.desk.Desk.new()
+        let id = listener(mut d, "window")
+        let on = scan(mut d, id)
+        d.applied(on.station_hz, 98_000_000, .Auto, true)
+        let n = Names.new([morcego.find.Found { hz: on.station_hz, db: 18.0 }])
+        n.wait = 0
+        assert n.plan(mut d, on, 98_000_000)?.is_none() && n.rx.is_empty()
+        if locked { d.now.card.rds = .Some(morcego.rds.Progress { good: 90, pairs: 2 }) }
+        n.samples = (if locked { NAME_LIMIT } else { NO_RDS }) - 2
+        n.listen(mut d, [0.0], [0.0])
+        assert n.hz == on.station_hz
+        n.listen(mut d, [0.0], [0.0])
+        assert n.hz == 0 && n.plan(mut d, on, 98_000_000)?.is_none() && d.now.identifying.is_none()
+    }
+}

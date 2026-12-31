@@ -185,6 +185,8 @@ pub enum Command {
     Scan {
         @cli.Command(help: "Print them as JSON")
         json: bool
+        @cli.Command(help: "With the radio idle, also wait for RDS names (up to 10 seconds per unnamed station)")
+        names: bool
     }
     /// Show what is playing.
     Status {
@@ -614,15 +616,24 @@ pub fn save(seconds: u32) needs { Local } fails { Invalid, morcego.client.Error,
     std.sys.Stdio.write_out("${saved.path}\n")?
 }
 
-pub fn scan(json: bool) needs { Local } fails { Invalid, morcego.client.Error, std.sys.IoError } {
-    let (stations, demo) = morcego.client.scan(place()?, "morcego scan")?
+@derive(std.Json)
+priv struct NamedStation { hz: u32, db: f32, name: str }
+
+priv fn scan(json: bool, names: bool) needs { Local } fails { Invalid, morcego.client.Error, std.sys.IoError } {
+    let (stations, demo) = morcego.client.scan(place()?, "morcego scan", names)?
     if demo { std.sys.Stdio.eprintln("Demo Air · simulated stations") }
-    if json {
+    if json && !names {
         std.sys.Stdio.write_out(morcego.wire.encode(stations))?
         return
     }
-    if stations.is_empty() { std.sys.Stdio.eprintln("Nothing answered. Try moving the antenna.") }
     let book = if demo { morcego.demo.stations() } else { morcego.book.load(place()?) }
+    if json {
+        let results: Vec<NamedStation> = []
+        for f in stations { results.push(NamedStation { hz: f.hz, db: f.db, name: book.name(f.hz) }) }
+        std.sys.Stdio.write_out(morcego.wire.encode(results))?
+        return
+    }
+    if stations.is_empty() { std.sys.Stdio.eprintln("Nothing answered. Try moving the antenna.") }
     for f in stations { std.sys.Stdio.write_out("${morcego.app.mhz(f.hz)} MHz  ${std.text.fmt_f32_fixed(f.db, 0)} dB above the noise  ${book.name(f.hz)}\n")? }
 }
 
@@ -715,7 +726,7 @@ priv fn run(c: Command) needs { morcego.radio.RtlSys, morcego.radio.Radio, morce
         .Hunt { band, seconds, muted, progress, pinned } => hunt(band, seconds, muted, progress, pinned)?,
         .Knob { name, to } => knob(name, to)?,
         .Name { station, to, forget } => name_station(if station.is_empty() { 0 } else { find(station)? }, to, forget)?,
-        .Scan { json } => scan(json)?,
+        .Scan { json, names } => scan(json, names)?,
         .Status { json } => status(json)?,
         .Stop => stop()?,
         .Mcp => try { morcego.agent.run(place()?, VERSION)? } catch {
