@@ -185,10 +185,10 @@ pub fn Receiver.reading(r: Receiver, end: u64, audio: [f32]) -> Option<Reading> 
 }
 
 /// How far the middle of the channel rises above the noise around it, in dB.
-priv fn Receiver.height(r: Receiver) -> f32 fails { morcego.spectrum.Error } {
+priv fn Receiver.height(r: Receiver, start: u64, end: u64) -> f32 fails { morcego.spectrum.Error } {
     let avg = morcego.spectrum.Averager.new(FFT)?
-    let at: u64 = 0
-    while at < r.window {
+    let at = start
+    while at < end {
         avg.add(r.re.view_of()[at..], r.im.view_of()[at..])?
         at += FFT
     }
@@ -208,6 +208,18 @@ priv fn Receiver.height(r: Receiver) -> f32 fails { morcego.spectrum.Error } {
     (10.0 * std.f64.log10(power / (2 * core + 1).to_f64())).to_f32()
 }
 
+/// A short call at a window edge loses up to 3 dB to the quiet half.
+/// Recheck only a near miss, and require a distinct rise or fall. Keep
+/// the usual full window for steady signals, low thresholds and release.
+priv fn Receiver.measure(r: Receiver) -> f32 fails { morcego.spectrum.Error } {
+    let db = r.height(0, r.window)?
+    if r.heard || r.squelch < morcego.knobs.USUAL_SQUELCH_DB.to_f32() || db > r.squelch || db < r.squelch - 3.0 { return db }
+    let half = r.window / (2 * FFT) * FFT
+    let first = r.height(0, half)?
+    let last = r.height(half, r.window)?
+    if (first - last).abs() >= 3.0 { std.f32.max(first, last) } else { db }
+}
+
 /// Takes the next samples, in blocks of any size, and appends the audio they complete to `out`. It
 /// comes 50 ms at a time.
 pub fn Receiver.push(mut r: Receiver, re: [f32], im: [f32], mut out: Vec<f32>) {
@@ -218,7 +230,7 @@ pub fn Receiver.push(mut r: Receiver, re: [f32], im: [f32], mut out: Vec<f32>) {
     r.first_im.push(mixed_im, mut r.im)
     let wide: Vec<f32> = []
     while r.re.len() >= r.window {
-        r.above_noise = try r.height()
+        r.above_noise = try r.measure()
         r.heard = r.squelch <= 0.0 || (r.above_noise ?? 0.0) > (if r.heard { std.f32.max(r.squelch - SLACK_DB, LEAST_CLOSE_DB) } else { r.squelch })
         r.silence = if r.heard { 0 } else { std.num.min(r.silence + 1, PATIENCE) }
         r.voice(mut wide)

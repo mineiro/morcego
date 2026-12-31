@@ -200,13 +200,17 @@ priv fn Hunt.locked(h: Hunt, hz: f64) -> bool {
 /// The frequency of a channel, which may be just outside the band.
 priv fn Hunt.channel_hz(h: Hunt, i: i64) -> f64 { h.first_hz + i.to_f64() * h.step_hz }
 
+/// Pins get a closer listen. On a whole band keep the higher threshold
+/// so marginal candidates don't hold up the rest of the sweep.
+priv fn Hunt.threshold(h: Hunt) -> f32 { if h.pinned { morcego.knobs.USUAL_SQUELCH_DB.to_f32() } else { CATCH_DB } }
+
 pub fn Hunt.progress(h: Hunt) -> Progress {
     let stop = h.stops[h.stop]
     Progress {
         sweep: h.sweeps + 1, step: h.stop + 1, steps: h.stops.len()
         from_hz: h.channel_hz(stop.first.to_i64()).round().to_u32()
         to_hz: h.channel_hz((stop.end - 1).to_i64()).round().to_u32()
-        threshold_db: CATCH_DB.to_i32(), previous: h.previous
+        threshold_db: h.threshold().to_i32(), previous: h.previous
     }
 }
 
@@ -296,20 +300,22 @@ priv fn Hunt.pick(mut h: Hunt, seen: [f32], centre_hz: u32, first: u64, end: u64
 
     let best: Option<u32> = .None
     let started: u64 = 0
-    let top: f32 = CATCH_DB
+    let threshold = h.threshold()
+    let top = threshold
+    let candidates: Vec<(u64, u32)> = []
     for i in 0..n {
         let c = first + i
         if (h.channel_hz(c.to_i64()) - centre).abs() < HIDDEN_HZ { continue }
         let at = i + side
         let up = heights[at]
-        if h.wanted[c] && up >= CATCH_DB { tally.above_threshold += 1 }
-        if up >= CATCH_DB && h.silent[c] >= h.patience {
+        if h.wanted[c] && up >= threshold { tally.above_threshold += 1 }
+        if up >= threshold && h.silent[c] >= h.patience {
             if h.wanted[c] { tally.after_quiet += 1 }
             // Where channels are close together, a voice fills several.
             let highest = true
             for k in 1..side + 1 { if heights[at - k] >= up || heights[at + k] > up { highest = false } }
             if highest { started += 1 }
-            if h.wanted[c] && highest && up >= top && up > heights[at - side] + APART_DB && up > heights[at + side] + APART_DB {
+            if h.wanted[c] && highest && up > heights[at - side] + APART_DB && up > heights[at + side] + APART_DB {
                 let channel = h.channel_hz(c.to_i64())
                 let hz = if side == 1 { channel.round().to_u32() } else { h.band.snap_air(middle_of(seen, floor, channel, centre), h.fine_air) }
                 // On a fine grid a neighbour's bins can lead straight back to
@@ -317,8 +323,8 @@ priv fn Hunt.pick(mut h: Hunt, seen: [f32], centre_hz: u32, first: u64, end: u64
                 let target = ((hz.to_f64() - h.first_hz) / h.step_hz).round().to_u64()
                 let eligible = !waiting || (target != h.caught && (hz.to_f64() - centre).abs() <= STOP_HZ / 2.0 && morcego.play.centre_for(hz, centre_hz) == centre_hz)
                 if eligible && h.wanted[target] && !h.locked(hz.to_f64()) {
-                    best = .Some(hz)
-                    top = up
+                    if h.pinned { candidates.push((c, hz)) }
+                    if up >= top { best = .Some(hz); top = up }
                 }
             }
         }
@@ -329,7 +335,13 @@ priv fn Hunt.pick(mut h: Hunt, seen: [f32], centre_hz: u32, first: u64, end: u64
         h.silent[c] = if up >= TRACE_DB { 0 } else { std.num.min(h.silent[c] + elapsed, h.patience) }
     }
     if started > MOST_AT_ONCE { best = .None }
-    if best.is_some() { tally.selected += 1 }
+    if best is .Some(chosen) {
+        tally.selected += 1
+        // Two calls can begin in the same block. Only the winner has had
+        // its turn. Let the next measurement check the others again, with
+        // the same lockouts, interference test and local squelch.
+        for (c, hz) in candidates { if hz != chosen { h.silent[c] = h.patience } }
+    }
     if !waiting { h.tally = tally }
     best
 }

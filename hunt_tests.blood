@@ -99,6 +99,37 @@ test "nearby pins use the landed centre and leave the next sweep step and tally 
     assert all.nearby(call, centre).is_none() && all.silent == was
 }
 
+test "when two pins start together the quieter one can still be heard after the first" {
+    for (band, first, second) in [(morcego.dial.Band.Air, 118_700_000u32, 119_100_000u32), (.Walkie, 462_562_500, 462_662_500)] {
+        let h = Hunt.new(band, false, [first, second])?
+        let centre = h.centre_hz()
+        let seed: u64 = 1
+        let quiet: [(u32, f64); 0] = []
+        assert sweep(mut h, mut seed, quiet)?.is_empty()
+        assert sweep(mut h, mut seed, [(first, 0.04), (second, 0.01)])? == [first]
+        let before = h.progress()
+        assert h.nearby(seen(centre, [second]), centre) == .Some(second)
+        h.switch_to(second)
+        assert h.nearby(seen(centre, [second]), centre).is_none()
+        assert h.progress() == before
+    }
+}
+
+test "a pin can reach the usual squelch below the full sweep threshold" {
+    let h = Hunt.new(.Air, false, [118_700_000, 119_100_000])?
+    let centre = h.centre_hz()
+    for x in mut h.silent { x = h.patience }
+    h.switch_to(118_700_000)
+    let bins = seen(centre, [])
+    let i = ((119_100_000i64 - centre.to_i64()) / 500 + 2048).to_u64()
+    // One carrier, about 7 dB over the noise averaged across the channel.
+    bins[i] = -61.0
+    assert h.nearby(bins, centre) == .Some(119_100_000)
+    assert h.progress().threshold_db == 6
+    // A continuous carrier cannot keep triggering the same check.
+    assert h.nearby(bins, centre).is_none()
+}
+
 test "nearby pins reject interference, carriers, and channels requiring a retune" {
     let centre: u32 = 118_400_000
     let other: u32 = 119_100_000

@@ -143,6 +143,32 @@ test "an open squelch lets the noise through, and a high one keeps a faint voice
     }
 }
 
+test "a faint call in either half of a quiet window can open the usual squelch" {
+    for way in [Way.Am, Way.Fm] {
+        let re: Vec<f32> = Vec.filled(51_200, 0.0)
+        let im = re.clone()
+        let sky = Sky {}
+        if way is .Am { sky.fill(mut re, mut im, 300_000.0, 0.0024) }
+        else { whistle(mut re, mut im, 300_000.0, 0.0023, 1_000.0, 2_500.0) }
+        let hiss = Sky { seed: 43 }
+        let x: Vec<f32> = Vec.filled(re.len(), 0.0)
+        let y = x.clone()
+        hiss.fill(mut x, mut y, 300_000.0, 0.0)
+        for early in [true, false] {
+            for threshold in [6i32, 12] {
+                let rx = Receiver.new(RATE, 300_000.0, way, 16_000.0, threshold)?
+                let out: Vec<f32> = []
+                if early { rx.push(re, im, mut out) } else { rx.push(x, y, mut out) }
+                assert out.is_empty()
+                if early { rx.push(x, y, mut out) } else { rx.push(re, im, mut out) }
+                let .Some(v) = rx.reading(102_400, out) else { assert false; return }
+                assert v.start == 0 && v.open == (threshold == 6)
+                assert v.open == (v.above_noise_db > threshold.to_f64()) && v.silent() != v.open
+            }
+        }
+    }
+}
+
 test "the voice meter separates carrier power, modulation and the half-second hold" {
     let rx = Receiver.new(RATE, 300_000.0, .Am, 16_000.0, 6)?
     let sky = Sky {}
