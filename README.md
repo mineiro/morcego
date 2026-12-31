@@ -55,6 +55,7 @@ blood build
 ./morcego bar                                      # in the menu bar
 ./morcego tui                                      # the same, in this terminal
 ./morcego scan                                     # find FM stations
+./morcego scan --names                             # on an idle radio, wait for their RDS names too
 ./morcego hunt                                     # listen for aircraft
 ./morcego hunt walkies                             # or ham, marine, ham-uhf, pmr446
 ./morcego hunt aircraft --muted --progress -s 60   # check a minute of sweeps silently
@@ -220,11 +221,26 @@ the last scan stands on it, as tall as it is strong. A scan takes about 4 second
 and the sound pauses meanwhile. It keeps what rises 6 dB above the noise and
 holds steady, as FM does and interference doesn't. A better antenna finds more.
 
-Many stations send their name, and often the song, in a hidden signal called RDS.
-Morcego shows both next to the number, and remembers the names. The name can take
-10 seconds or more. A message that begins with … was joined in the middle. The
-sound is in stereo when the station is, and narrows to mono when it gets noisy,
-because stereo would hiss.
+Many FM stations send their name, and often the song, in a signal called RDS.
+Morcego checks the name two letters at a time, so a missing pair can come in
+on a later pass. **RDS 93%** means 93% of the last batch of 32 blocks passed
+their checks. **Name 3/4** means three of the four pairs have repeated.
+Morcego waits about four seconds for a steady name and can put together
+longer names that alternate between two fields. A message beginning with …
+was joined in the middle. Even a strong stereo station can have no readable RDS.
+
+After **Find**, Morcego checks unnamed stations within reach while you listen.
+When muted and alone it can also visit farther stations, then return to your
+frequency. The header shows which frequency it is checking. Each gets up to
+10 seconds, or about 2 seconds if no RDS comes through. Tuning, recording,
+replaying or another listener joining ends the search. To check the whole
+list from the command line, use `morcego scan --names` with the radio off.
+Morcego saves each confirmed name as it comes in. `morcego scan --names --json`
+includes a `name` on each result, empty if unknown. Plain `morcego scan`
+still returns after the quick scan.
+
+The sound is in stereo when the station is, and narrows to mono when it gets
+noisy, because stereo would hiss.
 
 Your own names go before the station's, and work on any channel, so 462.5625 can be
 "Ana's walkie". They show on the wire and wherever the station is heard. Open windows
@@ -639,7 +655,7 @@ dongle itself, so it can't run while something is playing.
 - `dial.blood`: the bands, their limits and channels.
 - `hunt.blood`: sweeping the voice bands for new signals and reporting coverage.
 - `knobs.blood`: gain, squelch and width, and where they can stand.
-- `rds.blood`: station names and messages.
+- `rds.blood`, `identify.blood`: station names, messages and the checks after an FM scan.
 - `radio.blood`: the `Radio` service, and recording through it.
 - `rtlsdr.blood`, `native/stream.c`: `Radio` on librtlsdr.
 - `speaker.blood`, `native/speaker_macos.c`: the `Speaker` service, on Core Audio.

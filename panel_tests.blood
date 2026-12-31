@@ -41,6 +41,17 @@ priv fn Rig.confirm(mut r: Rig, station_hz: u32, centre_hz: u32, tuned_by: str =
     r.settle()
 }
 
+test "the panel keeps the dial separate from a neighbour's RDS progress" {
+    let r = rig()
+    r.panel.app.state.identifying = .Some(morcego.wire.Identification { hz: 97_500_000, rds: .Some(morcego.rds.Progress { good: 90, pairs: 3 }) })
+    r.settle()
+    let (title, progress) = r.panel.caption()
+    assert !title.is_empty() && progress == "RDS 97.5 MHz 90% · Name 3/4"
+    r.panel.app.state.muted = true
+    r.settle()
+    assert r.panel.caption() == ("muted", progress) && r.panel.app.number() == "98.3"
+}
+
 test "the panel follows a pinned hunt from the sweep through the reply" {
     let r = rig()
     r.confirm(118_700_000, 118_400_000)

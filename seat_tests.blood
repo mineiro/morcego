@@ -52,6 +52,34 @@ test "Demo Air cannot overwrite a real name, scan or remembered station" {
     }
 }
 
+test "a second station's RDS survives reopening without changing the dial or a nickname" {
+    provide { std.sys.MemFs, std.sys.Clock.Live, morcego.raw.DiskSys, morcego.library.LibrarySys } {
+        let place = morcego.helper.Place { dir: "/receiver" }
+        std.sys.Fs.make_dir_all(place.dir)?
+        let app = open(place, "window", .Some(93_500_000))
+        app.book.call(94_500_000, "Kitchen")
+        let s = morcego.wire.State { playing: true, station_hz: 93_500_000, centre_hz: 93_200_000, muted: true }
+        s.identifying = .Some(morcego.wire.Identification { hz: 94_500_000, rds: .Some(morcego.rds.Progress { good: 93, pairs: 3 }) })
+        app.hear(.State { state: s.clone() })
+        assert app.rds_line() == "RDS 94.5 MHz 93% · Name 3/4" && !app.unsaved
+        s.identifying = .Some(morcego.wire.Identification { hz: 94_500_000, name: "LOCAL FM" })
+        app.hear(.State { state: s.clone() })
+        assert app.unsaved && app.here_name().is_empty() && app.station_hz == 93_500_000
+        save(place, mut app)
+        let other = open(place, "terminal", .Some(94_500_000))
+        assert other.book.name(94_500_000) == "Kitchen"
+        other.book.call(94_500_000, "")
+        assert other.book.name(94_500_000) == "LOCAL FM"
+        s.identifying = .None
+        s.showing = .Some(morcego.wire.Showing { reel: morcego.raw.shelf()[0].clone(), seconds: 0.0 })
+        s.card.name = "FILE"
+        s.ears = [morcego.wire.Ear { station_hz: 94_500_000, card: morcego.wire.Card { name: "OLD NAME" } }]
+        app.hear(.State { state: s })
+        assert app.here_name() == "FILE" && app.rds_line().is_empty() && !app.unsaved
+        assert app.book.names == [morcego.book.Named { hz: 94_500_000, name: "LOCAL FM" }]
+    }
+}
+
 test "loading the map preserves a Sky report delivered with the initial state" {
     provide { std.sys.MemFs, morcego.earth.EarthSys } {
         let place = morcego.helper.Place { dir: "/receiver" }

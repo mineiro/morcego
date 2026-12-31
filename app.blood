@@ -834,7 +834,7 @@ priv fn App.receive(mut a: App, r: morcego.wire.Reply) {
             if state.agent_lease_s > 0.0 && (state.agent_by != a.state.agent_by || state.station_hz != a.state.station_hz) {
                 let _ = a.journal.agent(a.clock, state.station_hz, state.agent_by, mhz(state.station_hz), .Some(state.prev_station_hz))
             }
-            if !state.card.name.is_empty() && state.card != a.state.card {
+            if !state.card.name.is_empty() && (state.card.name != a.state.card.name || state.card.message != a.state.card.message || state.station_hz != a.state.station_hz) {
                 let _ = a.journal.rds(a.clock, state.station_hz, state.card.name, state.card.message)
             }
             if state.playing && !state.sky && !state.scanning && state.echo.is_none() && !moved &&
@@ -924,11 +924,14 @@ priv fn App.receive(mut a: App, r: morcego.wire.Reply) {
             if a.shy && !was && !resting && state.tuned_by == a.name && state.frames == 0 && state.listeners == 1 &&
                 !state.sky && !state.demo && !state.scanning && !state.hunting &&
                 state.taping.is_none() && state.keeping.is_none() && state.showing.is_none() && a.book.all(.Fm).is_empty() { a.outbox.push(.Scan) }
-            if !a.state.demo && !state.card.name.is_empty() && a.book.learn(state.station_hz, state.card.name) { a.unsaved = true }
+            if !state.demo && state.showing.is_none() && state.playing && !state.sky && !state.scanning {
+                if !state.card.name.is_empty() && a.book.learn(state.station_hz, state.card.name) { a.unsaved = true }
+                for e in state.ears { if !e.card.name.is_empty() && a.book.learn(e.station_hz, e.card.name) { a.unsaved = true } }
+                if state.identifying is .Some(id) && !id.name.is_empty() && a.book.learn(id.hz, id.name) { a.unsaved = true }
+            }
             a.trouble = ""
             if state.station_hz != a.station_hz && !a.shy { a.notice = "" }
             if !news.is_empty() { a.tell(news) }
-            if !a.state.demo { for e in state.ears { if !e.card.name.is_empty() && a.book.learn(e.station_hz, e.card.name) { a.unsaved = true } } }
             if changing_source && !state.demo && state.showing.is_none() { return }
             if morcego.dial.of(state.station_hz) != morcego.dial.of(a.station_hz) { a.remember(a.station_hz) }
             a.station_hz = state.station_hz
@@ -1040,6 +1043,7 @@ pub fn App.here_hz(a: App) -> u32 { if a.state.echo is .Some(e) { e.station_hz }
 pub fn App.here_name(a: App) -> str {
     let hz = a.here_hz()
     if a.state.demo && hz == a.state.station_hz && !a.state.card.name.is_empty() { return a.state.card.name.clone() }
+    if a.state.showing.is_some() && hz == a.state.station_hz && a.book.nickname(hz).is_empty() { return a.state.card.name.clone() }
     a.book.name(hz)
 }
 
@@ -2531,6 +2535,23 @@ pub fn App.identity(a: App) -> str {
     "${mhz(a.here_hz())} MHz"
 }
 
+/// Keep the frequency on a background check so its progress cannot
+/// be mistaken for that of the station someone is listening to.
+pub fn App.rds_line(a: App) -> str {
+    let s = a.state
+    if !s.playing || s.scanning || s.sky || s.echo.is_some() || s.showing.is_some() || morcego.dial.of(s.station_hz).speaks() { return "" }
+    let prefix = "RDS"
+    let progress = s.card.rds
+    let labelled = !s.card.name.is_empty()
+    if s.identifying is .Some(id) && id.hz != s.station_hz {
+        prefix = "RDS ${mhz(id.hz)} MHz"
+        progress = id.rds
+        labelled = !id.name.is_empty()
+    }
+    let .Some(p) = progress else { return if s.identifying.is_some() { "$prefix …" } else { "" } }
+    if labelled { "$prefix ${p.good}%" } else { "$prefix ${p.good}% · Name ${p.pairs}/4" }
+}
+
 /// The header's second line: live telemetry, a literal notice or error, or the rename question.
 pub fn App.state_line(a: App) -> str {
     if !a.trouble.is_empty() { return a.trouble.clone() }
@@ -2551,7 +2572,12 @@ pub fn App.state_line(a: App) -> str {
     if band.speaks() {
         if a.state.voice is .Some(v) { return "SNR ${v.signal()} · $khz kHz · SQL ${v.squelch_db} dB" }
         "SNR $db dB · $khz kHz · SQL ${a.state.squelch_db} dB"
-    } else { "SNR $db dB · $khz kHz · ${a.deemphasis_us()} µs" }
+    } else {
+        let rds = a.rds_line()
+        if a.state.identifying.is_some() && !rds.is_empty() { return rds }
+        let extra = if rds.is_empty() { "" } else { " · $rds" }
+        "SNR $db dB$extra · $khz kHz · ${a.deemphasis_us()} µs"
+    }
 }
 
 /// The FM de-emphasis the receiver runs, in microseconds.

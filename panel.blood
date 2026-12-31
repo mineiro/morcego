@@ -280,6 +280,8 @@ pub fn Panel.caption(p: Panel) -> (str, str) {
         return ("finding stations", "$n so far")
     }
     if s.echo is .Some(e) { return (morcego.app.ago(e), if name.is_empty() { "from the waterfall" } else { move name }) }
+    let rds = a.rds_line()
+    if s.identifying.is_some() && !rds.is_empty() { return (if s.muted { "muted" } else if name.is_empty() { band.name() } else { move name }, rds) }
     if a.shy { return ("silent", "click a station to listen") }
     if !a.notice.is_empty() { return (if name.is_empty() { "morcego" } else { move name }, a.notice.clone()) }
     if a.state.taping.is_some() || a.state.keeping.is_some() || a.state.showing.is_some() { return (if name.is_empty() { morcego.app.mhz(a.station_hz) } else { move name }, a.aside()) }
@@ -291,7 +293,7 @@ pub fn Panel.caption(p: Panel) -> (str, str) {
     if p.guest_left > 0.0 { return (if air { if name.is_empty() { band.name() } else { move name } } else if a.strength < morcego.find.FAINT_DB { "static" } else if name.is_empty() { "somebody" } else { move name }, "tuned by ${s.tuned_by}") }
     if air { return (if name.is_empty() { band.name() } else { move name }, if s.quiet { "nobody speaks" } else if s.squelch_db == 0 { "the squelch is open" } else { "someone speaks" }) }
     if a.strength < morcego.find.FAINT_DB { return ("static", "nothing here but the dark") }
-    (if name.is_empty() { "somebody" } else { move name }, if s.card.message.is_empty() { morcego.find.word(a.strength) } else { s.card.message.clone() })
+    (if name.is_empty() { "somebody" } else { move name }, if !s.card.message.is_empty() { s.card.message.clone() } else if !rds.is_empty() { rds } else { morcego.find.word(a.strength) })
 }
 
 priv fn font(size_pt: f32, face: u8 = ui.FACE_REGULAR) -> ui.Font { ui.Font { face, size_pt, explicit_face: true } }

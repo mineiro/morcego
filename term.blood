@@ -327,7 +327,13 @@ priv fn Term.head(t: Term, mut g: terminal.Grid) {
         }
     }
     let x = 3 + number.len() * (if large { 6u64 } else { 1 })
-    let (first, second) = if a.naming is .Some(n) { (a.question(n), "${n.name}_") } else { (a.unit(), a.caption()) }
+    let (first, second) = if a.naming is .Some(n) { (a.question(n), "${n.name}_") } else {
+        let unit = a.unit()
+        let rds = a.rds_line()
+        let with_rds = "$unit · $rds"
+        let fits = !rds.is_empty() && std.text.str_width(with_rds) < t.plan.w - x
+        (if fits { with_rds } else { unit }, a.caption())
+    }
     let (dim, plain) = (grounded(k, k.dim), grounded(k, k.ink))
     let _ = terminal.put_str_fit(mut g, x, top + 2, t.plan.w - x - 1, first, if a.naming.is_some() { dim } else { plain }, .Right)
     let _ = terminal.put_str_fit(mut g, x, top + 3, t.plan.w - x - 1, second, if a.naming.is_some() { plain } else { dim }, .Right)

@@ -239,6 +239,8 @@ pub fn status_speech(a: morcego.app.App) -> str {
         else if a.state.echo is .Some(e) { "replaying ${morcego.app.ago(e)}" }
         else { "playing" }
     if a.state.voice is .Some(v) { return "$head. $activity, $ear_word. ${voice_speech(v)}$tail" }
+    let rds = a.rds_line()
+    if !rds.is_empty() { tail.push(" ${rds.replace("MHz", "megahertz").replace("/", " of ")}.") }
     "$head. $activity, $db dB above the noise, $stereo, $ear_word.$tail"
 }
 

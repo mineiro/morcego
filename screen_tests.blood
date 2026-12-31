@@ -337,6 +337,25 @@ test "t goes through the themes, starting with the one that isn't on" {
     }
 }
 
+test "a silent name check leaves the station, focus and VoiceOver dial in place" {
+    for (w, h) in [(640.0f32, 480.0f32), (1180.0, 760.0)] {
+        for day in [true, false] {
+            let r = receiver(w, h, true)
+            r.pane.app.dress(day, .None)
+            r.confirm(98_300_000, 98_000_000, true)
+            let focus = r.scene.focused()
+            let s = r.pane.app.state.clone()
+            s.identifying = .Some(morcego.wire.Identification { hz: 94_500_000, rds: .Some(morcego.rds.Progress { good: 93, pairs: 3 }) })
+            r.pane.app.hear(.State { state: s })
+            r.settle()
+            assert r.scene.focused() == focus && r.pane.app.number() == "98.3"
+            assert r.pane.app.state_line() == "RDS 94.5 MHz 93% · Name 3/4"
+            let words = morcego.a11y.status_speech(r.pane.app)
+            assert words.contains("98.3 megahertz") && words.contains("94.5 megahertz 93% · Name 3 of 4")
+        }
+    }
+}
+
 test "the palette offers pinned hunts only when available and reads a single channel once" {
     let r = receiver(640.0, 480.0, true)
     let s = morcego.wire.State { playing: true, demo: true, station_hz: 121_500_000, centre_hz: 121_200_000, hunt_pins: .Some(0), tuned_by: NAME }

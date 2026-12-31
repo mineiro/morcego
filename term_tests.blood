@@ -37,6 +37,19 @@ priv fn Rig.asked(mut r: Rig) -> Vec<morcego.wire.Request> { std.mem.take(mut r.
 /// A mouse report at a cell, counted from 0.
 priv fn mouse(button: u64, x: u64, y: u64, up: bool = false) -> str { "\u{1b}[<$button;${x + 1};${y + 1}${if up { "m" } else { "M" }}" }
 
+test "the terminal shows RDS progress beside the live frequency" {
+    let r = rig(120, 44, false)
+    r.t.app.state.card.rds = .Some(morcego.rds.Progress { good: 93, pairs: 2 })
+    r.t.paint(mut r.s.grid)
+    assert r.row(1).contains("RDS 93% · Name 2/4")
+    r.t.app.state.identifying = .Some(morcego.wire.Identification { hz: 97_500_000 })
+    r.t.paint(mut r.s.grid)
+    assert r.row(1).contains("98.3") && r.row(1).contains("RDS 97.5 MHz") && !r.row(1).contains("93%")
+    r.t.dial = true
+    r.t.paint(mut r.s.grid)
+    assert r.row(r.t.plan.top + 2).contains("RDS 97.5 MHz")
+}
+
 test "keys tune, mute and quit" {
     let r = rig(120, 44)
     let _ = r.send("\u{1b}[C")
