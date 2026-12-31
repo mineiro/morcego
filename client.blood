@@ -218,7 +218,7 @@ needs { std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Process, s
 /// so stopping early still leaves the useful part in the station book.
 priv fn Line.learn(mut line: Line, place: morcego.helper.Place) needs { std.sys.Fs, std.sys.Net, std.sys.Poll } fails { Error, std.sys.IoError } {
     loop {
-        match line.next(12_000_000_000)? {
+        match line.next(20_000_000_000)? {
             .Some(.State { state }) => {
                 if state.trouble is .Some(why) { fail .Refused { why: why.clone() } }
                 let .Some(id) = state.identifying else { return }

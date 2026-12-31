@@ -212,6 +212,40 @@ test "a message in pieces is put together, and the name is found in the text" {
     assert w.message() == "LIGUE JA 33221100 OU PASSE" && w.name() == "MANIA FM"
 }
 
+test "RadioText recovers complementary halves without reading a C prime as letters" {
+    let d = Decoder.new()
+    let all: Vec<[u32; 4]> = []
+    for _ in 0..4 { for g in name_groups("CULTURA ") { all.push(g) } }
+    let start = group(0x2400, pair("BOM ", 0), pair("BOM ", 2))
+    let end = group(0x2401, pair("DIA\r", 0), pair("DIA\r", 2))
+    for i in [3u64, 2] {
+        for g in [end, start] {
+            let damaged = g
+            damaged[i] = damaged[i] ^ 1
+            all.push(damaged)
+        }
+    }
+    // A C prime carries a programme identifier. It is never text.
+    let wrong = group(0x2410, 0, 0x0D20)
+    wrong[2] = block(0xCBA5, 4)
+    all.push(wrong)
+    all.push(name_groups("CULTURA ")[0])
+    send(mut d, all, 1.2, 0.004)
+    assert d.words.message() == "BOM DIA"
+}
+
+test "a RadioText format change cannot borrow a prefix from the other format" {
+    let w = Words.new()
+    w.line(false, 0, [65, 66, 67, 68], 64)
+    w.line(false, 4, [69, 13], 32)
+    assert w.message().is_empty()
+    w.line(false, 2, [73, 67], 32)
+    w.line(false, 0, [86, 79], 32)
+    assert w.message() == "VOICE"
+    w.line(true, 0, [79, 75, 13, 32], 64)
+    assert w.message() == "OK"
+}
+
 test "a text waits until it is whole, and accents are right" {
     let w = Words.new()
     w.line(false, 0, [66, 79, 65, 32], 64)

@@ -179,9 +179,17 @@ priv fn Decoder.group(mut d: Decoder) {
     // 0A and 0B carry the name, 2A and 2B the text.
     if kind == 0 || kind == 1 {
         if d.blocks[3] is .Some(w) { d.words.piece((b & 3).to_u64(), (w >> 8).to_u8(), (w & 0xFF).to_u8(), d.bits) }
-    } else if kind == 4 {
+    } else if kind == 4 && !d.repeated_pi {
+        // C and D are checked separately. Keep a good half across passes,
+        // but apply a whole segment together when both halves arrived.
+        let side = (b >> 4) & 1 == 1
+        let at = (b & 15).to_u64() * 4
         if d.blocks[2] is .Some(v) && d.blocks[3] is .Some(w) {
-            d.words.line((b >> 4) & 1 == 1, (b & 15).to_u64() * 4, [(v >> 8).to_u8(), (v & 0xFF).to_u8(), (w >> 8).to_u8(), (w & 0xFF).to_u8()], 64)
+            d.words.line(side, at, [(v >> 8).to_u8(), (v & 0xFF).to_u8(), (w >> 8).to_u8(), (w & 0xFF).to_u8()], 64)
+        } else if d.blocks[2] is .Some(v) {
+            d.words.line(side, at, [(v >> 8).to_u8(), (v & 0xFF).to_u8()], 64)
+        } else if d.blocks[3] is .Some(w) {
+            d.words.line(side, at + 2, [(w >> 8).to_u8(), (w & 0xFF).to_u8()], 64)
         }
     } else if kind == 5 {
         if d.blocks[3] is .Some(w) { d.words.line((b >> 4) & 1 == 1, (b & 15).to_u64() * 2, [(w >> 8).to_u8(), (w & 0xFF).to_u8()], 32) }
@@ -212,6 +220,7 @@ pub struct Words {
     priv text_draft: Vec<u8>
     priv text_in: Vec<bool>
     priv text_side: Option<bool> = .None
+    priv text_size: u64 = 0
     priv text: str = ""
 }
 
@@ -284,8 +293,10 @@ priv fn Words.arrive(mut w: Words, now: str) {
 
 /// Some letters of the text. `side` changes when a new text begins.
 pub fn Words.line(mut w: Words, side: bool, at: u64, letters: [u8], size: u64) {
-    if w.text_side != .Some(side) {
+    if size > w.text_in.len() || at > size || letters.len() > size - at { return }
+    if w.text_side != .Some(side) || w.text_size != size {
         w.text_side = .Some(side)
+        w.text_size = size
         for x in mut w.text_in { x = false }
     }
     for i in 0..letters.len() {

@@ -1,22 +1,26 @@
-/// After an FM scan, try the unnamed stations once. The normal receiver
+/// After an FM scan, try the unnamed stations. The normal receiver
 /// keeps its dial, audio and history. Only a silent, unshared radio can
 /// leave its current band of samples.
 namespace morcego.identify
 
 /// Allow the first-run window to select the strongest signal before
-/// starting. Give a station without RDS two seconds, one with it ten.
+/// starting. A station that repeats letters earns eight more seconds.
 priv const SETTLE_NAMES: u64 = morcego.play.RATE.to_u64()
 priv const NO_RDS: u64 = 2 * morcego.play.RATE.to_u64()
 priv const NAME_LIMIT: u64 = 10 * morcego.play.RATE.to_u64()
+priv const EXTRA: u64 = 8 * morcego.play.RATE.to_u64()
 
 pub struct Names {
-    priv todo: Vec<morcego.find.Found> = []
+    priv todo: Vec<u32> = []
+    priv again: Vec<u32> = []
+    priv retrying: bool = false
     priv wait: u64 = 0
     priv strongest: u32 = 0
     priv hz: u32 = 0
     pub away: bool = false
     priv samples: u64 = 0
     priv locked: bool = false
+    priv extended: bool = false
     /// Empty for the main station, which already has a receiver.
     priv rx: Vec<morcego.fm.Receiver> = []
 }
@@ -26,10 +30,10 @@ pub fn Names.new(stations: Vec<morcego.find.Found> = [], known: Vec<u32> = []) -
     todo.sort_by { a, b => if a.db > b.db { .Less } else if a.db < b.db { .Greater } else { .Equal } }
     let strongest = if todo.is_empty() { 0 } else { todo[0].hz }
     todo.retain { f => !known.contains(f.hz) }
-    Names { wait: if todo.is_empty() { 0 } else { SETTLE_NAMES }, strongest, todo }
+    Names { wait: if todo.is_empty() { 0 } else { SETTLE_NAMES }, strongest, todo: todo.map({ f => f.hz }) }
 }
 
-priv fn Names.busy(n: Names) -> bool { n.hz != 0 || !n.todo.is_empty() }
+priv fn Names.busy(n: Names) -> bool { n.hz != 0 || !n.todo.is_empty() || !n.again.is_empty() }
 
 /// Check the owner between USB reads. The first-run window can still
 /// select its strongest station during the initial settling period.
@@ -53,7 +57,9 @@ pub fn Names.plan(mut n: Names, mut desk: morcego.desk.Desk, on: morcego.desk.Wa
         let goal = n.next(on, centre, desk.may_visit())?
         if n.hz != 0 {
             desk.identify(.Some(morcego.wire.Identification { hz: n.hz }))
-            if n.away { return .Some(goal) }
+            // A second pass can take us from a distant station back to a
+            // neighbour. Restore the centre before using the main receiver.
+            if n.away || away { return .Some(goal) }
         }
     }
     if !n.busy() {
@@ -70,20 +76,26 @@ pub fn Names.plan(mut n: Names, mut desk: morcego.desk.Desk, on: morcego.desk.Wa
 priv fn Names.pick(n: Names, on: morcego.desk.Want, centre: u32, visit: bool) -> u32 {
     let hz: u32 = 0
     for f in n.todo {
-        if f.hz == on.station_hz { hz = f.hz; break }
-        if hz == 0 && morcego.play.centre_for(f.hz, centre) == centre { hz = f.hz }
+        if f == on.station_hz { return f }
+        if hz == 0 && morcego.play.centre_for(f, centre) == centre { hz = f }
     }
-    if hz == 0 && visit && !n.todo.is_empty() { hz = n.todo[0].hz }
+    if hz == 0 && visit && !n.todo.is_empty() { hz = n.todo[0] }
     hz
 }
 
 priv fn Names.next(mut n: Names, on: morcego.desk.Want, centre: u32, visit: bool) -> u32 fails { morcego.fm.Error } {
     let hz = n.pick(on, centre, visit)
+    if hz == 0 && !n.again.is_empty() {
+        n.todo = std.mem.take(mut n.again)
+        n.retrying = true
+        hz = n.pick(on, centre, visit)
+    }
     if hz == 0 { n.todo.clear(); return centre }
-    n.todo.retain { f => f.hz != hz }
+    n.todo.retain { f => f != hz }
     n.hz = hz
     n.samples = 0
     n.locked = false
+    n.extended = false
     let goal = if hz == on.station_hz { centre } else { morcego.play.centre_for(hz, centre) }
     n.away = goal != centre
     if hz != on.station_hz {
@@ -108,7 +120,15 @@ pub fn Names.listen(mut n: Names, mut desk: morcego.desk.Desk, re: [f32], im: [f
     }
     n.samples += re.len()
     n.locked = n.locked || result.rds.is_some()
-    let done = !result.name.is_empty() || n.samples >= (if n.locked { NAME_LIMIT } else { NO_RDS })
+    // Keep the same decoder if the broadcaster is still sending letters.
+    // If the lock faded instead, spend that time on one fresh visit after
+    // the other stations. The main receiver continues listening anyway.
+    if !n.retrying && n.samples >= NAME_LIMIT && result.rds is .Some(p) && p.pairs > 0 { n.extended = true }
+    let limit = if !n.locked { NO_RDS } else if n.retrying { EXTRA } else if n.extended { NAME_LIMIT + EXTRA } else { NAME_LIMIT }
+    let done = !result.name.is_empty() || n.samples >= limit
+    if done && result.name.is_empty() && !n.retrying && !n.extended && n.locked && result.rds.is_none() && !n.rx.is_empty() {
+        n.again.push(n.hz)
+    }
     desk.identify(.Some(move result))
     if done {
         n.hz = 0

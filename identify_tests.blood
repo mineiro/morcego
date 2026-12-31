@@ -74,7 +74,7 @@ test "FM names on mute check the neighbour before visiting a stronger signal and
     assert d.now.identifying.is_none() && d.want == .Some(on)
 }
 
-test "without a name the main receiver times out after two seconds or ten with RDS" {
+test "the main receiver allows two seconds for lock and ten for the first repeated pair" {
     for locked in [true, false] {
         let d = morcego.desk.Desk.new()
         let id = listener(mut d, "window")
@@ -83,11 +83,67 @@ test "without a name the main receiver times out after two seconds or ten with R
         let n = Names.new([morcego.find.Found { hz: on.station_hz, db: 18.0 }])
         n.wait = 0
         assert n.plan(mut d, on, 98_000_000)?.is_none() && n.rx.is_empty()
-        if locked { d.now.card.rds = .Some(morcego.rds.Progress { good: 90, pairs: 2 }) }
+        if locked { d.now.card.rds = .Some(morcego.rds.Progress { good: 90, pairs: 0 }) }
         n.samples = (if locked { NAME_LIMIT } else { NO_RDS }) - 2
         n.listen(mut d, [0.0], [0.0])
         assert n.hz == on.station_hz
         n.listen(mut d, [0.0], [0.0])
         assert n.hz == 0 && n.plan(mut d, on, 98_000_000)?.is_none() && d.now.identifying.is_none()
+    }
+}
+
+test "repeated letters keep the decoder past ten seconds but never past eighteen" {
+    for named in [true, false] {
+        let d = morcego.desk.Desk.new()
+        let id = listener(mut d, "terminal")
+        let on = scan(mut d, id)
+        d.applied(on.station_hz, 98_000_000, .Auto, true)
+        let n = Names.new([morcego.find.Found { hz: on.station_hz, db: 15.0 }])
+        n.wait = 0
+        assert n.plan(mut d, on, 98_000_000)?.is_none()
+        d.now.card.rds = .Some(morcego.rds.Progress { good: 72, pairs: 3 })
+        n.samples = NAME_LIMIT - 1
+        n.listen(mut d, [0.0], [0.0])
+        assert n.hz == on.station_hz
+        d.now.card.rds = .None
+        n.samples += EXTRA - 2
+        n.listen(mut d, [0.0], [0.0])
+        assert n.hz == on.station_hz
+        if named { d.now.card.name = "IMBIARA"; n.samples -= 3 * morcego.play.RATE.to_u64() }
+        n.listen(mut d, [0.0], [0.0])
+        assert d.now.identifying is .Some(info) && info.name == d.now.card.name
+        assert n.hz == 0 && n.plan(mut d, on, 98_000_000)?.is_none() && d.now.identifying.is_none()
+    }
+}
+
+test "a lost RDS lock gets one fresh visit after other stations with the tuner back home" {
+    for cancel in [false, true] {
+        let d = morcego.desk.Desk.new()
+        let id = listener(mut d, "window")
+        let on = scan(mut d, id)
+        d.applied(on.station_hz, 98_000_000, .Auto, true)
+        let n = Names.new(stations())
+        n.wait = 0
+        assert n.plan(mut d, on, 98_000_000)?.is_none() && n.hz == 97_500_000
+        n.locked = true
+        n.samples = NAME_LIMIT - 1
+        n.listen(mut d, [0.0], [0.0])
+        assert n.plan(mut d, on, 98_000_000)? == .Some(94_200_000) && n.hz == 94_500_000
+        n.samples = NO_RDS - 1
+        n.listen(mut d, [0.0], [0.0])
+        if cancel {
+            ask(mut d, id, .Tune { station_hz: 99_100_000 })
+            assert n.plan(mut d, on, 98_000_000)?.is_none() && d.changed
+        } else {
+            assert n.plan(mut d, on, 98_000_000)? == .Some(98_000_000) && !n.away
+            assert n.hz == 97_500_000 && n.samples == 0 && !n.locked && n.rx.len() == 1
+            n.locked = true
+            n.samples = EXTRA - 2
+            n.listen(mut d, [0.0], [0.0])
+            assert n.hz == 97_500_000
+            n.listen(mut d, [0.0], [0.0])
+            assert n.plan(mut d, on, 98_000_000)?.is_none() && !d.changed
+        }
+        assert n.hz == 0 && n.again.is_empty() && d.now.identifying.is_none()
     }
 }

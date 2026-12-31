@@ -185,7 +185,7 @@ pub enum Command {
     Scan {
         @cli.Command(help: "Print them as JSON")
         json: bool
-        @cli.Command(help: "With the radio idle, also wait for RDS names (up to 10 seconds per unnamed station)")
+        @cli.Command(help: "With the radio idle, also wait for RDS names (up to 18 seconds per unnamed station)")
         names: bool
     }
     /// Show what is playing.
