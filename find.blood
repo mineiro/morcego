@@ -26,6 +26,9 @@ priv const SPILL_DB: f32 = 25.0
 priv const CORE_HZ: f64 = 60_000.0
 /// A lone spike is interference, not a station, so its bins don't count.
 priv const SPIKE_BINS: u64 = 8
+/// At the sweep's 500 Hz resolution, require at least 8 kHz of signal
+/// above the background. Several narrow spurs can survive spike trimming.
+priv const WIDE_BINS: u64 = 16
 
 @derive(Copy, Eq, Show, std.Json)
 pub struct Found {
@@ -38,7 +41,7 @@ pub struct Found {
 priv const VOICE_CORE_HZ: f64 = 5_000.0
 
 /// How far the channel at `station_hz` rises above `floor`, or `None` if it isn't in the spectrum.
-pub fn height(db: [f32], floor: f32, station_hz: f64, centre_hz: f64, rate_hz: f64) -> Option<f32> {
+pub fn height(db: [f32], floor: f32, station_hz: f64, centre_hz: f64, rate_hz: f64, scanning: bool = false) -> Option<f32> {
     let bin = rate_hz / db.len().to_f64()
     let (half, spikes): (f64, u64) = match morcego.dial.band(station_hz) { .Fm => (CORE_HZ, SPIKE_BINS), _ => (VOICE_CORE_HZ, 0) }
     let low = (station_hz - half - centre_hz + rate_hz / 2.0) / bin
@@ -46,6 +49,7 @@ pub fn height(db: [f32], floor: f32, station_hz: f64, centre_hz: f64, rate_hz: f
     if low < 0.0 || high > db.len().to_f64() || high - low <= spikes.to_f64() + 1.0 { return .None }
     let core = db[low.to_u64()..high.to_u64()].to_vec()
     core.sort_by { a, b => if a < b { .Less } else if a > b { .Greater } else { .Equal } }
+    if scanning && spikes > 0 && core.len() >= WIDE_BINS && core[core.len() - WIDE_BINS] < floor + 3.0 { return .Some(0.0) }
     let kept = core.len() - spikes
     let power: f64 = 0.0
     for i in 0..kept { power += std.f64.pow(10.0, (core[i] - floor).to_f64() / 10.0) }
@@ -90,7 +94,7 @@ pub fn Sweep.push(mut s: Sweep, re: [f32], im: [f32]) -> bool fails { morcego.sp
         if heights.is_empty() {
             let floor = morcego.spectrum.noise_floor(db)
             for i in 0..STOP_CHANNELS {
-                heights.push(height(db, floor, (first + i * GRID_HZ).to_f64(), centre, morcego.play.RATE.to_f64()) ?? 0.0)
+                heights.push(height(db, floor, (first + i * GRID_HZ).to_f64(), centre, morcego.play.RATE.to_f64(), true) ?? 0.0)
             }
         }
     }?
